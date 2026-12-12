@@ -24,6 +24,7 @@ import java.util.concurrent.Executor;
 
 import tv.danmaku.ijk.media.player.IjkMediaPlayer;
 
+@androidx.media3.common.util.UnstableApi
 public final class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private static final Executor IO = Executors.newSingleThreadExecutor();
     private static final String[] MODES = {"Media3 默认", "ijkplayer", "Media3 异步"};
