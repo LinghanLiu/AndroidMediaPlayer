@@ -17,6 +17,39 @@
     if (value !== undefined) el.textContent = value;
     return el;
   };
+  const iconPaths={
+    play:'M8 5l12 7-12 7z',pause:'M9 5v14m6-14v14',
+    stop:'M6 6h12v12H6z',previous:'M5 5v14m14-14l-10 7 10 7z',
+    next:'M19 5v14M5 5l10 7-10 7z',
+    display:'M3 5h18v12H3zM9 21h6m-3-4v4',
+    blank:'M3 5h18v12H3zM9 21h6m-3-4v4M5 7l14 8',
+    up:'M12 19V5m-6 6 6-6 6 6',down:'M12 5v14m-6-6 6 6 6-6',
+    logout:'M10 17l5-5-5-5m5 5H3m9-8h7a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-7',
+    refresh:'M20 8V4l-3 3m3 1a8 8 0 1 0 0 8',
+    upload:'M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4'
+  };
+  function icon(name) {
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('class','svg-icon');svg.setAttribute('viewBox','0 0 24 24');
+    svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');
+    svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');
+    svg.setAttribute('stroke-width','1.8');svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round');
+    const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+    path.setAttribute('d',iconPaths[name]);svg.append(path);return svg;
+  }
+  function useIcon(button,name,label) {
+    button.classList.add('icon-button');
+    button.setAttribute('aria-label',label);button.title=label;
+    if (button.dataset.renderedIcon!==name) {
+      button.dataset.renderedIcon=name;button.replaceChildren(icon(name));
+    }
+  }
+  for (const button of document.querySelectorAll('button[data-icon]')) useIcon(button,button.dataset.icon,button.textContent.trim());
+  for (const button of document.querySelectorAll('button[data-with-icon]')) {
+    const label=button.textContent.trim();
+    button.setAttribute('aria-label',label);button.title=label;button.classList.add('icon-with-text');
+    button.replaceChildren(icon(button.dataset.withIcon),node('span',label));
+  }
   function notice(id, value, error = false) {
     $(id).textContent = value;
     $(id).classList.toggle('error', error);
@@ -202,7 +235,8 @@
     $('blankNote').textContent = s?.blank ? '设备画面已黑屏' : '';
     $('online').textContent = unavailable ? (model.stateStale ? '连接中断 · 上次状态' : '等待设备') : '设备已连接';
     $('logout').hidden = model.signedIn !== true;
-    $('blank').textContent = s?.blank ? '取消黑屏' : '启用黑屏';
+    useIcon($('blank'),s?.blank?'display':'blank',s?.blank?'取消黑屏':'启用黑屏');
+    $('blank').setAttribute('aria-pressed',String(!!s?.blank));
     $('blank').disabled = unavailable || model.command;
     $('volume').disabled = unavailable || model.command;
     if (!model.adjust) {
@@ -265,7 +299,7 @@
     notice('controlMessage','正在提交指令…');
     try {
       const {value} = await request('/playback','POST',{action,...args});
-      notice('controlMessage','设备已接收指令，正在等待回报…');
+      notice('controlMessage','已提交，等待设备回报…');
       if (Number.isSafeInteger(value?.commandId)) {
         const until = Date.now() + 10000;
         let result;
@@ -276,15 +310,15 @@
           await new Promise(resolve=>setTimeout(resolve,450));
         }
         if (result?.status === 'failed') notice('controlMessage','设备未能执行指令'+(result.detail?'：'+result.detail:'。请检查设备状态后重试。'),true);
-        else if (result?.status === 'completed') notice('controlMessage','设备已报告指令执行完成。');
+        else if (result?.status === 'completed') notice('controlMessage','已执行。');
         else notice('controlMessage','设备已接收，但还没回报执行结果。请刷新设备后判断是否重试。',true);
-      } else notice('controlMessage','设备已接收指令，播放状态以设备回报为准。');
+      } else notice('controlMessage','已提交。');
       await state();
     } catch (error) { fail('controlMessage',error,'未能确认指令，请先查看设备状态'); }
     finally { model.command = false; renderState(); }
   }
   $('reloadControl').onclick = () => { void state(); void controlPlaylist(); };
-  $('transport').onclick = (e) => { if (e.target.dataset.action) void playback(e.target.dataset.action); };
+  $('transport').onclick = (e) => { const action=e.target.closest('button[data-action]')?.dataset.action;if(action) void playback(action); };
   $('blank').onclick = () => playback(model.state?.blank ? 'unblank':'blank');
   $('seek').oninput = () => { model.scrub=true; $('elapsed').textContent=formatTime(Number($('seek').value)); };
   $('seek').onchange = () => { model.scrub=false; void playback('seek',{positionMs:Number($('seek').value)}); };
@@ -333,7 +367,7 @@
       const name=node('strong',titleWithKind(item.name,item.mediaKind));name.title=item.name;name.className='ellipsis';
       label.append(checked,name);
       const size=node('span',bytes(item.size));size.className='media-size';
-      const removeButton=node('button','删除');
+      const removeButton=node('button','删除');removeButton.className='danger';
       removeButton.setAttribute('aria-label','永久删除 '+item.name);
       removeButton.disabled=model.deleting || model.signedIn!==true;
       removeButton.onclick=()=>deleteMedia(item);
@@ -352,7 +386,7 @@
     selectedMedia.clear();
     if (!chosen.length) { renderMedia();return; }
     change();
-    notice('pickerMessage','已将 '+chosen.length+' 项添加到草稿。保存后才会更新设备。');
+    notice('pickerMessage','已选入草稿。');
   };
   async function media(message='mediaMessage') {
     try {
@@ -373,7 +407,7 @@
       model.media=model.media.filter(m=>m.id!==item.id);
       selectedMedia.delete(item.id);
       renderMedia();
-      notice('mediaMessage','素材已删除。');
+      notice('mediaMessage','已删除。');
       await Promise.all([media(),storage()]);
     } catch (error) {
       if (error.status===409) notice('mediaMessage','不能删除：此素材仍被播放列表引用。请先从列表移除对应条目并保存。',true);
@@ -381,7 +415,7 @@
       else fail('mediaMessage',error,'删除未确认，请刷新素材库');
     } finally { model.deleting=false; renderMedia(); }
   }
-  $('reloadMedia').onclick=async()=>{ if ((await Promise.all([media(),storage()]))[0]) notice('mediaMessage','素材库已刷新。'); };
+  $('reloadMedia').onclick=async()=>{ if ((await Promise.all([media(),storage()]))[0]) notice('mediaMessage',''); };
   $('uploadForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const file = $('file').files[0];
@@ -411,7 +445,7 @@
       });
       $('file').value='';
       const [refreshed]=await Promise.all([media(),storage()]);
-      if (epoch===model.epoch) notice('mediaMessage',refreshed?'已上传入库。勾选此素材、加入播放列表并保存，才会更新设备。':'上传已完成。素材列表未刷新，请点击「刷新素材」。',!refreshed);
+      if (epoch===model.epoch) notice('mediaMessage',refreshed?'已入库，未加入列表。':'上传已完成。素材列表未刷新，请点击「刷新素材」。',!refreshed);
     } catch (error) { fail('mediaMessage',error,'未能确认上传，请刷新素材库再决定是否重传'); }
     finally { model.uploading=false; bar.hidden=true; renderMedia(); }
   });
@@ -429,10 +463,16 @@
     const items=model.draft?.items;
     if (!items || model.saving || model.loadingDraft || from<0 || to<0 || from===to || from>=items.length || to>=items.length) return;
     const id=items[from].entryId;
+    const preferred=document.activeElement?.dataset.rowAction;
     items.splice(to,0,items.splice(from,1)[0]);
     change();
     const row=Array.from($(source).children).find(row=>row.dataset.entryId===id);
-    row?.querySelector('button:not(:disabled)')?.focus();
+    restoreRowFocus(row,preferred);
+  }
+  function restoreRowFocus(row,preferred) {
+    if(!row) return;
+    const targets=Array.from(row.querySelectorAll('button:not(:disabled)'));
+    (targets.find(button=>button.dataset.rowAction===preferred)||targets[0])?.focus();
   }
   function remove(entryId) {
     model.draft.items=model.draft.items.filter(item=>item.entryId!==entryId);
@@ -471,7 +511,11 @@
         ['移除','移除',false,()=>remove(item.entryId)]
       ]) {
         const button=node('button',label);button.disabled=locked||disabled;button.onclick=action;
-        button.title=caption;button.setAttribute('aria-label',name+'：'+caption);buttons.append(button);
+        button.dataset.rowAction=caption==='上移'?'up':caption==='下移'?'down':'remove';
+        const accessible=name+'：'+caption;
+        if(caption==='上移'||caption==='下移') useIcon(button,caption==='上移'?'up':'down',accessible);
+        else {button.title=caption;button.setAttribute('aria-label',accessible);}
+        buttons.append(button);
       }
       row.append(position,title,buttons);
       dragRow(row,item,index,locked,list);
@@ -480,7 +524,11 @@
     renderCompact();
   }
   function renderCompact() {
-    const list=$('controlItems'); list.replaceChildren();
+    const list=$('controlItems');
+    const active=document.activeElement;
+    const oldRow=active&&list.contains(active)?active.closest('li[data-entry-id]'):null;
+    const oldAction=oldRow?active.dataset.rowAction:null;
+    list.replaceChildren();
     const items=model.signedIn===true ? model.draft?.items || model.controlItems : [];
     const filter=$('controlSearch').value.trim().toLowerCase();
     const locked=editorLocked();
@@ -496,16 +544,18 @@
       row.classList.toggle('current',current);
       const slot=node('span',current?'▶':index+1); slot.className='slot';
       if (current) slot.setAttribute('aria-label','当前播放条目');
-      const play=node('button',titleWithKind(name,item.mediaKind)); play.className='track-title'; play.title=name;
+      const play=node('button');play.className='track-title';play.title=name;
+      play.setAttribute('aria-label','播放 '+name);play.dataset.rowAction='play';
+      play.append(icon('play'),node('span',titleWithKind(name,item.mediaKind)));
       if (current) play.setAttribute('aria-current','true');
       const exists=model.controlItems.some(e=>e.entryId===item.entryId);
-      play.disabled=!exists || !model.state || model.stateStale || model.command;
+      play.disabled=!exists || !model.state || model.stateStale;
+      play.setAttribute('aria-disabled',String(play.disabled||model.command));
       play.onclick=()=>playback('play',{entryId:item.entryId});
       const nudge=node('div');nudge.className='nudges';
       for (const [label,delta] of [['↑',-1],['↓',1]]) {
         const button=node('button',label);
-        const action=delta<0?'上移':'下移'; button.title=action;
-        button.setAttribute('aria-label',name+'：'+action);
+        const action=delta<0?'上移':'下移';button.dataset.rowAction=delta<0?'up':'down';useIcon(button,button.dataset.rowAction,name+'：'+action);
         button.disabled=locked || !!filter || index+delta<0 || index+delta>=items.length;
         button.onclick=()=>move(index,index+delta,'controlItems'); nudge.append(button);
       }
@@ -514,6 +564,7 @@
       list.append(row);
     }
     if (filter&&!list.children.length) list.append(node('li','没有匹配的条目。'));
+    if (oldRow&&oldAction) restoreRowFocus(Array.from(list.children).find(row=>row.dataset.entryId===oldRow.dataset.entryId),oldAction);
   }
   $('controlSearch').oninput=renderCompact;
   async function loadDraft(allowDiscard=false, quiet=false) {
@@ -526,7 +577,7 @@
       model.draft=normalized(value);
       model.controlItems=model.draft.items.slice(); model.controlRevision=revision;
       model.etag=etag; model.dirty=false; model.conflict=false;
-      if (!quiet) orderNotice('已读取设备列表。');
+      if (!quiet) orderNotice('');
     } catch (error) { if(error.status!==401) orderNotice('未能读取设备列表，请检查连接后重试。',true); }
     finally { model.loadingDraft=false; renderDraft(); renderMedia(); renderSettings(); renderState(); }
   }
@@ -546,7 +597,7 @@
       model.controlItems=model.draft.items.slice(); model.controlRevision=null;
       model.etag=etag&&!etag.startsWith('W/')?etag:null;
       model.dirty=false;
-      orderNotice(model.etag?'已保存到设备。':'设备已接受保存；请重新读取列表后再编辑。',!model.etag);
+      orderNotice(model.etag?'已保存。':'设备已接受保存；请重新读取列表后再编辑。',!model.etag);
       if (!model.settingsDirty) void loadSettings(true);
     } catch (error) {
       if (error.status===409 || error.status===412) {
@@ -648,7 +699,7 @@
       const {value,etag}=await request('/player-settings','PUT',settingsValue(model.settings),{'If-Match':model.settingsTag});
       model.settings=settingsValue(value);model.settingsTag=etag&&!etag.startsWith('W/')?etag:null;
       model.settingsDirty=false;
-      notice('settingsMessage','已应用到播放器。');
+      notice('settingsMessage','已应用。');
     } catch (e) {
       if (e.status===409 || e.status===412) {
         model.settingsConflict=true;

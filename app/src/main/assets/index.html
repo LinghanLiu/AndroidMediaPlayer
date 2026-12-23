@@ -14,7 +14,7 @@
     <a class="brand" href="/" data-route><span aria-hidden="true">▶</span> AndroidMediaPlayer</a>
     <nav aria-label="页面">
       <a href="/" data-route id="navControl">设备控制</a><a href="/playlist" data-route id="navPlaylist">素材与播放列表</a>
-    <button id="logout" type="button" hidden>退出</button></nav>
+    <button id="logout" type="button" data-icon="logout" hidden>退出登录</button></nav>
   </div>
 </header>
 <main class="wrap">
@@ -34,13 +34,13 @@
   <noscript>管理登录需要浏览器启用 JavaScript。</noscript>
 </form>
 <section id="control" hidden>
-  <div class="intro"><div><p class="eyebrow">DEVICE REMOTE</p><h1>设备控制</h1><p>素材在设备上播放，本页仅发送指令。</p></div><span id="online" class="badge">连接中</span></div>
+  <div class="intro"><div><h1>设备控制</h1></div><span id="online" class="badge">连接中</span></div>
   <div class="dashboard">
   <div class="card" id="controlQueue">
     <div class="setting"><h2>当前播放列表</h2><span id="controlDirty" class="badge">未读取</span></div>
     <label for="controlSearch" class="sr">搜索播放条目</label><input id="controlSearch" type="search" placeholder="搜索播放条目">
     <ol id="controlItems" class="items compact-items"></ol>
-    <div class="btn-row"><button id="saveControlOrder" class="primary">保存顺序</button><button id="reloadControlOrder">读取设备列表</button><a class="button" href="/playlist" data-route>管理素材与列表</a></div>
+    <div class="btn-row"><button id="saveControlOrder" class="primary">保存顺序</button><button id="reloadControlOrder" data-icon="refresh">读取设备列表</button><a class="button" href="/playlist" data-route>管理素材与列表</a></div>
     <p id="controlOrderMessage" class="feedback" role="status"></p>
   </div>
   <div class="dashboard-right">
@@ -56,20 +56,20 @@
       <div class="times"><span id="elapsed">–</span><span id="duration">–</span></div>
     </div>
     <div id="transport" class="btn-row">
-      <button data-action="previous">上一条</button><button data-action="pause">暂停</button><button data-action="resume">继续</button><button data-action="stop">停止</button><button data-action="next">下一条</button>
+      <button data-action="previous" data-icon="previous">上一项</button><button data-action="pause" data-icon="pause">暂停</button><button data-action="resume" data-icon="play">继续播放</button><button data-action="stop" data-icon="stop">停止</button><button data-action="next" data-icon="next">下一项</button>
     </div>
   </div>
       <div class="settings-values">
       <div class="setting"><label for="volume">音量</label><output id="volumeText">–</output></div>
       <input id="volume" type="range" min="0" max="100" value="0" disabled>
-      <div class="btn-row"><button id="blank" disabled>启用黑屏</button><button id="reloadControl">刷新设备</button></div>
+      <div class="btn-row"><button id="blank" disabled>启用黑屏</button><button id="reloadControl" data-icon="refresh">刷新设备</button></div>
       <div class="setting mode-setting"><label for="controlMode">全局循环模式</label><select id="controlMode" disabled></select></div>
       <div class="setting duration-setting"><label for="imageDuration">图片停留（秒）</label>
       <input id="imageDuration" type="number" min="0.25" max="600" step="0.001" inputmode="decimal" placeholder="5" aria-describedby="durationHint" disabled></div>
-      <p id="durationHint" class="muted">全局设置，仅影响图片。范围 0.25–600 秒。</p>
+      <p id="durationHint" class="muted">全局设置，仅影响图片。0.25–600 秒。</p>
       </div></div>
       <div id="settingsJumps" hidden></div>
-      <div class="btn-row"><button id="saveSettings" disabled>应用播放设置</button><button id="reloadSettings">读取设备设置</button></div>
+      <div class="btn-row"><button id="saveSettings" disabled>应用播放设置</button><button id="reloadSettings" data-icon="refresh">读取设备设置</button></div>
       <p id="settingsMessage" class="feedback" role="status"></p>
     </div>
     <div id="previewTile" class="card">
@@ -83,14 +83,14 @@
   </div></div>
 </section>
 <section id="playlist" hidden>
-  <div class="intro"><div><p class="eyebrow">MEDIA MANAGER</p><h1>素材与播放列表</h1><p>先上传到素材库，再勾选并加入列表；保存后更新设备播放顺序。</p></div><a class="button" href="/" data-route>返回控制</a></div>
+  <div class="intro"><div><h1>素材与播放列表</h1></div><a class="button" href="/" data-route>返回控制</a></div>
   <div class="management">
     <section id="mediaLibrary" class="card" aria-labelledby="mediaTitle">
-      <div class="setting"><h2 id="mediaTitle">素材库</h2><button id="reloadMedia">刷新</button></div>
+      <div class="setting"><h2 id="mediaTitle">素材库</h2><button id="reloadMedia" data-icon="refresh">刷新素材</button></div>
       <form id="uploadForm">
         <label for="file">选择设备支持的文件</label><input type="file" id="file" aria-describedby="uploadHint" required>
-        <p id="uploadHint" class="muted">静态图片支持 JPG、JPEG 和 PNG。上传后仍需勾选并加入播放列表。</p>
-        <div class="btn-row"><button type="submit" id="upload">上传入库</button></div>
+        <p id="uploadHint" class="muted">静态图片：JPG、JPEG、PNG。</p>
+        <div class="btn-row"><button type="submit" id="upload" data-with-icon="upload">上传入库</button></div>
       </form>
       <progress id="uploadProgress" hidden max="100"></progress>
       <p id="mediaMessage" class="feedback" role="status" aria-live="polite"></p>
@@ -105,9 +105,9 @@
     </section>
     <section id="playlistEditor" class="card" aria-labelledby="playlistTitle">
       <div class="setting"><h2 id="playlistTitle">播放列表</h2><span id="dirty" class="badge">读取中</span></div>
-      <p class="muted">拖动或用箭头排序。移除列表条目不会删除素材。</p>
+      <p class="muted">拖动或用箭头排序。移除条目不删除素材。</p>
       <ol id="listItems" class="items compact-items"></ol>
-      <div class="btn-row"><button id="save" class="primary">保存列表</button><button id="reloadPlaylist">重新读取设备列表</button></div>
+      <div class="btn-row"><button id="save" class="primary">保存列表</button><button id="reloadPlaylist" data-icon="refresh">重新读取设备列表</button></div>
       <p id="listMessage" class="feedback" role="status" aria-live="polite"></p>
     </section>
   </div>

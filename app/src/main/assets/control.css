@@ -110,3 +110,28 @@ hr{border:0;border-top:1px solid var(--line);margin-block:14px}
   #previewTile{padding:16px}
   #previewTile h2{margin-bottom:2px}
 }
+
+/* C09: compact controls with consistent SVG and accessible hit targets. */
+main{padding-block:24px 40px}
+.bar-inner{min-height:56px}
+#control>.intro,#playlist>.intro{margin-bottom:14px}
+#control h1,#playlist h1{font-size:clamp(1.8rem,4.2vw,2.7rem)}
+.icon-button{display:inline-flex;justify-content:center;align-items:center;width:44px;min-width:44px;min-height:44px;padding:5px;flex-shrink:0}
+.icon-button[aria-pressed=true]{background:#315258;border-color:var(--cyan);color:var(--cyan)}
+.svg-icon{display:block;flex:0 0 auto;width:20px;height:20px;pointer-events:none}
+.track-title{display:flex;align-items:center;gap:6px}
+.track-title span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.track-title[aria-current=true] .svg-icon{color:var(--cyan)}
+.track .nudges .icon-button,.editor-actions .icon-button{min-width:44px;padding:5px}
+.media-row .danger{color:var(--error);border-color:#755556}
+#settingsCard .btn-row{gap:5px}
+#settingsCard #controlMessage:not(:empty){margin-top:0;margin-bottom:5px}
+@media(max-width:490px){
+  #control h1,#playlist h1{font-size:1.85rem}
+  .compact-items .track{grid-template-columns:21px minmax(0,1fr) auto;gap:4px}
+  .track-title{padding-inline:6px;gap:4px}
+  .track-title .svg-icon{width:17px;height:17px}
+}
+
+.icon-with-text{display:inline-flex;align-items:center;gap:5px}
+button[aria-disabled=true]:not(:disabled){opacity:.58;cursor:not-allowed}
