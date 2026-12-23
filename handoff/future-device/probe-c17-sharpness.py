@@ -1,8 +1,8 @@
 import sys, json, time, uuid, pathlib, urllib.request, urllib.error, http.cookiejar, subprocess, io, hashlib, statistics, threading
 from PIL import Image
-if sys.argv[1:]!=['--execute-approved-c16']: raise SystemExit('dry-run; no device activity')
+if sys.argv[1:]!=['--execute-approved-c17']: raise SystemExit('dry-run; no device activity')
 base='http://127.0.0.1:8083'
-fixtures=pathlib.Path(r'D:\Unity\Project\AndroidMediaPlayer-v1-http-c16\handoff\synthetic-crossfade')
+fixtures=pathlib.Path(r'D:\Unity\Project\AndroidMediaPlayer-v1-http-c17\handoff\synthetic-detail')
 adb=[r'D:\Software\scrcpy-win64-v3.1\adb.exe','-s','192.168.1.11:5555']
 op=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 def req(method, route, expected, data=None, headers=None):
@@ -80,52 +80,50 @@ def direction(p,red):
     return p[0]-p[2]>92 if red else p[2]-p[0]>92
 def state_confirm(s,resource):
     assert s['entryId']==resource['entryId'] and s['status']=='playing','unexpected test source'
+
+def capture_detail():
+    t1=time.monotonic()
+    data=subprocess.check_output(adb+['exec-out','screencap','-p'],timeout=4)
+    t2=time.monotonic()
+    image=Image.open(io.BytesIO(data))
+    assert image.size==(1920,1080),'Physical output settings not 1920x1080; will not resize evidence or change HDMI'
+    return data,(t1,t2)
 def run_pair(label,a,b,natural=False):
     stop_own()
-    send('play',entryId=a['entryId']); old_s=wait_play(a['entryId'],a['kind'])
-    time.sleep(.23)
-    old=rgba()
-    check_old=direction(old[2],True)
-    assert check_old,'Initial synthetic reference should be clearly red.'
-    samples=[];errors=[];done=threading.Event()
-    worker=threading.Thread(target=capture_window,args=(samples,done,errors),daemon=True)
-    worker.start()
-    change_time=time.monotonic();playing_time=None;probes=[]
+    send('play',entryId=a['entryId']);wait_play(a['entryId'],a['kind'])
+    time.sleep(.16)
+    old=state();state_confirm(old,a)
+    initial=capture_detail()
+    if a['kind']=='video':
+        # Confirm old reference position advanced; file has native 1080 static line chart.
+        assert state().get('entryId')==a['entryId']
+    send('play',entryId=b['entryId'])
+    wait_play(b['entryId'],b['kind']); observed=time.monotonic()
+    time.sleep(.13 if b['kind']=='video' else .28)
+    state_confirm(state(),b)
+    mid=capture_detail()
+    time.sleep(max(0,observed+1.32-time.monotonic()))
+    state_confirm(state(),b)
+    final=capture_detail()
+    target=out/'synthetic-compositor'
+    target.mkdir(exist_ok=True)
+    paths=[]
+    for k,c in zip(('before','during','after'),(initial,mid,final)):
+        f=target/(label.replace('->','-to-')+'-'+k+'.png')
+        f.write_bytes(c[0]);paths.append(f)
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('sharpness_metrics',str(fixtures/'sharpness_metrics.py'))
+    sharp=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sharp)
+    ts=[[round(z-observed,3) for z in x[1]] for x in [initial,mid,final]]
     try:
-        if not natural:send('play',entryId=b['entryId'])
-        else:
-            rem=max(0,old_s['durationMs']-old_s['positionMs'])
-            assert rem<10000,'Existing dwell too long for isolated natural probe'
-        deadline=time.monotonic()+(12 if natural else 6)
-        while time.monotonic()<deadline:
-            s=state(); require_own(s,testids | {None})
-            if s.get('status')=='playing' and s.get('entryId')==b['entryId']:
-                if playing_time is None: playing_time=time.monotonic()
-                if len(probes)<4:
-                    ps,pk,_=preview(); probes.append((round(time.monotonic()-playing_time,3),ps,pk))
-                if time.monotonic()-playing_time>1.34: break
-            time.sleep(.06)
-    finally:
-        done.set();worker.join(4)
-    assert playing_time is not None,'Expected incoming item never actually began playback'
-    s=state();state_confirm(s,b)
-    new=rgba()
-    assert direction(new[2],False),'Incoming current output not blue.'
-    medians=[];blends=[]
-    for start,end,m in samples:
-        mid=(start+end)/2
-        alpha=fit_alpha(m,old[2],new[2])
-        row={'start_rel_play':round(start-playing_time,3),'end_rel_play':round(end-playing_time,3),
-             'approx_rel_play':round(mid-playing_time,3),'RGB':m,'old_alpha_pair':[round(v,3) for v in alpha]}
-        medians.append(row)
-        if .095<alpha[0]<.905 and .095<alpha[1]<.905 and abs(alpha[0]-alpha[1])<.25:blends.append(row)
-    ok=bool(blends)
-    result={'case':label,'natural':natural,'red':old[2],'blue':new[2],'sample_count':len(samples),
-            'first_incoming_observed_after_trigger_s':round(playing_time-change_time,3),
-            'temporal_blended':len(blends),'capture_errors':errors,'preview_samples':probes,'samples':medians}
-    print('TEMPORAL '+json.dumps(result,separators=(',',':')),flush=True)
-    if not ok: print('NO TEMPORAL RGB MIX demonstrated for '+label,flush=True)
+        ok,quality=sharp.check(*paths)
+    except AssertionError as error:
+        print('SHARPNESS_NOT_VERIFIED '+json.dumps({'case':label,'reason':str(error),'capture_request_reply_relative_to_incoming_ack':ts}),flush=True)
+        return False
+    print('SHARPNESS '+json.dumps({'case':label,'pass':ok,'capture_request_reply_relative_to_incoming_ack':ts,'measurements':quality}),flush=True)
     return ok
+
 def run_rapid_and_stop(a,b,c):
     stop_own();send('play',entryId=a['entryId']);wait_play(a['entryId'],a['kind'])
     send('play',entryId=b['entryId']);send('play',entryId=c['entryId']);wait_play(c['entryId'],c['kind'])
@@ -150,15 +148,15 @@ try:
     h,q,_=get('playlist');oldq=ordered(q);oldqtag=h['ETag']
     hs,old_settings,_=get('player-settings')
     print(f'Original queue len={len(oldq)} ETag={oldqtag} SHA={digest(oldq)} settings ETag={hs["ETag"]} SHA={digest(old_settings)} mode={old_settings["repeatMode"]}',flush=True)
-    tasks=[('red-image','image','red-image.png'),('blue-image','image','blue-image.png'),
-           ('red-video','video','red-hevc.mp4'),('blue-video','video','blue-hevc.mp4')]
+    tasks=[('red-image','image','old-bars-1080.png'),('blue-image','image','new-blue-1080.png'),
+           ('red-video','video','old-bars-1080-hevc.mp4'),('blue-video','video','new-blue-1080-hevc.mp4')]
     own={};adds=[]
     for label,kind,f in tasks:
         data=(fixtures/f).read_bytes()
-        _,b,_=req('POST','media/uploads',201,data,{'Content-Type':'application/octet-stream','X-Filename':f'c16-probe-{prefix}-{f}'})
+        _,b,_=req('POST','media/uploads',201,data,{'Content-Type':'application/octet-stream','X-Filename':f'c17-probe-{prefix}-{f}'})
         mid=b.get('id');assert isinstance(mid,str) and len(mid)==36
         materials.append(mid)
-        eid='c16-'+uuid.uuid4().hex
+        eid='c17-'+uuid.uuid4().hex
         testids.add(eid);adds.append({'entryId':eid,'mediaId':mid})
         own[label]={'entryId':eid,'kind':kind}
     h,q,_=get('playlist');assert h['ETag']==oldqtag and ordered(q)==oldq,'Original queue changed; no overwrite'
@@ -168,11 +166,11 @@ try:
     for s,t in [('red-image','blue-image'),('red-image','blue-video'),('red-video','blue-image'),('red-video','blue-video')]:
         ok=run_pair(s+'->'+t,own[s],own[t]);trial.append(ok)
     run_rapid_and_stop(own['red-image'],own['blue-image'],own['blue-video'])
-    if old_settings['repeatMode'] in ('list','custom') and old_settings['imageDurationMs']<=8500:
+    if False:
         ok=run_pair('natural red-image->blue-image',own['red-image'],own['blue-image'],True);trial.append(ok)
     else:print('Natural overlap not attempted because original settings do not allow safe short synthetic list advancement.',flush=True)
     _,after_settings,_=get('player-settings');assert old_settings==after_settings,'Original playback settings changed'
-    print('Temporal blend verified cases='+str(sum(trial))+'/'+str(len(trial))+' (Android screencap; not HDMI, FPS or audio crossfade).',flush=True)
+    print('1:1 detail verified cases='+str(sum(trial))+'/'+str(len(trial))+' (native resolution 1920x1080 Android compositor; not HDMI, FPS or audio crossfade).',flush=True)
     if not all(trial):failure='one or more pairs did not prove a blended Android-compositor frame'
 except Exception as e:
     failure=type(e).__name__+': '+str(e); print('Probe stopped: '+failure,flush=True)

@@ -1,14 +1,14 @@
 {
-  "apk_metadata": "D:\\Unity\\Project\\AndroidMediaPlayer-v1-http-c16\\build\\integration\\AndroidMediaPlayer-V1-c16-crossfade-2f3279198f8a.apk",
-  "apk_sha256": "2f3279198f8aecae19657928593e8922bc65b809563acd09828e13cdf836d828",
-  "apk_bytes": 5837767,
-  "prior_sha256": "f575daaf6f0bfcc633ffb648f0fad6330fcc609919d7dc3deb2676e38b23c6af",
+  "apk_metadata": "D:\\Unity\\Project\\AndroidMediaPlayer-v1-http-c17\\build\\integration\\AndroidMediaPlayer-V1-c17-sharp-crossfade-5cb6d3c5853c.apk",
+  "apk_sha256": "5cb6d3c5853c5dba41c6b4e75a7b88a1e03cab27783809fba86b20ea8bcbe5db",
+  "apk_bytes": 5767111,
+  "prior_sha256": "2f3279198f8aecae19657928593e8922bc65b809563acd09828e13cdf836d828",
   "changed_members": {
-    "AndroidManifest.xml": "e8d933d7e4361ff7591ee869cac102c9cea539ea1eff2d530d7cf3c68cc5119e",
-    "assets/control.css": "9f235a6ce01893045ba7818649bedaae447dcbfe5b0ca2c0e1454ab82365ba1c",
-    "classes4.dex": "c7ab507122a6d09d579a22c08d2c2a9fc6e81719b7d13389ab190ad75b51131e"
+    "AndroidManifest.xml": "34029700ba5c174dc648b2c7dd5df0187f79151e89be03223c765a90a64cc052",
+    "classes4.dex": "6e3e22c5e2de3ddb73fe410287d04e5dd4664ed359aca65f1fe0b5f57437fcc2"
   },
   "unchanged_assets": {
+    "assets/control.css": "9f235a6ce01893045ba7818649bedaae447dcbfe5b0ca2c0e1454ab82365ba1c",
     "assets/control.js": "9a62fbfc27b06295a9930e25c5f9498a39b4c40f25fa36794efb319637ee1c25",
     "assets/index.html": "be0f297aae5e7d63cdddef618fa64b82bb016980b8d2017468808d5eda41e028",
     "assets/library.html": "f48b4521fcc7f254e024ff5177404f6742260bd36be0dbf27ff2dc9080c869d5",
