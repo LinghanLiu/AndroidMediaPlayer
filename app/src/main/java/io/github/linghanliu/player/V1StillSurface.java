@@ -16,25 +16,6 @@ final class V1StillSurface extends SurfaceView implements SurfaceHolder.Callback
     private Bitmap bitmap;
     private boolean retainedForTransition;
     private PostedFrame visual;
-    private V1StillWarm diagnosticWarm;
-    void setDiagnosticWarm(V1StillWarm warm) {diagnosticWarm=warm;}
-    boolean hasNoStill() {return bitmap==null;}
-    boolean postWarmBlackBuffer() {
-        if(bitmap!=null || !isShown() || !getHolder().getSurface().isValid()) return false;
-        Canvas c=null;
-        boolean black=false;
-        try {
-            c=getHolder().lockCanvas();
-            if(c!=null && c.getWidth()>0 && c.getHeight()>0) {c.drawColor(Color.BLACK);black=true;}
-        } catch(RuntimeException unavailable) {black=false;}
-        finally {
-            if(c!=null) {
-                try {getHolder().unlockCanvasAndPost(c);}
-                catch(RuntimeException unavailable) {black=false;}
-            }
-        }
-        return black;
-    }
 
     /** Borrow the decoded pixels only after they have been posted to the visible still surface. */
     PostedFrame retainForTransition(int w,int h) {
@@ -128,14 +109,12 @@ final class V1StillSurface extends SurfaceView implements SurfaceHolder.Callback
     }
     @Override public void surfaceCreated(SurfaceHolder holder) {
         posted=false; geometryReady=false; changed(); drawStill();
-        if(diagnosticWarm!=null) diagnosticWarm.onHolderCreated();
     }
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h) {
         posted=false; geometryReady=false; changed(); drawStill();
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
         posted=false; geometryReady=false; changed();
-        if(diagnosticWarm!=null) diagnosticWarm.onHolderDestroyed();
     }
     private void changed() { visual=null; if(surfaceChanged!=null) surfaceChanged.run(); }
 

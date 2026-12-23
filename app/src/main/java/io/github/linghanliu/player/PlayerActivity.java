@@ -29,7 +29,6 @@ public final class PlayerActivity extends Activity {
     private PlaybackController playback;
     private V1SurfacePreview preview;
     private V1Crossfade crossfade;
-    private V1StillWarm stillWarm;
     private V1HttpHost lan;
     private TextView status;
     private View blankLayer;
@@ -77,10 +76,9 @@ public final class PlayerActivity extends Activity {
         stoppedCurtain.setBackgroundColor(Color.BLACK);
         stoppedCurtain.setVisibility(View.GONE);
         root.addView(stoppedCurtain,new FrameLayout.LayoutParams(-1,-1));
-        stillWarm=new V1StillWarm(stillSurface,stoppedCurtain);
-        stillSurface.setDiagnosticWarm(stillWarm);
-        playback.setStillWarm(stillWarm);
-        crossfade=new V1Crossfade(this,stillSurface,preview,stoppedCurtain);
+        V1MediaReveal mediaReveal=new V1MediaReveal(this);
+        root.addView(mediaReveal,new FrameLayout.LayoutParams(-1,-1));
+        crossfade=new V1Crossfade(this,stillSurface,preview,stoppedCurtain,mediaReveal);
         root.addView(crossfade.plane,new FrameLayout.LayoutParams(-1,-1));
         playback.setSwitchEffects(crossfade);
         blankLayer=new View(this);
@@ -99,7 +97,7 @@ public final class PlayerActivity extends Activity {
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(0xc0000000);
         status.setPadding(16, 8, 16, 8);
-        status.setText("V1 C20.3-T · Web control is off · Select a local sample");
+        status.setText("V1 C20.4 · Web control is off · Select a local sample");
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout row=new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
@@ -338,19 +336,16 @@ public final class PlayerActivity extends Activity {
         super.onResume();
         if(preview!=null) preview.setForeground(true);
         if(crossfade!=null) crossfade.setForeground(true);
-        if(stillWarm!=null) stillWarm.setForeground(true);
     }
 
     @Override protected void onPause() {
         if(crossfade!=null) crossfade.setForeground(false);
-        if(stillWarm!=null) stillWarm.setForeground(false);
         if(preview!=null) preview.setForeground(false);
         super.onPause();
     }
 
     @Override protected void onDestroy() {
         if(crossfade!=null) crossfade.close();
-        if(stillWarm!=null) stillWarm.close();
         if(preview!=null) preview.close();
         if (lan != null) lan.close();
         if (playback != null) playback.close();

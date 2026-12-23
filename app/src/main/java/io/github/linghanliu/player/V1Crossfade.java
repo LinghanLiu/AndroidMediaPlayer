@@ -21,6 +21,7 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
     static final long VIDEO_WAIT_MS=2500L;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final V1StillSurface still;
+    private final V1MediaReveal mediaReveal;
     private final V1SurfacePreview preview;
     private final View curtain;
     final Plane plane;
@@ -30,8 +31,8 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
     private boolean fadePending, incomingVideo, videoFirstFrame, revealingStill;
     private long readyDeadline;
 
-    V1Crossfade(Context context,V1StillSurface still,V1SurfacePreview preview,View curtain) {
-        this.still=still;this.preview=preview;this.curtain=curtain;
+    V1Crossfade(Context context,V1StillSurface still,V1SurfacePreview preview,View curtain,V1MediaReveal mediaReveal) {
+        this.still=still;this.preview=preview;this.curtain=curtain;this.mediaReveal=mediaReveal;
         plane=new Plane(context);
         plane.addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob) -> {
             V1StillSurface.PostedFrame frame=plane.frame;
@@ -74,30 +75,12 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
         if(plane.frame!=null && incomingVideo) cut();
     }
 
-    @Override public boolean revealStill(Bitmap image,boolean fill,Runnable opaque) {
-        if(closed || !foreground || image.hasAlpha() ||
-                plane.getWidth()<=0 || plane.getHeight()<=0) return false;
+    @Override public boolean revealStill(Bitmap image,boolean fill,Runnable opaque,Runnable failed) {
+        if(closed || !foreground) return false;
         cut();
+        if(!mediaReveal.start(image,fill,opaque,failed)) return false;
         revealingStill=true;
-        plane.frame=new V1StillSurface.PostedFrame(image,plane.getWidth(),plane.getHeight(),fill);
-        plane.revealAlpha=0;
-        plane.setAlpha(1f);
-        plane.setVisibility(View.VISIBLE);plane.invalidate();
         preview.setTransitionActive(true);
-        final long epoch=visualEpoch, began=SystemClock.uptimeMillis();
-        fadeStep=() -> {
-            if(epoch!=visualEpoch || !foreground) return;
-            float alpha=Math.min(1f,(SystemClock.uptimeMillis()-began)/(float)FADE_MS);
-            plane.revealAlpha=Math.round(alpha*255f);
-            plane.invalidate();
-            if(alpha<1f) plane.postOnAnimation(fadeStep);
-            else {
-                // Leave alpha=1 through the normal still Surface handoff.
-                delayedFade=() -> {if(epoch==visualEpoch) opaque.run();};
-                main.postDelayed(delayedFade,COMPOSITOR_SETTLE_MS);
-            }
-        };
-        plane.postOnAnimation(fadeStep);
         return true;
     }
 
@@ -109,7 +92,7 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
     }
 
     void observe(PlaybackController.Event event) {
-        if(plane.frame==null) return;
+        if(plane.frame==null && !revealingStill) return;
         PlaybackController.Snapshot p=event.snapshot;
         if(p.blank || event.type==PlaybackController.EventType.STOPPED ||
                 p.phase==PlaybackController.Phase.ERROR) {cut();return;}
@@ -152,10 +135,11 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
         if(fadeStep!=null) plane.removeCallbacks(fadeStep);
         if(fadeLimit!=null) main.removeCallbacks(fadeLimit);
         waitLimit=delayedFade=fadeStep=fadeLimit=null;
+        boolean hadFrame=plane.frame!=null || revealingStill;
+        mediaReveal.cut();
         fadePending=incomingVideo=videoFirstFrame=revealingStill=false;
         readyDeadline=0;
-        boolean hadFrame=plane.frame!=null;
-        plane.frame=null;plane.revealAlpha=-1;
+        plane.frame=null;
         hidePlane();
         plane.setAlpha(1f);
         plane.invalidate();
@@ -169,7 +153,6 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
 
     static final class Plane extends View {
         V1StillSurface.PostedFrame frame;
-        int revealAlpha=-1;
         private final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
 
         Plane(Context context) {super(context);}
@@ -178,8 +161,7 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
             super.onDraw(c);
             V1StillSurface.PostedFrame f=frame;
             if(f==null || !f.matches(getWidth(),getHeight())) return;
-            if(revealAlpha>=0) f.drawReveal(c,paint,revealAlpha);
-            else f.draw(c,paint);
+            f.draw(c,paint);
         }
     }
 }
