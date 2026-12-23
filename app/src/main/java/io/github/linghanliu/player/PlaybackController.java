@@ -75,10 +75,9 @@ public final class PlaybackController implements AutoCloseable {
     private LoopMode requested = LoopMode.NONE, effective = LoopMode.NONE;
     private volatile Snapshot current = state();
     private Surface surface;
-    private V1SurfaceCycle surfaceCycle;
-    private boolean videoSurfaceWaiting;
-    private long surfaceBindingSerial;
-    void setVideoSurfaceCycle(V1SurfaceCycle next) {surfaceCycle=next;}
+    private V1StillWarm stillWarm;
+    private boolean stillWarmWaiting;
+    void setStillWarm(V1StillWarm warm) {stillWarm=warm;}
     private IjkMediaPlayer player;
     private final VideoOutputProof videoOutputProof=new VideoOutputProof();
     private File staged, pendingFile;
@@ -433,7 +432,6 @@ public final class PlaybackController implements AutoCloseable {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post(() -> setSurface(next)); return; }
         if (closed) return;
         if(next!=surface) {
-            surfaceBindingSerial++;
             if(player==null) videoOutputProof.clear();
             else videoOutputProof.invalidateBinding(generation);
         }
@@ -450,19 +448,25 @@ public final class PlaybackController implements AutoCloseable {
     }
 
     private void openWhenSurfaceReady() {
-        if(!videoSurfaceWaiting && surface!=null && surface.isValid() && pendingLoaded && !initStarted)
+        if(!stillWarmWaiting && surface!=null && surface.isValid() && pendingLoaded && !initStarted) {
+            if(stillWarm!=null && !stillWarm.safeForVideo()) {
+                fail(playId,"Diagnostic still Surface is still live; playback was not started.");
+                return;
+            }
             open(pendingFile,generation,effective==LoopMode.CONTINUOUS);
+        }
     }
 
-    private void requestVideoSurfaceCycle(long gen,long id) {
-        if(surfaceCycle==null || surface==null || !surface.isValid()) return;
-        videoSurfaceWaiting=true;
-        boolean requested=surfaceCycle.request(() -> {
+    private void requestStillPrime(long gen,long id) {
+        if(stillWarm==null) return;
+        stillWarmWaiting=true;
+        boolean requested=stillWarm.request(safe -> {
             if(closed || generation!=gen || playId!=id) return;
-            videoSurfaceWaiting=false;
-            openWhenSurfaceReady();
+            stillWarmWaiting=false;
+            if(safe) openWhenSurfaceReady();
+            else fail(id,"Diagnostic still Surface did not safely hide; playback was not started.");
         });
-        if(!requested) videoSurfaceWaiting=false;
+        if(!requested) stillWarmWaiting=false;
     }
 
     public long play(String pathOrUri) { return play(pathOrUri, LoopMode.CONTINUOUS); }
@@ -481,8 +485,7 @@ public final class PlaybackController implements AutoCloseable {
             if (scheme != null && !"content".equalsIgnoreCase(scheme) && !"file".equalsIgnoreCase(scheme)) {
                 closeLease(lease); reject(id, "Only local paths, file:// or content:// sources are supported"); return;
             }
-            final boolean keepStillPath=still;
-            final boolean cycleEligible=knownVideo && !keepStillPath &&
+            final boolean primeStill=knownVideo && !still &&
                 (player==null || (videoPresent && !audioOnly));
             replace(id,animateFromStillToVideo,true,() -> {
             releaseSession();
@@ -493,7 +496,7 @@ public final class PlaybackController implements AutoCloseable {
             position=duration=0; decoder=error=""; phase=Phase.PREPARING; wantPlay=true;
             emit(id, EventType.ACCEPTED, null);
             emit(id, EventType.PREPARING, null);
-            if(cycleEligible) requestVideoSurfaceCycle(gen,id);
+            if(primeStill) requestStillPrime(gen,id);
             main.postDelayed(() -> {
                 if (generation == gen && (phase == Phase.PREPARING || phase == Phase.STARTING))
                     fail(playId, "Timed out waiting for preparation or first output");
@@ -708,8 +711,7 @@ public final class PlaybackController implements AutoCloseable {
             // Explicit upstream default: never request a paused/pre-start rendering notification.
             p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "render-wait-start", 0);
             p.setScreenOnWhilePlaying(false);
-            android.util.Log.i("V1SurfaceCycle","native-bind serial="+surfaceBindingSerial+
-                " valid="+(surface!=null && surface.isValid())+" play="+playId);
+            android.util.Log.i("V1StillWarm","native-video-bind uptime="+SystemClock.uptimeMillis()+" play="+playId);
             p.setSurface(surface);
             p.setDataSource(local.getAbsolutePath());
             p.setVolume(volume, volume);
@@ -898,8 +900,8 @@ public final class PlaybackController implements AutoCloseable {
     }
 
     private void releaseSession() {
-        if(surfaceCycle!=null) surfaceCycle.cancel();
-        videoSurfaceWaiting=false;
+        if(stillWarm!=null) stillWarm.cancel();
+        stillWarmWaiting=false;
         videoOutputProof.clear();
         videoWidth=videoHeight=videoSarNum=videoSarDen=codedWidth=codedHeight=0;
         updateVideoGeometry();
