@@ -50,26 +50,6 @@ final class V1StillSurface extends SurfaceView implements SurfaceHolder.Callback
     }
     private void changed() { if(surfaceChanged!=null) surfaceChanged.run(); }
 
-    /** Copy what this still surface is actually showing, including its old aspect bars. */
-    Bitmap copyTransitionFrame(int sideLimit) {
-        int w=getWidth(),h=getHeight();
-        if(bitmap==null || !geometryReady || !isShown() || w<2 || h<2) return null;
-        Bitmap result=null;
-        try {
-            double scale=Math.min(1d,sideLimit/(double)Math.max(w,h));
-            result=Bitmap.createBitmap(Math.max(1,(int)Math.round(w*scale)),
-                Math.max(1,(int)Math.round(h*scale)),Bitmap.Config.ARGB_8888);
-            Canvas canvas=new Canvas(result);
-            canvas.drawColor(Color.BLACK);
-            DisplayGeometry.Bounds b=DisplayGeometry.fit(result.getWidth(),result.getHeight(),
-                (double)bitmap.getWidth()/bitmap.getHeight(),fill);
-            canvas.drawBitmap(bitmap,null,new RectF(b.left,b.top,b.left+b.width,b.top+b.height),paint);
-            return result;
-        } catch(RuntimeException | OutOfMemoryError unavailable) {
-            if(result!=null)result.recycle();
-            return null;
-        }
-    }
     private void drawStill() {
         if(bitmap==null || !getHolder().getSurface().isValid()) return;
         Canvas canvas=null;

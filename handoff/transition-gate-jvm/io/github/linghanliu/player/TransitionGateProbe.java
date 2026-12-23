@@ -32,11 +32,11 @@ public final class TransitionGateProbe {
  public static void main(String[] args)throws Exception{
     Case c=new Case(PlaybackController.Phase.PLAYING,true);c.replace(2,true);
     ok(c.fx.captures==1&&c.starts==0,"single capture before replacement, not dual start");
-    V1Crossfade.Frame frame=new V1Crossfade.Frame();c.fx.pending.get(0).accept(frame);Handler.advance(121);
+    V1Crossfade.Frame frame=new V1Crossfade.Frame();c.fx.pending.get(0).accept(frame);Handler.advance(161);
     ok(c.starts==1&&c.fx.arms==1&&c.fx.shown==frame&&c.fx.armedId==2,"valid frame arms only incoming ID before single start");
     c=new Case(PlaybackController.Phase.PLAYING,true);c.replace(2,true);
-    Handler.advance(119);ok(c.starts==0,"capture does not exceed one scheduled wait");
-    Handler.advance(1);ok(c.starts==1&&c.fx.arms==1&&c.fx.shown==null,"120ms timeout hard-fallback and start");
+    Handler.advance(159);ok(c.starts==0,"capture does not exceed one scheduled wait");
+    Handler.advance(1);ok(c.starts==1&&c.fx.arms==1&&c.fx.shown==null,"160ms timeout hard-fallback and start");
     frame=new V1Crossfade.Frame();c.fx.pending.get(0).accept(frame);
     ok(frame.released==1&&c.starts==1,"late timed-out frame recycled and does not restart");
     c=new Case(PlaybackController.Phase.COMPLETED,true);c.replace(3,true);
@@ -55,13 +55,19 @@ public final class TransitionGateProbe {
     ok(c.starts==1&&c.fx.armedId==5,"only newest request opens");
     c=new Case(PlaybackController.Phase.PLAYING,true);c.replace(3,true);c.core.stop();Handler.advance(0);
     ok(c.core.getState().phase==PlaybackController.Phase.STOPPED&&c.starts==0&&c.discards==1&&c.fx.cuts==1,"actual explicit stop cancels waiting job and clears effect");
-    frame=new V1Crossfade.Frame();c.fx.pending.get(0).accept(frame);Handler.advance(121);
+    frame=new V1Crossfade.Frame();c.fx.pending.get(0).accept(frame);Handler.advance(161);
     ok(frame.released==1&&c.starts==0&&c.core.getState().phase==PlaybackController.Phase.STOPPED,"late pixel and timeout cannot reopen after stop");
     c=new Case(PlaybackController.Phase.PLAYING,true);c.replace(2,true);c.set("generation",99L);
     frame=new V1Crossfade.Frame();c.fx.pending.get(0).accept(frame);
     ok(frame.released==1&&c.starts==1&&c.fx.shown==null,"old-generation frame rejected but requested target can start");
     c=new Case(PlaybackController.Phase.PLAYING,true);c.replace(3,true);c.core.close();Handler.advance(0);
     ok(c.starts==0&&c.discards==1&&c.fx.cuts==1,"controller close drops pending transition/lease");
+    c=new Case(PlaybackController.Phase.PLAYING,true);c.replace(9,true);
+    Handler.elapseWithoutDispatch(161);
+    frame=new V1Crossfade.Frame();c.fx.pending.get(0).accept(frame);
+    ok(frame.released==1&&c.starts==1&&c.fx.shown==null,"callback dispatched before timeout runnable but beyond monotonic deadline is discarded");
+    Handler.advance(1);
+    ok(c.starts==1,"delayed timer not allowed to restart after monotonic callback rejection");
     System.out.println("PASS actual PlaybackController replacement gate "+passed+" assertions. Simulated Handler/pixels; no Android device or visual acceptance.");
  }
 }

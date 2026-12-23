@@ -7,7 +7,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.RectF;
+import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -19,7 +19,7 @@ import java.util.function.Consumer;
 
 /** A temporary old-frame overlay. Input decoding always remains on its original SurfaceView. */
 final class V1Crossfade implements PlaybackController.SwitchEffects {
-    static final int MAX_SIDE=640;
+
     static final long FADE_MS=1000L;
     static final long MAX_WAIT_FOR_OUTPUT_MS=1250L;
     static final long COMPOSITOR_SETTLE_MS=34L;
@@ -29,6 +29,7 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
     private final V1StillSurface still;
     private final V1SurfacePreview preview;
     private final View curtain;
+    private final CrossfadeGeometry.Budget budget=new CrossfadeGeometry.Budget();
     final Plane plane;
     private boolean foreground,closed,copyInFlight;
     private long lastCapture=-MIN_CAPTURE_INTERVAL_MS, playId, visualEpoch;
@@ -37,17 +38,29 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
 
     static final class Frame {
         final Bitmap pixels;
-        final float sx,sy;
+        final CrossfadeGeometry bounds;
         final String kind;
-        Frame(Bitmap pixels,float sx,float sy,String kind) {
-            this.pixels=pixels;this.sx=sx;this.sy=sy;this.kind=kind;
+        private final CrossfadeGeometry.Budget owner;
+        private final long chargedBytes;
+        private boolean recycled;
+        Frame(Bitmap pixels,CrossfadeGeometry bounds,String kind,CrossfadeGeometry.Budget owner,long chargedBytes) {
+            this.pixels=pixels;this.bounds=bounds;this.kind=kind;this.owner=owner;this.chargedBytes=chargedBytes;
         }
-        void recycle() { if(!pixels.isRecycled()) pixels.recycle(); }
+        void recycle() {
+            if(recycled) return;
+            recycled=true;
+            try {pixels.recycle();}
+            finally {owner.release(chargedBytes);}
+        }
     }
 
     V1Crossfade(Context context,SurfaceView video,V1StillSurface still,V1SurfacePreview preview,View curtain) {
         this.video=video;this.still=still;this.preview=preview;this.curtain=curtain;
         plane=new Plane(context);
+        plane.addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob) -> {
+            Frame frame=plane.frame;
+            if(frame!=null && !frame.bounds.matchesViewport(r-l,b-t)) cut();
+        });
         plane.setVisibility(View.GONE);
         plane.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
@@ -58,39 +71,48 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
             complete.accept(null);return;
         }
         lastCapture=now;
-        if("image".equals(state.mediaKind) && state.imageOutputReady) {
-            Bitmap b=still.copyTransitionFrame(MAX_SIDE);
-            complete.accept(b==null?null:new Frame(b,1f,1f,"image"));
-            return;
-        }
-        if(!"video".equals(state.mediaKind) || !state.videoOutputReady || !video.isShown() ||
-                !video.getHolder().getSurface().isValid()) {
+        final boolean image="image".equals(state.mediaKind);
+        final SurfaceView source=image?still:video;
+        if(!(image ? state.imageOutputReady && still.geometryReady() :
+                "video".equals(state.mediaKind) && state.videoOutputReady) ||
+                !source.isShown() || !source.getHolder().getSurface().isValid()) {
             complete.accept(null);return;
         }
-        int w=video.getWidth(),h=video.getHeight();
-        float sx=video.getScaleX(),sy=video.getScaleY();
-        if(w<2 || h<2 || sx<=0f || sy<=0f) {complete.accept(null);return;}
-        double scale=Math.min(1d,(double)MAX_SIDE/Math.max(w,h));
+        final float sx=image?1f:source.getScaleX(), sy=image?1f:source.getScaleY();
+        final CrossfadeGeometry at=CrossfadeGeometry.atDisplayPixels(source.getWidth(),source.getHeight(),sx,sy);
+        if(at==null || !at.matchesViewport(plane.getWidth(),plane.getHeight()) || !budget.reserve(at.bytes)) {
+            android.util.Log.i("V1Crossfade","Exact snapshot unavailable: viewport or memory budget");
+            complete.accept(null);return;
+        }
         final Bitmap target;
         try {
-            target=Bitmap.createBitmap(Math.max(1,(int)Math.round(w*scale*sx)),
-                Math.max(1,(int)Math.round(h*scale*sy)),Bitmap.Config.ARGB_8888);
+            target=Bitmap.createBitmap(at.width,at.height,Bitmap.Config.ARGB_8888);
         } catch(IllegalArgumentException | OutOfMemoryError failed) {
-            complete.accept(null);return;
+            budget.release(at.bytes);complete.accept(null);return;
         }
+        final long actual=target.getAllocationByteCount();
+        if(actual<at.bytes || actual>at.bytes && !budget.reserve(actual-at.bytes)) {
+            target.recycle(); budget.release(at.bytes);complete.accept(null);return;
+        }
+        final Frame frame=new Frame(target,at,image?"image":"video",budget,actual);
         copyInFlight=true;
         final long captureEpoch=visualEpoch;
         try {
-            PixelCopy.request(video,target,result -> {
+            PixelCopy.request(source,target,result -> {
                 copyInFlight=false;
-                if(result==PixelCopy.SUCCESS && !closed && foreground && captureEpoch==visualEpoch && video.isShown() &&
-                        video.getHolder().getSurface().isValid()) {
-                    // A legitimate dark frame is allowed; success is not proof of nonblack content.
-                    complete.accept(new Frame(target,sx,sy,"video"));
-                } else {target.recycle();complete.accept(null);}
+                if(result==PixelCopy.SUCCESS && !closed && foreground && captureEpoch==visualEpoch &&
+                        source.isShown() && source.getHolder().getSurface().isValid() &&
+                        at.matchesViewport(source.getWidth(),source.getHeight()) &&
+                        at.matchesViewport(plane.getWidth(),plane.getHeight()) &&
+                        (image || source.getScaleX()==sx && source.getScaleY()==sy)) {
+                    // A legitimately dark frame is valid. This telemetry says only what was copied.
+                    android.util.Log.i("V1Crossfade","Exact "+frame.kind+" snapshot "+at.width+"x"+at.height+
+                        " on "+at.viewportWidth+"x"+at.viewportHeight+" in "+(SystemClock.uptimeMillis()-now)+" ms");
+                    complete.accept(frame);
+                } else {frame.recycle();complete.accept(null);}
             },main);
         } catch(IllegalStateException | IllegalArgumentException unavailable) {
-            copyInFlight=false;target.recycle();complete.accept(null);
+            copyInFlight=false;frame.recycle();complete.accept(null);
         }
     }
 
@@ -98,7 +120,8 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
     @Override public void arm(long nextId,Frame frame) {
         cut();
         if(!closed && foreground) curtain.setVisibility(View.VISIBLE);
-        if(closed || !foreground || frame==null) {
+        if(closed || !foreground || frame==null ||
+                !frame.bounds.matchesViewport(plane.getWidth(),plane.getHeight())) {
             if(frame!=null) frame.recycle();
             return;
         }
@@ -166,20 +189,21 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
 
     static final class Plane extends View {
         Frame frame;
-        private final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
-        private final RectF destination=new RectF();
+        private final Paint paint=new Paint();
+        private final Rect source=new Rect(),destination=new Rect();
 
         Plane(Context context) {super(context);}
 
         @Override protected void onDraw(Canvas c) {
             super.onDraw(c);
             Frame f=frame;
-            if(f==null) return;
+            if(f==null || !f.bounds.matchesViewport(getWidth(),getHeight())) return;
+            CrossfadeGeometry b=f.bounds;
             c.drawColor(Color.BLACK);
-            float w=getWidth()*f.sx,h=getHeight()*f.sy;
-            float x=(getWidth()-w)*0.5f,y=(getHeight()-h)*0.5f;
-            destination.set(x,y,x+w,y+h);
-            c.drawBitmap(f.pixels,null,destination,paint);
+            source.set(0,0,b.width,b.height);
+            destination.set(b.left,b.top,b.left+b.width,b.top+b.height);
+            // Explicit equally sized integer rects bypass density scaling and filtering.
+            c.drawBitmap(f.pixels,source,destination,paint);
         }
     }
 }

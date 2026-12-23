@@ -82,18 +82,19 @@ public final class PlaybackController implements AutoCloseable {
     private boolean initStarted, pendingLoaded, pendingVerified, continuousArmed;
     private volatile long generation;
     private V1StillSurface stillSurface;
-    private static final long SWITCH_CAPTURE_WAIT_MS=120L;
+    private static final long SWITCH_CAPTURE_WAIT_MS=160L;
     interface SwitchEffects {
         void capture(Snapshot source, java.util.function.Consumer<V1Crossfade.Frame> complete);
         void arm(long nextId,V1Crossfade.Frame frame);
         void cut();
     }
     private static final class PendingReplace {
-        final long targetId, sourceGeneration;
+        final long targetId, sourceGeneration, captureDeadline;
         final Runnable start,discard;
         Runnable timeout;
-        PendingReplace(long targetId,long sourceGeneration,Runnable start,Runnable discard) {
-            this.targetId=targetId;this.sourceGeneration=sourceGeneration;this.start=start;this.discard=discard;
+        PendingReplace(long targetId,long sourceGeneration,long captureDeadline,Runnable start,Runnable discard) {
+            this.targetId=targetId;this.sourceGeneration=sourceGeneration;this.captureDeadline=captureDeadline;
+            this.start=start;this.discard=discard;
         }
     }
     private SwitchEffects switchEffects;
@@ -111,9 +112,12 @@ public final class PlaybackController implements AutoCloseable {
             if(switchEffects!=null) switchEffects.cut();
             start.run();return;
         }
-        PendingReplace job=new PendingReplace(id,generation,start,discard);
+        PendingReplace job=new PendingReplace(id,generation,SystemClock.uptimeMillis()+SWITCH_CAPTURE_WAIT_MS,start,discard);
         pendingReplace=job;
-        job.timeout=() -> finishReplace(job,null);
+        job.timeout=() -> {
+            android.util.Log.i("V1Crossfade","Exact snapshot deadline expired; no low-resolution fallback");
+            finishReplace(job,null);
+        };
         main.postDelayed(job.timeout,SWITCH_CAPTURE_WAIT_MS);
         try { switchEffects.capture(before,frame -> finishReplace(job,frame)); }
         catch(RuntimeException | LinkageError failed) { finishReplace(job,null); }
@@ -126,9 +130,13 @@ public final class PlaybackController implements AutoCloseable {
         }
         pendingReplace=null;
         main.removeCallbacks(job.timeout);
-        if(frame!=null && (job.sourceGeneration!=generation || blank ||
-                (!current.videoOutputReady && !current.imageOutputReady))) {
-            frame.recycle();frame=null;
+        if(frame!=null) {
+            boolean expired=SystemClock.uptimeMillis()>=job.captureDeadline;
+            if(expired || job.sourceGeneration!=generation || blank ||
+                    (!current.videoOutputReady && !current.imageOutputReady)) {
+                if(expired) android.util.Log.i("V1Crossfade","Late exact snapshot discarded at monotonic deadline");
+                frame.recycle();frame=null;
+            }
         }
         if(switchEffects!=null) switchEffects.arm(job.targetId,frame);
         else if(frame!=null) frame.recycle();
