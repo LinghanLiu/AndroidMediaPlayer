@@ -1,0 +1,178 @@
+--- a/app/src/main/java/io/github/linghanliu/player/V1HttpHost.java
++++ b/app/src/main/java/io/github/linghanliu/player/V1HttpHost.java
+@@ -216,7 +216,10 @@
+             InetAddress address=V1LanConfig.parsePrivate(bind);
+             if(address.isLoopbackAddress() || NetworkInterface.getByInetAddress(address)==null)
+                 throw new IOException("The selected private LAN address changed.");
+-            V1TlsCredential.Endpoint identity=V1TlsCredential.openGranted(context,policy.host,policy.alias);
++            String expectedIdentity=policy.identityFor(bind);
++            V1TlsCredential.Endpoint identity=policy.privateIpv4
++                ? V1TlsCredential.openGrantedPrivateIpv4(context,expectedIdentity,policy.alias)
++                : V1TlsCredential.openGranted(context,expectedIdentity,policy.alias);
+             if(closed || version!=refreshVersion.get()) return;
+             // Require the current intended link and usable protected identity before changing a fresh account.
+             V1LanTlsSettings current=V1LanTlsSettings.read(context);
+--- a/app/src/main/java/io/github/linghanliu/player/V1LanTlsSettings.java
++++ b/app/src/main/java/io/github/linghanliu/player/V1LanTlsSettings.java
+@@ -15,18 +15,26 @@
+ /** Installer policy contains references and scope, never passwords or private keys. */
+ final class V1LanTlsSettings {
+     static final String HOST="web_https_hostname";
++    static final String PRIVATE_IPV4="web_https_use_private_ipv4";
+     static final String KEY="web_https_key_alias";
+     static final String PEER="web_https_control_peer";
+     static final String SUBNET="web_https_control_subnet";
+     static final String INITIAL_USER="web_initial_admin_username";
+     static final String INITIAL_VERIFIER="web_initial_admin_verifier";
+     final String host,alias;
++    final boolean privateIpv4;
+     final Scope scope;
+     final String initialUser,initialVerifier;
+ 
+     V1LanTlsSettings(String host,String alias,String peer,String subnet,String initialUser,String initialVerifier) {
+-        this.host=V1TlsCredential.canonicalHost(host);
+-        if(this.host.matches("[0-9.]+")) throw new IllegalArgumentException("A trusted DNS hostname is required.");
++        this(host,false,alias,peer,subnet,initialUser,initialVerifier);
++    }
++
++    V1LanTlsSettings(String host,boolean privateIpv4,String alias,String peer,String subnet,String initialUser,String initialVerifier) {
++        this.privateIpv4=privateIpv4;
++        if(privateIpv4 && host!=null && !host.isEmpty())
++            throw new IllegalArgumentException("Choose one managed HTTPS endpoint identity mode.");
++        this.host=privateIpv4 ? null : V1TlsCredential.canonicalHost(host);
+         if(alias==null || !alias.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,79}"))
+             throw new IllegalArgumentException("The granted HTTPS key alias is invalid.");
+         this.alias=alias;
+@@ -39,8 +47,12 @@
+         RestrictionsManager restrictions=context.getSystemService(RestrictionsManager.class);
+         if(restrictions==null) return null;
+         Bundle state=restrictions.getApplicationRestrictions();
+-        if(state==null || !state.containsKey(HOST) && !state.containsKey(KEY) && !state.containsKey(PEER) && !state.containsKey(SUBNET)) return null;
+-        return new V1LanTlsSettings(state.getString(HOST),state.getString(KEY),state.getString(PEER),state.getString(SUBNET),
++        if(state==null || !state.containsKey(HOST) && !state.containsKey(PRIVATE_IPV4) &&
++                !state.containsKey(KEY) && !state.containsKey(PEER) && !state.containsKey(SUBNET)) return null;
++        Object mode=state.get(PRIVATE_IPV4);
++        if(state.containsKey(PRIVATE_IPV4) && !(mode instanceof Boolean))
++            throw new IllegalArgumentException("The managed private-IPv4 flag must be boolean.");
++        return new V1LanTlsSettings(state.getString(HOST),Boolean.TRUE.equals(mode),state.getString(KEY),state.getString(PEER),state.getString(SUBNET),
+             state.getString(INITIAL_USER),state.getString(INITIAL_VERIFIER));
+     }
+ 
+@@ -78,11 +90,16 @@
+         return true;
+     }
+     boolean sameAs(V1LanTlsSettings other) {
+-        return other!=null && host.equals(other.host) && alias.equals(other.alias) && scope.identity.equals(other.scope.identity) &&
++        return other!=null && privateIpv4==other.privateIpv4 && Objects.equals(host,other.host) &&
++            alias.equals(other.alias) && scope.identity.equals(other.scope.identity) &&
+             Objects.equals(initialUser,other.initialUser) && Objects.equals(initialVerifier,other.initialVerifier);
+     }
+ 
+-    String bindingKey(String bind) { return host+"|"+alias+"|"+scope.identity+"|"+bind; }
++    String identityFor(String bind) { return privateIpv4 ? V1TlsCredential.canonicalPrivateIpv4(bind) : host; }
++
++    String bindingKey(String bind) {
++        return (privateIpv4 ? "ip|" : "dns|")+identityFor(bind)+"|"+alias+"|"+scope.identity+"|"+bind;
++    }
+ 
+     static final class Scope {
+         final String identity;
+--- a/app/src/main/java/io/github/linghanliu/player/V1TlsCredential.java
++++ b/app/src/main/java/io/github/linghanliu/player/V1TlsCredential.java
+@@ -26,6 +26,7 @@
+ /** Factory-granted HTTPS server identity. Never prompts or changes platform/browser trust. */
+ final class V1TlsCredential {
+     private static final String SERVER_AUTH="1.3.6.1.5.5.7.3.1";
++    private static final int DNS_SAN=2, IP_ADDRESS_SAN=7;
+ 
+     static final class Endpoint {
+         final String host;
+@@ -35,6 +36,14 @@
+     }
+ 
+     static Endpoint openGranted(Context context,String host,String alias) throws GeneralSecurityException {
++        return openGrantedIdentity(context,canonicalHost(host),alias,DNS_SAN);
++    }
++
++    static Endpoint openGrantedPrivateIpv4(Context context,String host,String alias) throws GeneralSecurityException {
++        return openGrantedIdentity(context,canonicalPrivateIpv4(host),alias,IP_ADDRESS_SAN);
++    }
++
++    private static Endpoint openGrantedIdentity(Context context,String host,String alias,int sanType) throws GeneralSecurityException {
+         final PrivateKey key;
+         final X509Certificate[] chain;
+         try {
+@@ -49,13 +58,21 @@
+         if(key==null || key.getEncoded()!=null ||
+                 !("RSA".equalsIgnoreCase(key.getAlgorithm()) || "EC".equalsIgnoreCase(key.getAlgorithm())))
+             throw new GeneralSecurityException("A protected RSA or EC HTTPS identity is required.");
++        return serverIdentity(host,key,chain,sanType);
++    }
++
++    static Endpoint server(String host,PrivateKey key,X509Certificate[] chain) throws GeneralSecurityException {
++        return serverIdentity(canonicalHost(host),key,chain,DNS_SAN);
++    }
++
++    static Endpoint serverPrivateIpv4(String host,PrivateKey key,X509Certificate[] chain) throws GeneralSecurityException {
++        return serverIdentity(canonicalPrivateIpv4(host),key,chain,IP_ADDRESS_SAN);
++    }
++
++    private static Endpoint serverIdentity(String host,PrivateKey key,X509Certificate[] chain,int sanType) throws GeneralSecurityException {
+         validateChain(chain);
+-        if(!hasExactSan(chain[0],host))
+-            throw new GeneralSecurityException("The saved server certificate does not match the HTTPS hostname.");
+-        return server(host,key,chain);
+-    }
+-
+-    static Endpoint server(String host,PrivateKey key,X509Certificate[] chain) throws GeneralSecurityException {
++        if(!hasExactSan(chain[0],host,sanType))
++            throw new GeneralSecurityException("The saved certificate has no exact SAN for the selected HTTPS address.");
+         SSLContext ssl=SSLContext.getInstance("TLS");
+         ssl.init(new KeyManager[]{new SingleServerIdentity(key,chain)},null,null);
+         return new Endpoint(host,new ModernServerSockets(ssl.getServerSocketFactory()));
+@@ -106,12 +123,23 @@
+         return host;
+     }
+ 
+-    private static boolean hasExactSan(X509Certificate cert,String host) throws GeneralSecurityException {
++    static String canonicalPrivateIpv4(String value) {
++        InetAddress address=V1LanConfig.parsePrivate(value);
++        if(address.isLoopbackAddress() || !address.getHostAddress().equals(value))
++            throw new IllegalArgumentException("An exact RFC1918 private IPv4 address is required.");
++        return address.getHostAddress();
++    }
++
++    private static boolean hasExactSan(X509Certificate cert,String host,int sanType) throws GeneralSecurityException {
+         Collection<List<?>> alternatives=cert.getSubjectAlternativeNames();
+         if(alternatives==null) return false;
+-        for(List<?> alt : alternatives)
+-            if(alt.size()>=2 && Integer.valueOf(2).equals(alt.get(0)) && alt.get(1) instanceof String &&
+-                    host.equalsIgnoreCase((String)alt.get(1))) return true;
++        for(List<?> alt : alternatives) {
++            if(alt.size()<2 || !Integer.valueOf(sanType).equals(alt.get(0)) || !(alt.get(1) instanceof String)) continue;
++            String name=(String)alt.get(1);
++            // Type-7 SAN strings are the X509Certificate API's textual form of iPAddress.
++            // Never resolve names, accept a numerical dNSName, or fall back to the CN.
++            if(sanType==IP_ADDRESS_SAN ? host.equals(name) : host.equalsIgnoreCase(name)) return true;
++        }
+         return false;
+     }
+ 
+--- a/app/src/main/res/xml/web_management_restrictions.xml
++++ b/app/src/main/res/xml/web_management_restrictions.xml
+@@ -1,5 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <restrictions xmlns:android="http://schemas.android.com/apk/res/android">
++    <restriction android:key="web_https_use_private_ipv4" android:restrictionType="bool" android:title="@string/managed_web_private_ip" />
+     <restriction android:key="web_https_hostname" android:restrictionType="string" android:title="@string/managed_web_host" />
+     <restriction android:key="web_https_key_alias" android:restrictionType="string" android:title="@string/managed_web_key" />
+     <restriction android:key="web_https_control_subnet" android:restrictionType="string" android:title="@string/managed_web_subnet" />
+--- a/app/src/main/res/values/managed_web_strings.xml
++++ b/app/src/main/res/values/managed_web_strings.xml
+@@ -1,5 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
++    <string name="managed_web_private_ip">Use assigned private IPv4 with a matching HTTPS certificate (equipment provisioning)</string>
+     <string name="managed_web_host">HTTPS hostname (equipment provisioning)</string>
+     <string name="managed_web_key">Granted HTTPS key alias (equipment provisioning)</string>
+     <string name="managed_web_subnet">Explicit authorized LAN subnet (equipment provisioning)</string>
