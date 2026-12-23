@@ -14,6 +14,7 @@ import java.security.SecureRandom;
 import java.util.*;
 import java.util.concurrent.Semaphore;
 import java.util.function.Predicate;
+import java.util.function.LongSupplier;
 
 public final class Routes {
     public static final String BASE = "/api/v1";
@@ -30,9 +31,24 @@ public final class Routes {
     private boolean previewRequested;
     private final Semaphore loginWorker = new Semaphore(1);
     private final SecureRandom random = new SecureRandom();
-    private final Map<String, Long> sessions = new LinkedHashMap<>();
+    private static final long MAX_ACTIVE_SESSION_MS = 8L * 60 * 60 * 1000;
+    private final Map<String, Session> sessions = new LinkedHashMap<>();
+    private final LongSupplier sessionClock;
+    private static final class Session {
+        final long absoluteDeadline;
+        long idleDeadline;
+        Session(long now, long idleMs) {
+            absoluteDeadline = now + Math.max(idleMs, MAX_ACTIVE_SESSION_MS);
+            idleDeadline = now + idleMs;
+        }
+    }
 
     public Routes(Ports ports, Config cfg) {
+        this(ports, cfg, Routes::millis);
+    }
+
+    Routes(Ports ports, Config cfg, LongSupplier sessionClock) {
+        this.sessionClock = Objects.requireNonNull(sessionClock);
         this.ports = Objects.requireNonNull(ports);
         this.cfg = Objects.requireNonNull(cfg);
         uploads = new Semaphore(cfg.concurrentUploads);
@@ -286,10 +302,26 @@ public final class Routes {
             throw fail(404,"not_found","Route not found.");
         }
         if ((BASE + "/session").equals(r.path)) return session(r, origin);
-        if (!validSession(cookie(r))) throw fail(401,"unauthorized","Sign in to the management console.");
+        final String id = cookie(r);
+        if (!validSession(id)) throw signInRequired();
         if (!"GET".equals(r.method) && !origin.equals(browserOrigin))
             throw fail(403,"origin_required","Browser mutations require a same-origin request.");
         String resource=r.path.substring(BASE.length());
+        if ("/session/activity".equals(resource)) {
+            if (!"POST".equals(r.method)) return method("POST");
+            if (r.query != null || r.contentLength > 0 || r.header("Transfer-Encoding") != null)
+                throw bad("This request takes no data.");
+            // A deliberate foreground action, not a timer-based read, can extend the idle limit.
+            if (!renewSession(id)) throw signInRequired();
+            return new Response(204,null,new byte[0]);
+        }
+        Response response = playerRequest(r,resource);
+        if (!"GET".equals(r.method) && response.status >= 200 && response.status < 300)
+            renewSession(id);  // Successful control only; a long request never revives a signed-out session.
+        return response;
+    }
+
+    private Response playerRequest(Request r, String resource) throws Failure, IOException {
         if(resource.startsWith("/media/") && !"/media/uploads".equals(resource)) {
             String mediaId=resource.substring("/media/".length());
             if(!mediaId.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
@@ -365,7 +397,7 @@ public final class Routes {
                 try{valid=cfg.account.verify(username,password);}
                 catch(GeneralSecurityException e){throw fail(503,"auth_unavailable","Sign-in is temporarily unavailable.");}
                 synchronized(this) {
-                    long now=millis();
+                    long now=sessionClock.getAsLong();
                     if(!valid)throw fail(401,"invalid_credentials","Username or password is incorrect.");
                     purge(now);
                     sessions.remove(cookie(r));
@@ -373,12 +405,14 @@ public final class Routes {
                     byte[] bytes=new byte[32]; random.nextBytes(bytes);
                     StringBuilder hex=new StringBuilder(64);
                     for(byte b:bytes){hex.append(Character.forDigit((b >> 4)&15,16));hex.append(Character.forDigit(b&15,16));}
-                    id=hex.toString(); sessions.put(id,now+cfg.sessionTtlMs);
+                    id=hex.toString(); sessions.put(id,new Session(now,cfg.sessionTtlMs));
                 }
             } finally { loginWorker.release(); }
         } finally { Arrays.fill(password,'\0'); }
         Response response=json(200,Collections.singletonMap("authenticated",true));
-        response.headers.put("Set-Cookie",COOKIE+"="+id+"; Max-Age="+(cfg.sessionTtlMs/1000)+suffix);
+        // Cookie lifetime tracks the hard bound, while the server independently rejects idle sessions.
+        // Renewals never replace the cookie (no response-order race with logout or another sign-in).
+        response.headers.put("Set-Cookie",COOKIE+"="+id+"; Max-Age="+(Math.max(cfg.sessionTtlMs,MAX_ACTIVE_SESSION_MS)/1000)+suffix);
         return response;
     }
     private static String credential(JsonObject o,String key,int max) throws Failure {
@@ -389,12 +423,27 @@ public final class Routes {
         // Empty/oversize values are uniform invalid credentials, not passwords echoed in an error.
         return value.length()>max ? "" : value;
     }
+    private static Failure signInRequired() {
+        return fail(401,"unauthorized","Sign in to the management console.");
+    }
     private synchronized boolean validSession(String id) {
-        purge(millis()); return id!=null && sessions.containsKey(id);
+        purge(sessionClock.getAsLong());
+        return id!=null && sessions.containsKey(id);
+    }
+    private synchronized boolean renewSession(String id) {
+        long now=sessionClock.getAsLong();
+        purge(now);
+        Session session=id==null ? null : sessions.get(id);
+        if (session==null) return false;
+        session.idleDeadline = Math.min(session.absoluteDeadline, now + cfg.sessionTtlMs);
+        return true;
     }
     private void purge(long now) {
-        Iterator<Long> expires=sessions.values().iterator();
-        while(expires.hasNext()) if(expires.next()<=now) expires.remove();
+        Iterator<Session> expires=sessions.values().iterator();
+        while(expires.hasNext()) {
+            Session session=expires.next();
+            if(session.idleDeadline<=now || session.absoluteDeadline<=now) expires.remove();
+        }
     }
     private static String cookie(Request r) {
         String all=r.header("Cookie");
