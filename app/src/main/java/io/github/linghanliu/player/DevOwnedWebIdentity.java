@@ -17,8 +17,10 @@ import java.util.Date;
  */
 final class DevOwnedWebIdentity {
     private static final String PROVIDER="AndroidKeyStore";
-    private static final String ALIAS="amp-developer-https-p256-v1";
-    private static final String PUBLIC_CHAIN_FILE="developer-web-identity-v1.der";
+    private static final String ALIAS=BuildConfig.AMP_DIRECT_HTTPS_LAB
+        ? "amp-developer-https-p256-tls-v2" : "amp-developer-https-p256-v1";
+    private static final String PUBLIC_CHAIN_FILE=BuildConfig.AMP_DIRECT_HTTPS_LAB
+        ? "developer-web-identity-v2.der" : "developer-web-identity-v1.der";
     // One controlled debug fixture may span the mismatched lab device and client clocks.
     private static final long DEBUG_FIXTURE_MAX_VALIDITY = 366L*24*60*60*1000;
 
@@ -30,15 +32,22 @@ final class DevOwnedWebIdentity {
         KeyStore store=openStore();
         if(!store.containsAlias(ALIAS)) {
             KeyPairGenerator generator=KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC,PROVIDER);
+            // Android Conscrypt hashes the TLS transcript itself, then calls the app's
+            // AndroidKeyStore signer via NONEwithECDSA. The lab-only key must accept
+            // that already-generated digest; the negotiated TLS algorithms are unchanged.
+            String[] digests=BuildConfig.AMP_DIRECT_HTTPS_LAB
+                ? new String[]{KeyProperties.DIGEST_NONE,KeyProperties.DIGEST_SHA256,KeyProperties.DIGEST_SHA384,KeyProperties.DIGEST_SHA512}
+                : new String[]{KeyProperties.DIGEST_SHA256,KeyProperties.DIGEST_SHA384,KeyProperties.DIGEST_SHA512};
             generator.initialize(new KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_SIGN)
                 .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
-                .setDigests(KeyProperties.DIGEST_SHA256,KeyProperties.DIGEST_SHA384,KeyProperties.DIGEST_SHA512)
+                .setDigests(digests)
                 .setCertificateSubject(DevWebIdentityProof.SUBJECT)
                 .build());
             generator.generateKeyPair();
             store=openStore();
         }
         Identity i=identity(store);
+        if(BuildConfig.AMP_DIRECT_HTTPS_LAB) DevWebIdentityProof.requireUsableTlsDigest(i.key,i.publicKey);
         byte[] csr=DevWebIdentityProof.publicRequest(i.key,i.publicKey,ip);
         ensureUnchangedNetwork(approved,network,ip);
         return csr;
@@ -79,6 +88,7 @@ final class DevOwnedWebIdentity {
             chain=DevWebIdentityProof.verify(DevWebIdentityProof.readBounded(input),
                 separatelyTrustedCa,i.key,i.publicKey,ip,new Date(),validityLimit(context));
         }
+        if(BuildConfig.AMP_DIRECT_HTTPS_LAB) DevWebIdentityProof.requireUsableTlsDigest(i.key,chain[0].getPublicKey());
         ensureUnchangedNetwork(approved,network,ip);
         return V1TlsCredential.server(ip,i.key,chain);
     }

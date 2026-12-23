@@ -16,7 +16,7 @@ final class DevOwnedWebTlsLab {
     private static final String LAB_PACKAGE="io.github.linghanliu.player.v1httpc08.directhttpslab";
     private static final String FIXTURE_DIR="amp-dev-web-lab";
     private static final String APPROVAL="scope.properties", ROOT="anchor.der", ACCOUNT="account.properties";
-    private static final String CSR="request.der", SIGNED_CHAIN="issued-chain.der";
+    private static final String CSR="request-v2.der", SIGNED_CHAIN="issued-chain-v2.der";
     private DevOwnedWebTlsLab() {}
 
     static boolean enabled(Context ctx) {

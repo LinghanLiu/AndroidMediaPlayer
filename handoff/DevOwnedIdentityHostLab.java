@@ -38,6 +38,9 @@ public final class DevOwnedIdentityHostLab {
     public static void main(String[] args)throws Exception{
         InetAddress loop=InetAddress.getByAddress(new byte[]{127,0,0,1});
         KeyPair enrolled=newKey(), unmatched=newKey(), authorityKey=newKey(), otherCaKey=newKey();
+        DevWebIdentityProof.requireUsableTlsDigest(enrolled.getPrivate(),enrolled.getPublic());
+        check(true,"provider-style digest signs exactly once and verifies against the original message");
+        rejects(()->DevWebIdentityProof.requireUsableTlsDigest(unmatched.getPrivate(),enrolled.getPublic()),"provider-style digest test denies mismatched key");
         byte[] csr=DevWebIdentityProof.publicRequest(enrolled.getPrivate(),enrolled.getPublic(),IP);
         PKCS10CertificationRequest request=new PKCS10CertificationRequest(csr);
         check(request.isSignatureValid(new JcaContentVerifierProviderBuilder().build(enrolled.getPublic())),"standard PKCS#10 signature and public key prove possession");

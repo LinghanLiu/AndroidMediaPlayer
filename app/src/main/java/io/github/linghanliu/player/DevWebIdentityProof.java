@@ -134,6 +134,20 @@ final class DevWebIdentityProof {
         }
     }
 
+    /** Internal startup self-check, never a signing API: verify the Conscrypt provider contract. */
+    static void requireUsableTlsDigest(PrivateKey key,PublicKey pub) throws GeneralSecurityException {
+        byte[] challenge=new byte[32];
+        new SecureRandom().nextBytes(challenge);
+        Signature ecDigestSigner=Signature.getInstance("NONEwithECDSA");
+        ecDigestSigner.initSign(key);
+        ecDigestSigner.update(MessageDigest.getInstance("SHA-256").digest(challenge));
+        Signature verifier=Signature.getInstance(SIGNING);
+        verifier.initVerify(pub);
+        verifier.update(challenge);
+        if(!verifier.verify(ecDigestSigner.sign()))
+            throw new GeneralSecurityException("The enrolled key cannot perform the standard TLS digest signing operation.");
+    }
+
     private static void requireMatchingKey(PrivateKey key,PublicKey pub) throws GeneralSecurityException {
         if(key==null || pub==null || !"EC".equals(key.getAlgorithm()) || !"EC".equals(pub.getAlgorithm()))
             throw new GeneralSecurityException("The enrolled device EC key is unavailable.");
