@@ -38,6 +38,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     V1PlaybackPorts(MediaPlaylistStore store, PlaybackController playback,V1SurfacePreview preview,AndroidStillImageValidator imageValidator) {
         this.store=store; this.playback=playback; this.preview=preview; this.imageValidator=imageValidator;
         playback.addListener(listener);
+        configurationChanged(); // Read the persisted display mode also before a first Web play.
     }
 
     @Override public Routes.State state() throws Routes.Failure {
@@ -113,6 +114,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                     MediaPlaylistStore.PlaybackSnapshot s=store.readPlaybackConfig();
                     loop=adHocLoop(s);
                     imageDuration=s.settings.imageDurationMs;
+                    applyDisplay(s);
                 } catch(IOException invalidConfig) { android.util.Log.w("V1Playback", "Using default settings for the temporary file"); }
                 lastPlaybackId=imageMime==null?playback.play(uri,loop):playback.playStillUri(uri,imageMime,imageDuration);
             }
@@ -125,9 +127,15 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             synchronized(lock) {
                 if (closed) return;
                 policyRefreshPending=true;
+                try { applyDisplay(store.readPlaybackConfig()); }
+                catch(IOException failure) { android.util.Log.w("V1Playback","Could not apply display settings"); }
                 reconcileActiveLoop();
             }
         });
+    }
+
+    private void applyDisplay(MediaPlaylistStore.PlaybackSnapshot s) {
+        playback.setFillWindow(s.settings.displayMode==androidmediaplayer.playlist.DevicePlayerSettingsStore.DisplayMode.WINDOW);
     }
 
     private void reconcileActiveLoop() {
@@ -248,6 +256,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             cancelWork("Superseded by a new playback item.");
             adHoc=false;activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND;targetEntry=item.entryId;pendingVisit=true;consumeHistoryFrom=transition.consumeHistoryFrom;
             failureStatus=null;
+            applyDisplay(s);
             lastPlaybackId=playback.playStill(s.settings.imageDurationMs,() -> {
                 MediaPlaylistStore.MediaHold held=store.holdImage(item.mediaId,imageValidator);
                 try {
@@ -265,6 +274,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             cancelWork("Superseded by a new playback item.");
             adHoc=false; activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND; targetEntry=item.entryId; pendingVisit=true; consumeHistoryFrom=transition.consumeHistoryFrom;
             failureStatus=null;
+            applyDisplay(s);
             lastPlaybackId=playback.playOwned(lease.file.getAbsolutePath(),loopFor(s,item.entryId),lease);
             submitted=true;
             if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);

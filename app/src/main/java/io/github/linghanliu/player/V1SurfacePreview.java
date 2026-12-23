@@ -1,6 +1,8 @@
 package io.github.linghanliu.player;
 
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.os.Handler;
@@ -28,7 +30,10 @@ final class V1SurfacePreview implements AutoCloseable {
     private final AtomicBoolean requestQueued=new AtomicBoolean();
     private final PlaybackController.Listener playbackListener=event -> observe(event.snapshot);
     private volatile Frame latest;
-    private volatile SurfaceView view,stillView;
+    private volatile SurfaceView view;
+    private volatile V1StillSurface stillView;
+    private boolean fillVideo;
+    private double videoRatio;
     private volatile long epoch;
     private volatile boolean foreground,closed;
     private long lastStartNs;
@@ -62,10 +67,16 @@ final class V1SurfacePreview implements AutoCloseable {
         view=next;
     }
 
-    void setStillView(SurfaceView next) {
+    void setStillView(V1StillSurface next) {
         if(Looper.myLooper()!=Looper.getMainLooper()) {main.post(() -> setStillView(next));return;}
         if(closed) return;
         stillView=next;invalidate();
+    }
+
+    void setVideoAspect(boolean fill,double ratio) {
+        if(closed || fillVideo==fill && Double.compare(videoRatio,ratio)==0) return;
+        fillVideo=fill;videoRatio=ratio;
+        invalidate();
     }
 
     void stillSurfaceChanged() {
@@ -129,18 +140,25 @@ final class V1SurfacePreview implements AutoCloseable {
         SurfaceView v=surfaceFor(p);
         observe(p);
         if(closed || !foreground || inFlight || !eligible(p) || v==null || !v.isShown()) return;
+        if(v==stillView && !stillView.geometryReady()) return;
         Surface surface=v.getHolder().getSurface();
         if(surface==null || !surface.isValid()) return;
         long now=System.nanoTime();
         if(startedBefore && now-lastStartNs<MIN_INTERVAL_NS) return;
         Rect frame=v.getHolder().getSurfaceFrame();
-        int ww=frame.width(),hh=frame.height();
+        if(frame.width()<2 || frame.height()<2) return;
+        // The video view's untransformed bounds are the whole playback window.
+        // PixelCopy reads the producer; its destination must include the same
+        // display fit, rather than making the resized producer look fullscreen.
+        int ww=v.getWidth(),hh=v.getHeight();
         if(ww<2 || hh<2) return;
         double scale=Math.min(1d,MAX_SIDE/(double)Math.max(ww,hh));
         int width=Math.max(1,(int)Math.round(ww*scale)),height=Math.max(1,(int)Math.round(hh*scale));
+        final DisplayGeometry.Bounds aperture=DisplayGeometry.fit(width,height,videoRatio,v==stillView || fillVideo);
+        final boolean pad=aperture.width!=width || aperture.height!=height;
         Bitmap target;
         try {
-            target=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+            target=Bitmap.createBitmap(aperture.width,aperture.height,Bitmap.Config.ARGB_8888);
         } catch(IllegalArgumentException | OutOfMemoryError allocationFailed) {
             lastStartNs=now; startedBefore=true; latest=null; return;
         }
@@ -160,17 +178,27 @@ final class V1SurfacePreview implements AutoCloseable {
                 try {
                     encoder.execute(() -> {
                         Frame ready=null;
+                        Bitmap formatted=target;
                         try {
                             if(isCurrent(requestEpoch,playId) && ("image".equals(mediaKind) || !nearBlack(target))) {
+                                if(pad) {
+                                    formatted=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+                                    Canvas canvas=new Canvas(formatted);
+                                    canvas.drawColor(Color.BLACK);
+                                    canvas.drawBitmap(target,aperture.left,aperture.top,new Paint());
+                                }
                                 ByteArrayOutputStream out=new ByteArrayOutputStream(32768);
-                                if(target.compress(Bitmap.CompressFormat.JPEG,JPEG_QUALITY,out) &&
+                                if(formatted.compress(Bitmap.CompressFormat.JPEG,JPEG_QUALITY,out) &&
                                         out.size()>0 && out.size()<=MAX_JPEG_BYTES) {
                                     ready=new Frame(out.toByteArray(),capturedAt,requestEpoch,playId,width,height,mediaKind);
                                 }
                             }
                         } catch(RuntimeException | OutOfMemoryError ignored) {
                             // Failed/blank readbacks are never advertised as a picture.
-                        } finally { target.recycle(); }
+                        } finally {
+                            if(formatted!=target) formatted.recycle();
+                            target.recycle();
+                        }
                         Frame resultFrame=ready;
                         main.post(() -> finish(requestEpoch,playId,resultFrame));
                     });

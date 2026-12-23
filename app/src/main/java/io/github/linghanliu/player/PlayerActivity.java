@@ -45,6 +45,25 @@ public final class PlayerActivity extends Activity {
         root.setBackgroundColor(Color.BLACK);
         SurfaceView surface=new SurfaceView(this);
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
+        // Scale only the platform-composited video layer. Its Surface/producer/buffer
+        // dimensions do not change when the setting is toggled. The black root backs it.
+        final boolean[] fillVideo={false};
+        final double[] videoRatio={0d};
+        Runnable layoutVideo=() -> {
+            int w=surface.getWidth(),h=surface.getHeight();
+            if(w<1 || h<1) return;
+            DisplayGeometry.Bounds b=DisplayGeometry.fit(w,h,videoRatio[0],fillVideo[0]);
+            surface.setPivotX(w*0.5f);
+            surface.setPivotY(h*0.5f);
+            float sx=b.width/(float)w,sy=b.height/(float)h;
+            if(surface.getScaleX()!=sx) surface.setScaleX(sx);
+            if(surface.getScaleY()!=sy) surface.setScaleY(sy);
+            preview.setVideoAspect(fillVideo[0],videoRatio[0]);
+        };
+        surface.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> layoutVideo.run());
+        playback.setVideoGeometryListener((fill,ratio) -> {
+            fillVideo[0]=fill;videoRatio[0]=ratio;layoutVideo.run();
+        });
         V1StillSurface stillSurface=new V1StillSurface(this);
         root.addView(stillSurface,new FrameLayout.LayoutParams(-1,-1));
         playback.setStillSurface(stillSurface,visible -> surface.setVisibility(visible?View.INVISIBLE:View.VISIBLE));
@@ -72,7 +91,7 @@ public final class PlayerActivity extends Activity {
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(0xc0000000);
         status.setPadding(16, 8, 16, 8);
-        status.setText("V1 C11 · Web control is off · Select a local sample");
+        status.setText("V1 C12 · Web control is off · Select a local sample");
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout row=new LinearLayout(this);
         row.setGravity(Gravity.CENTER);

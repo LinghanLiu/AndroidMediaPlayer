@@ -20,7 +20,8 @@ public final class MediaPlaylistStore {
     private static final int LEGACY_LIST_MAGIC = 0x414d4c31;
     private static final int LIST_MAGIC = 0x414d4c32;
     private static final int LEGACY_SETTINGS_MAGIC = 0x414d5331;
-    private static final int SETTINGS_MAGIC = 0x414d5332;
+    private static final int DURATION_SETTINGS_MAGIC = 0x414d5332;
+    private static final int SETTINGS_MAGIC = 0x414d5333;
     private static final String TRASH_PREFIX = ".trash-";
     private static final Map<File, Integer> ACTIVE = new HashMap<>();
     private static final int LEGACY_HEAD_MAGIC = 0x414d4831;
@@ -439,12 +440,20 @@ public final class MediaPlaylistStore {
     public DevicePlayerSettingsStore.Snapshot savePlayerSettings(long expectedSettingsVersion, PlaylistPolicy.Mode repeatMode,
                                                                   Map<String, String> customNext,
                                                                   Integer imageDurationMs) throws IOException {
+        return savePlayerSettings(expectedSettingsVersion, repeatMode, customNext, imageDurationMs, null);
+    }
+
+    public DevicePlayerSettingsStore.Snapshot savePlayerSettings(long expectedSettingsVersion, PlaylistPolicy.Mode repeatMode,
+                                                                  Map<String, String> customNext, Integer imageDurationMs,
+                                                                  DevicePlayerSettingsStore.DisplayMode displayMode)
+            throws IOException {
         synchronized (LOCK) {
             DevicePlayerSettingsStore.Snapshot current = loadSettings();
             if (current.settingsVersion != expectedSettingsVersion) throw new VersionConflictException(current.settingsVersion);
             DevicePlayerSettingsStore.Snapshot next = new DevicePlayerSettingsStore.Snapshot(
                 nextVersion(settingsDir, current.settingsVersion), repeatMode, customNext,
-                imageDurationMs == null ? current.imageDurationMs : imageDurationMs);
+                imageDurationMs == null ? current.imageDurationMs : imageDurationMs,
+                displayMode == null ? current.displayMode : displayMode);
             buildPolicy(loadPlaylist(), next);
             commit(settingsDir, next.settingsVersion, encodeSettings(next));
             return next;
@@ -577,7 +586,8 @@ public final class MediaPlaylistStore {
             if (newPlaylist && !settingsHead && revisionFiles(settingsDir).isEmpty()) {
                 // New-store partial initialization fails closed rather than guessing a missing head.
                 DevicePlayerSettingsStore.Snapshot initial = new DevicePlayerSettingsStore.Snapshot(
-                    0, PlaylistPolicy.Mode.LIST, Collections.emptyMap(), DevicePlayerSettingsStore.DEFAULT_IMAGE_DURATION_MS);
+                    0, PlaylistPolicy.Mode.LIST, Collections.emptyMap(), DevicePlayerSettingsStore.DEFAULT_IMAGE_DURATION_MS,
+                    DevicePlayerSettingsStore.DEFAULT_DISPLAY_MODE);
                 commit(settingsDir, 0, encodeSettings(initial));
                 commit(playlistDir, 0, encodePlaylist(new Snapshot(0, Collections.emptyList())));
             } else if (!playlistHead) {
@@ -602,7 +612,8 @@ public final class MediaPlaylistStore {
                         }
                     }
                     DevicePlayerSettingsStore.Snapshot imported = new DevicePlayerSettingsStore.Snapshot(
-                        0, decoded.mode, validRules, DevicePlayerSettingsStore.DEFAULT_IMAGE_DURATION_MS);
+                        0, decoded.mode, validRules, DevicePlayerSettingsStore.DEFAULT_IMAGE_DURATION_MS,
+                        DevicePlayerSettingsStore.DEFAULT_DISPLAY_MODE);
                     commit(settingsDir, 0, encodeSettings(imported));
                 }
                 SettingsRevision loaded = readSettingsRevision();
@@ -611,7 +622,7 @@ public final class MediaPlaylistStore {
                 if (loaded.legacy) {
                     long upgradedVersion = nextVersion(settingsDir, settings.settingsVersion);
                     settings = new DevicePlayerSettingsStore.Snapshot(upgradedVersion, settings.repeatMode,
-                            settings.customNext, DevicePlayerSettingsStore.DEFAULT_IMAGE_DURATION_MS);
+                            settings.customNext, settings.imageDurationMs, settings.displayMode);
                     commit(settingsDir, upgradedVersion, encodeSettings(settings));
                 }
                 if (decoded.legacy) {
@@ -651,15 +662,18 @@ public final class MediaPlaylistStore {
             try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(
                     readFrame(new File(settingsDir, fileName(version)))))) {
                 int magic = in.readInt();
-                if ((magic != SETTINGS_MAGIC && magic != LEGACY_SETTINGS_MAGIC) || in.readLong() != version) {
+                if ((magic != SETTINGS_MAGIC && magic != DURATION_SETTINGS_MAGIC && magic != LEGACY_SETTINGS_MAGIC)
+                        || in.readLong() != version) {
                     throw new IOException("Bad settings version");
                 }
-                boolean legacy = magic == LEGACY_SETTINGS_MAGIC;
+                boolean legacy = magic != SETTINGS_MAGIC;
                 PlaylistPolicy.Mode mode = parseMode(in.readUTF());
                 Map<String, String> jumps = readRules(in);
-                int duration = legacy ? DevicePlayerSettingsStore.DEFAULT_IMAGE_DURATION_MS : in.readInt();
+                int duration = magic == LEGACY_SETTINGS_MAGIC ? DevicePlayerSettingsStore.DEFAULT_IMAGE_DURATION_MS : in.readInt();
+                DevicePlayerSettingsStore.DisplayMode displayMode = legacy ? DevicePlayerSettingsStore.DEFAULT_DISPLAY_MODE
+                    : DevicePlayerSettingsStore.parseDisplayMode(in.readUTF());
                 if (in.read() != -1) throw new IOException("Trailing settings bytes");
-                return new SettingsRevision(new DevicePlayerSettingsStore.Snapshot(version, mode, jumps, duration), legacy);
+                return new SettingsRevision(new DevicePlayerSettingsStore.Snapshot(version, mode, jumps, duration, displayMode), legacy);
             }
         } catch (IOException | IllegalArgumentException | NullPointerException corrupt) {
             throw new StoreUnavailableException("Committed settings revision unavailable", corrupt);
@@ -734,6 +748,7 @@ public final class MediaPlaylistStore {
                 out.writeUTF(jump.getValue());
             }
             out.writeInt(settings.imageDurationMs);
+            out.writeUTF(DevicePlayerSettingsStore.displayModeName(settings.displayMode));
         }
         return bytes.toByteArray();
     }

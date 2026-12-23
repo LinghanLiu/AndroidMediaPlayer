@@ -82,6 +82,28 @@ public final class PlaybackController implements AutoCloseable {
     private boolean initStarted, pendingLoaded, pendingVerified, continuousArmed;
     private volatile long generation;
     private V1StillSurface stillSurface;
+    private SurfaceViewGeometryListener videoGeometryListener;
+    private boolean fillWindow;
+    private int videoWidth,videoHeight,videoSarNum,videoSarDen,codedWidth,codedHeight;
+
+    @FunctionalInterface interface SurfaceViewGeometryListener {
+        void changed(boolean fillWindow,double videoRatio);
+    }
+    void setVideoGeometryListener(SurfaceViewGeometryListener listener) {
+        videoGeometryListener=listener;
+        updateVideoGeometry();
+    }
+    void setFillWindow(boolean next) {
+        if(Looper.myLooper()!=Looper.getMainLooper()) {main.post(() -> setFillWindow(next));return;}
+        if(closed || fillWindow==next) return;
+        fillWindow=next;
+        if(stillSurface!=null) stillSurface.setFillWindow(next);
+        updateVideoGeometry();
+    }
+    private void updateVideoGeometry() {
+        if(videoGeometryListener!=null) videoGeometryListener.changed(fillWindow,
+            DisplayGeometry.videoRatio(videoWidth,videoHeight,videoSarNum,videoSarDen,codedWidth,codedHeight));
+    }
     private java.util.function.Consumer<Boolean> stillVisibility;
     private boolean still, stillPosted;
     private StillPlaybackClock stillClock;
@@ -106,6 +128,7 @@ public final class PlaybackController implements AutoCloseable {
 
     void setStillSurface(V1StillSurface view,java.util.function.Consumer<Boolean> visibility) {
         stillSurface=view; stillVisibility=visibility;
+        if(view!=null) view.setFillWindow(fillWindow);
     }
 
     long playStill(int durationMs,StillLoader loader) {
@@ -453,6 +476,8 @@ public final class PlaybackController implements AutoCloseable {
             player=p;
             p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-all-videos", 1);
             p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-hevc", 1);
+            // Let the existing Android hardware decoder rotate the buffer, not app GL.
+            p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1);
             p.setOnMediaCodecSelectListener((mp, mime, profile, level) -> {
                 if ("video/hevc".equalsIgnoreCase(mime)) {
                     String hardware=selectHardwareHevc();
@@ -478,9 +503,21 @@ public final class PlaybackController implements AutoCloseable {
                     if (info != null && info.mMeta != null) {
                         videoPresent=videoPresent || info.mMeta.mVideoStream != null;
                         audioOnly=!videoPresent && info.mMeta.mAudioStream != null;
+                        if(info.mMeta.mVideoStream!=null) {
+                            codedWidth=info.mMeta.mVideoStream.mWidth;
+                            codedHeight=info.mMeta.mVideoStream.mHeight;
+                            if(videoSarNum<=0 || videoSarDen<=0) {
+                                videoSarNum=info.mMeta.mVideoStream.mSarNum;
+                                videoSarDen=info.mMeta.mVideoStream.mSarDen;
+                            }
+                        }
                     }
                 } catch (RuntimeException ignored) { }
                 updateMetrics();
+                if(videoWidth<=0 || videoHeight<=0) {
+                    videoWidth=p.getVideoWidth(); videoHeight=p.getVideoHeight();
+                }
+                updateVideoGeometry();
                 phase=Phase.PREPARED;
                 emit(playId, EventType.PREPARED,
                      requested == LoopMode.CONTINUOUS && effective == LoopMode.STANDARD
@@ -489,7 +526,11 @@ public final class PlaybackController implements AutoCloseable {
                 else { phase=Phase.PAUSED; emit(pauseId, EventType.PAUSED, null); }
             });
             p.setOnVideoSizeChangedListener((mp, w, h, n, d) -> {
-                if (isActive(p, gen) && w > 0 && h > 0) videoPresent=true;
+                if(!isActive(p,gen) || w<1 || h<1) return;
+                videoPresent=true;
+                videoWidth=w;videoHeight=h;
+                if(n>0 && d>0) {videoSarNum=n;videoSarDen=d;}
+                updateVideoGeometry();
             });
             p.setOnInfoListener((mp, what, extra) -> {
                 if (!isActive(p, gen)) return false;
@@ -623,6 +664,8 @@ public final class PlaybackController implements AutoCloseable {
     }
 
     private void releaseSession() {
+        videoWidth=videoHeight=videoSarNum=videoSarDen=codedWidth=codedHeight=0;
+        updateVideoGeometry();
         generation++;
         main.removeCallbacks(tick);
         main.removeCallbacks(stillEnd);

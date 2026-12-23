@@ -15,7 +15,16 @@ final class V1StillSurface extends SurfaceView implements SurfaceHolder.Callback
     private final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
     private Bitmap bitmap;
     private Runnable framePosted, surfaceChanged;
-    private boolean posted;
+    private boolean posted, fill, geometryReady;
+    boolean geometryReady() { return geometryReady; }
+
+    void setFillWindow(boolean next) {
+        if(fill==next) return;
+        fill=next;
+        geometryReady=false;
+        changed();
+        drawStill();
+    }
 
     V1StillSurface(Context context) {
         super(context);
@@ -26,18 +35,18 @@ final class V1StillSurface extends SurfaceView implements SurfaceHolder.Callback
     void present(Bitmap next,Runnable postedCallback) {
         bitmap=next;
         framePosted=postedCallback;
-        posted=false;
+        posted=false; geometryReady=false;
         setVisibility(next==null?View.INVISIBLE:View.VISIBLE);
         drawStill();
     }
     @Override public void surfaceCreated(SurfaceHolder holder) {
-        posted=false; changed(); drawStill();
+        posted=false; geometryReady=false; changed(); drawStill();
     }
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h) {
-        posted=false; changed(); drawStill();
+        posted=false; geometryReady=false; changed(); drawStill();
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
-        posted=false; changed();
+        posted=false; geometryReady=false; changed();
     }
     private void changed() { if(surfaceChanged!=null) surfaceChanged.run(); }
     private void drawStill() {
@@ -48,10 +57,9 @@ final class V1StillSurface extends SurfaceView implements SurfaceHolder.Callback
             canvas=getHolder().lockCanvas();
             if(canvas==null || canvas.getWidth()<=0 || canvas.getHeight()<=0) return;
             canvas.drawColor(Color.BLACK);
-            float scale=Math.min(canvas.getWidth()/(float)bitmap.getWidth(),canvas.getHeight()/(float)bitmap.getHeight());
-            float w=bitmap.getWidth()*scale,h=bitmap.getHeight()*scale;
-            float x=(canvas.getWidth()-w)*0.5f,y=(canvas.getHeight()-h)*0.5f;
-            canvas.drawBitmap(bitmap,null,new RectF(x,y,x+w,y+h),paint);
+            DisplayGeometry.Bounds b=DisplayGeometry.fit(canvas.getWidth(),canvas.getHeight(),
+                (double)bitmap.getWidth()/bitmap.getHeight(),fill);
+            canvas.drawBitmap(bitmap,null,new RectF(b.left,b.top,b.left+b.width,b.top+b.height),paint);
             drawn=true;
         } catch(RuntimeException unavailable) { drawn=false; }
         finally {
@@ -60,6 +68,7 @@ final class V1StillSurface extends SurfaceView implements SurfaceHolder.Callback
                 catch(RuntimeException unavailable) {drawn=false;}
             }
         }
+        if(drawn) geometryReady=true;
         if(drawn && !posted) {
             posted=true;
             if(framePosted!=null) framePosted.run();
