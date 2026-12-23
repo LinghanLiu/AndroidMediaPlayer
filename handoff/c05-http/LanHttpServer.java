@@ -15,7 +15,12 @@ import org.apache.httpcore.message.BasicHttpResponse;
 
 /** Android-compatible transport using AndServer's relocated HttpCore (no Android framework dependency). */
 public final class LanHttpServer implements Closeable {
-    private final Routes routes;
+    interface Handler {
+        boolean supportsScheme(String scheme);
+        Routes.Response handle(Routes.Request request);
+        default void afterResponse(Routes.Response response) {}
+    }
+    private final Handler handler;
     private final ServerSocket listener;
     private final String scheme;
     private final int idleMs;
@@ -27,20 +32,31 @@ public final class LanHttpServer implements Closeable {
     /** Construction binds and starts. Supply an exact management interface address, not 0.0.0.0. */
     public LanHttpServer(Routes routes, InetAddress address, int port, int workers,
                          int idleMs, long requestDeadlineMs, ServerSocketFactory factory) throws IOException {
+        this(normal(routes),address,port,workers,idleMs,requestDeadlineMs,factory);
+    }
+    private static Handler normal(Routes routes){
+        Objects.requireNonNull(routes);
+        return new Handler(){
+            @Override public boolean supportsScheme(String scheme){return routes.supportsScheme(scheme);}
+            @Override public Routes.Response handle(Routes.Request r){return routes.handle(r);}
+        };
+    }
+    LanHttpServer(Handler handler, InetAddress address, int port, int workers,
+                  int idleMs, long requestDeadlineMs, ServerSocketFactory factory) throws IOException {
         if(address==null || address.isAnyLocalAddress() || address.isMulticastAddress()
                 || workers<2 || workers>32 || idleMs<1000 || requestDeadlineMs<idleMs)
             throw new IllegalArgumentException("Explicit bind address and bounded connection limits required");
-        this.routes=Objects.requireNonNull(routes);
+        this.handler=Objects.requireNonNull(handler);
         this.idleMs=idleMs; this.requestDeadlineMs=requestDeadlineMs;
         this.workers=new ThreadPoolExecutor(workers,workers,0,TimeUnit.MILLISECONDS,new SynchronousQueue<Runnable>());
         deadlines.setRemoveOnCancelPolicy(true);
         listener=Objects.requireNonNull(factory).createServerSocket();
         scheme=listener instanceof SSLServerSocket ? "https" : "http";
-        if(!routes.supportsScheme(scheme)) {
+        if(!handler.supportsScheme(scheme)) {
             close();
             throw new IllegalArgumentException("Password login requires a configured HTTPS server socket except for an explicit test fixture.");
         }
-        try { listener.bind(new InetSocketAddress(address,port),workers*2); }
+        try { listener.setReuseAddress(true); listener.bind(new InetSocketAddress(address,port),workers*2); }
         catch(IOException e) { close(); throw e; }
         Thread acceptor=new Thread(this::accept,"AMP-http-listener");
         acceptor.setDaemon(true); acceptor.start();
@@ -65,6 +81,7 @@ public final class LanHttpServer implements Closeable {
 
     private void serve(Socket socket){
         ScheduledFuture<?> timeout=null;
+        Routes.Response result=null;
         try {
             timeout=deadlines.schedule(() -> forget(socket),requestDeadlineMs,TimeUnit.MILLISECONDS);
             DefaultBHttpServerConnection connection=new DefaultBHttpServerConnection(8192,null,null,
@@ -113,15 +130,16 @@ public final class LanHttpServer implements Closeable {
             int q=target.indexOf('?');
             String path=q<0 ? target : target.substring(0,q);
             String query=q<0 ? null : target.substring(q+1);
-            Routes.Response response=routes.handle(new Routes.Request(method,path,query,
+            result=handler.handle(new Routes.Request(method,path,query,
                     socket.getInetAddress().getHostAddress(),scheme,headers,len==null ? -1 : length,body));
             // One request per connection: never drain an unauthorized or rejected upload.
-            write(connection,response,"HEAD".equals(method));
+            write(connection,result,"HEAD".equals(method));
         } catch(IOException | HttpException | RejectedExecutionException ignored){
             // Cloud/box disconnects and slow headers are connection-local, not listener failures.
         } finally {
             if (timeout!=null) timeout.cancel(false);
             forget(socket);
+            if(result!=null)try{handler.afterResponse(result);}catch(RuntimeException ignored){}
         }
     }
 
@@ -143,7 +161,7 @@ public final class LanHttpServer implements Closeable {
         switch(n){
             case 200:return "OK"; case 201:return "Created"; case 202:return "Accepted"; case 204:return "No Content";
             case 400:return "Bad Request"; case 401:return "Unauthorized"; case 403:return "Forbidden"; case 404:return "Not Found";
-            case 405:return "Method Not Allowed"; case 408:return "Request Timeout"; case 411:return "Length Required";
+            case 405:return "Method Not Allowed"; case 408:return "Request Timeout"; case 410:return "Gone"; case 411:return "Length Required";
             case 412:return "Precondition Failed"; case 413:return "Content Too Large"; case 415:return "Unsupported Media Type";
             case 417:return "Expectation Failed"; case 422:return "Unprocessable Content"; case 428:return "Precondition Required";
             case 429:return "Too Many Requests"; case 503:return "Service Unavailable"; case 507:return "Insufficient Storage";
@@ -154,7 +172,7 @@ public final class LanHttpServer implements Closeable {
     @Override public void close(){
         try{listener.close();}catch(IOException ignored){}
         for(Socket socket:clients) forget(socket);
-        workers.shutdownNow(); deadlines.shutdownNow();
+        workers.shutdown(); deadlines.shutdownNow();
     }
 }
 

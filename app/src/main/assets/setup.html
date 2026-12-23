@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>首次设置 · AndroidMediaPlayer</title>
+<link rel="stylesheet" href="/assets/setup.css">
+<script defer src="/assets/setup.js"></script>
+</head>
+<body>
+<header class="bar"><div class="wrap bar-inner"><span class="brand">AndroidMediaPlayer</span><span class="badge">本机首次设置</span></div></header>
+<main class="wrap">
+<div class="intro"><div><p class="eyebrow">FIRST-RUN SETUP</p><h1>设置管理员密码</h1><p>改好初始密码后，才可启用局域网管理。</p></div></div>
+<div class="card auth">
+  <p id="setupStatus" class="feedback" role="status" aria-live="polite">正在检查本机设置入口…</p>
+  <form id="setupLogin" method="post" hidden>
+    <h2>使用初始账号登录</h2>
+    <label for="factoryUsername">用户名</label>
+    <input id="factoryUsername" autocomplete="username" required>
+    <label for="factoryPassword">初始密码</label>
+    <input id="factoryPassword" type="password" autocomplete="current-password" required>
+    <div class="btn-row"><button type="submit" class="primary" disabled>继续</button></div>
+  </form>
+  <form id="setupPassword" method="post" hidden>
+    <h2>更改初始密码</h2>
+    <label for="newPassword">新密码</label>
+    <input id="newPassword" type="password" autocomplete="new-password" required>
+    <label for="confirmPassword">再次输入新密码</label>
+    <input id="confirmPassword" type="password" autocomplete="new-password" required>
+    <div class="btn-row"><button type="submit" class="primary" disabled>保存新密码</button><button id="setupBack" type="button">返回</button></div>
+  </form>
+  <noscript>本机首次设置需要浏览器启用 JavaScript。</noscript>
+</div>
+</main>
+</body>
+</html>

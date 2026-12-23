@@ -68,3 +68,8 @@ hr{border:0;border-top:1px solid var(--line);margin-block:14px}
 #settingsJumps .setting{margin-top:7px}
 #settingsJumps label{min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 @media(max-width:490px){nav{flex-wrap:wrap;gap:1px}nav a,nav button{padding-inline:7px;font-size:.92rem}}
+
+.first-setup{margin-top:14px;padding-top:10px;border-top:1px solid var(--line);color:var(--muted);font-size:.9rem}
+.first-setup summary{display:list-item;min-height:36px;cursor:pointer}
+.first-setup p+p{margin-top:6px}
+#setupStatus{margin-top:0;margin-bottom:14px;min-height:1.5em}
