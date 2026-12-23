@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.method.PasswordTransformationMethod;
+import java.util.Arrays;
 import android.widget.EditText;
 import android.graphics.Color;
 import android.net.Uri;
@@ -60,12 +61,11 @@ public final class PlayerActivity extends Activity {
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(0xc0000000);
         status.setPadding(16, 8, 16, 8);
-        status.setText(initialMessage());
+        status.setText("V1 c06 · Web control is off · Select a local sample");
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout row=new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
         Button choose=button("Open local file", row, () -> {
-            if(!allowControl()) return;
             Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             // Include raw streams and samples whose document provider labels them octet-stream.
@@ -74,8 +74,8 @@ public final class PlayerActivity extends Activity {
             catch (android.content.ActivityNotFoundException noPicker) { status.setText("No Android document picker is installed."); }
         });
         button("Pause / resume", row, this::togglePause);
-        button("Stop", row, () -> { if(allowControl()) lan.operatorStop(); });
-        button("Blank", row, () -> { if(allowControl()) playback.setBlank(!playback.getState().blank); });
+        button("Stop", row, lan::operatorStop);
+        button("Blank", row, () -> playback.setBlank(!playback.getState().blank));
         button("Web account", row, this::showWebManagement);
         controls.addView(row, new LinearLayout.LayoutParams(-1, -2));
         FrameLayout.LayoutParams placement=new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
@@ -99,55 +99,25 @@ public final class PlayerActivity extends Activity {
         });
     }
 
-    private String initialMessage() {
-        switch(V1LanConfig.accountState(this)) {
-            case PROVISIONED: return "V1 c05 · Web control is off · Select a local sample";
-            case LOCKED: return "V1 c05 · Management account locked · No factory reset is available";
-            default: return "V1 c05 · Complete first setup before playback or web control";
-        }
-    }
-
-    private boolean allowControl() {
-        if(V1LanConfig.accountState(this)==V1LanConfig.AccountState.PROVISIONED) return true;
-        status.setText(initialMessage());
-        return false;
-    }
-
     private void showWebManagement() {
-        V1LanConfig.AccountState state=V1LanConfig.accountState(this);
-        if(state==V1LanConfig.AccountState.LOCKED) {
-            new AlertDialog.Builder(this).setTitle("Management account locked")
-                .setMessage("Existing account data is incomplete or invalid. Factory credentials are disabled; playback and LAN remain locked.")
-                .setPositiveButton("Close",null).show();
-            return;
-        }
-        if(state==V1LanConfig.AccountState.FRESH) {
-            String[] choices={"Start Windows localhost first setup","Stop the setup listener"};
-            new AlertDialog.Builder(this).setTitle("First setup required")
-                .setItems(choices,(dialog,which) -> {
-                    if(which==0) new AlertDialog.Builder(this)
-                        .setTitle("First setup on Windows")
-                        .setMessage("Open only the temporary setup page at http://127.0.0.1:8081. It cannot play media or manage the device. Use an explicitly authorized local Windows forward, preferably USB ADB. This setup window expires after 10 minutes.")
-                        .setPositiveButton("Start first setup",(d,w) -> lan.startWindowsFirstSetup(status::setText))
-                        .setNegativeButton("Cancel",null).show();
-                    else lan.disable(status::setText);
-                }).setNegativeButton("Close",null).show();
-            return;
-        }
-        String[] choices={"Start localhost sign-in","Import server PKCS#12 for HTTPS","Stop the web listener"};
+        String[] alternatives={"Set or change the local account", "Import server PKCS#12 for HTTPS", "Start Windows localhost control", "Stop the web listener"};
         new AlertDialog.Builder(this).setTitle("Web management")
-            .setItems(choices,(dialog,which) -> {
-                if(which==0) new AlertDialog.Builder(this)
-                    .setTitle("Local web control only")
-                    .setMessage("Bind only to 127.0.0.1:8081 and accept only the local peer. The local mode is for an authorized Windows ADB preview; LAN needs trusted HTTPS.")
-                    .setPositiveButton("Start local sign-in",(d,w) -> lan.startLocalTest(status::setText))
-                    .setNegativeButton("Cancel",null).show();
+            .setItems(alternatives,(dialog,which) -> {
+                if(which==0) showAccountSetup();
                 else if(which==1) selectServerIdentity();
+                else if(which==2) new AlertDialog.Builder(this)
+                    .setTitle("Windows localhost only")
+                    .setMessage("Open the normal web controls only at http://127.0.0.1:8082 via the authorized Windows loopback bridge. Nothing opens on LAN. The local listener stops when this app closes.")
+                    .setPositiveButton("Start local controls",(d,w) -> {
+                        status.setText("Starting Windows localhost control...");
+                        lan.startLocalTest(status::setText);
+                    })
+                    .setNegativeButton("Cancel",null).show();
                 else lan.disable(status::setText);
             }).setNegativeButton("Close",null).show();
     }
+
     private void selectServerIdentity() {
-        if(!allowControl()) return;
         Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*"); // Kiosk document providers can label .p12 as octet-stream.
@@ -156,7 +126,6 @@ public final class PlayerActivity extends Activity {
     }
 
     private void showTlsSetup(Uri document) {
-        if(!allowControl()) return;
         LinearLayout fields=new LinearLayout(this);
         fields.setOrientation(LinearLayout.VERTICAL);
         fields.setPadding(24,8,24,8);
@@ -204,6 +173,64 @@ public final class PlayerActivity extends Activity {
         return field;
     }
 
+    private void showAccountSetup() {
+        LinearLayout fields=new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(24,8,24,8);
+        TextView note=new TextView(this);
+        note.setText("Choose a username and a unique password of 12–128 characters. Saving a custom account is optional for localhost and required for HTTPS LAN. It closes the active web listener and sessions; it does not start networking.");
+        fields.addView(note);
+
+        EditText username=new EditText(this);
+        username.setHint("Management username");
+        username.setSingleLine(true);
+        username.setSaveEnabled(false);
+        username.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        username.setText(V1LanConfig.savedUsername(this));
+        fields.addView(username);
+        EditText password=maskedField("New password");
+        EditText confirmation=maskedField("Confirm password");
+        fields.addView(password);
+        fields.addView(confirmation);
+        TextView feedback=new TextView(this);
+        feedback.setTextColor(Color.rgb(180,32,32));
+        fields.addView(feedback);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Local web account")
+            .setView(fields).setPositiveButton("Save account",null)
+            .setNegativeButton("Cancel",null).create();
+        dialog.setOnDismissListener(d -> {password.getText().clear(); confirmation.getText().clear();});
+        dialog.show();
+        if(dialog.getWindow()!=null) dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String name=username.getText().toString();
+            if(!V1LanConfig.validUsername(name)) {
+                feedback.setText("Username: 1–64 letters/digits plus . _ @ -; first character must be a letter or digit.");
+                return;
+            }
+            int length=password.length();
+            if(length<12 || length>128 || confirmation.length()!=length) {
+                feedback.setText("Enter the same password twice (12–128 characters).");
+                return;
+            }
+            char[] proposed=readChars(password.getText());
+            char[] repeat=readChars(confirmation.getText());
+            boolean transfer=false;
+            try {
+                if(!Arrays.equals(proposed,repeat)) {
+                    feedback.setText("The passwords do not match.");
+                    return;
+                }
+                status.setText("Saving the management account…");
+                transfer=true;
+                lan.provision(name,proposed,status::setText);
+                dialog.dismiss();
+            } finally {
+                Arrays.fill(repeat,'\0');
+                if(!transfer) Arrays.fill(proposed,'\0');
+            }
+        });
+    }
+
     private EditText maskedField(String label) {
         EditText field=new EditText(this);
         field.setHint(label);
@@ -230,14 +257,13 @@ public final class PlayerActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == PICK_MEDIA && result == RESULT_OK && data != null && data.getData() != null && allowControl())
+        if (request == PICK_MEDIA && result == RESULT_OK && data != null && data.getData() != null)
             lan.operatorOpen(data.getData().toString());
         if (request == PICK_TLS && result == RESULT_OK && data != null && data.getData() != null)
             showTlsSetup(data.getData());
     }
 
     private void togglePause() {
-        if(!allowControl()) return;
         switch (playback.getState().phase) {
             case PLAYING: case STARTING: playback.pause(); break;
             case PAUSED: case PREPARED: playback.resume(); break;
@@ -248,7 +274,7 @@ public final class PlayerActivity extends Activity {
     @Override public boolean onKeyUp(int keyCode, KeyEvent event) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_B:
-                if(allowControl()) playback.setBlank(!playback.getState().blank);
+                playback.setBlank(!playback.getState().blank);
                 return true;
             case KeyEvent.KEYCODE_BACK:
                 if (playback.getState().blank) { playback.setBlank(false); return true; }
@@ -257,7 +283,7 @@ public final class PlayerActivity extends Activity {
                 controls.setVisibility(controls.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
                 return true;
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: togglePause(); return true;
-            case KeyEvent.KEYCODE_MEDIA_STOP: if(allowControl()) lan.operatorStop(); return true;
+            case KeyEvent.KEYCODE_MEDIA_STOP: lan.operatorStop(); return true;
             default: return super.onKeyUp(keyCode, event);
         }
     }
@@ -279,8 +305,6 @@ public final class PlayerActivity extends Activity {
         super.onDestroy();
     }
 }
-
-
 
 
 

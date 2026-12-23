@@ -19,15 +19,16 @@ public final class PasswordAccount {
     private final byte[] usernameField;
     private final byte[] salt, verifier;
     private final int iterations;
+    private final boolean localFactory;
 
-    private PasswordAccount(String username, byte[] salt, byte[] verifier, int iterations) {
+    private PasswordAccount(String username, byte[] salt, byte[] verifier, int iterations, boolean localFactory) {
         this.usernameField = usernameField(username);
-        this.salt = salt; this.verifier = verifier; this.iterations = iterations;
+        this.salt = salt; this.verifier = verifier; this.iterations = iterations; this.localFactory=localFactory;
     }
 
     /** Provisioning only. Run off the UI thread, retain the record only, and wipe the caller's password array. */
     public static String newRecord(char[] password) throws GeneralSecurityException {
-        if(!validPassword(password))throw new IllegalArgumentException("Password must be 12–128 characters without controls.");
+        if(!validPassword(password,12))throw new IllegalArgumentException("Password must be 12–128 characters without controls.");
         byte[] salt = new byte[SALT_BYTES]; new SecureRandom().nextBytes(salt);
         byte[] verifier = derive(password,salt,ITERATIONS);
         try {
@@ -47,12 +48,37 @@ public final class PasswordAccount {
         byte[] salt=decode(fields[2],SALT_BYTES), verifier=decode(fields[3],KEY_BYTES);
         try { SecretKeyFactory.getInstance(ALGORITHM); }
         catch (GeneralSecurityException e) { throw new IllegalStateException("Required password verifier provider unavailable.",e); }
-        return new PasswordAccount(username,salt,verifier,cost);
+        return new PasswordAccount(username,salt,verifier,cost,false);
     }
+
+    /** Disposable in-memory default for explicitly opened 127.0.0.1 management only. Never persist a default verifier. */
+    public static PasswordAccount localFactoryAccount() throws GeneralSecurityException {
+        byte[] salt=new byte[SALT_BYTES];new SecureRandom().nextBytes(salt);
+        char[] password=factoryPassword();
+        try {return new PasswordAccount("admin",salt,derive(password,salt,ITERATIONS),ITERATIONS,true);}
+        finally {Arrays.fill(password,'\0');}
+    }
+    boolean isLocalFactory(){return localFactory;}
+
+    /** Device-side explicit LAN setup can refuse any imported verifier for the known factory password. */
+    public boolean usesFactoryPassword()throws GeneralSecurityException {
+        if(localFactory)return true;
+        char[] password=factoryPassword();
+        byte[] candidate=null;
+        try {
+            candidate=derive(password,salt,iterations);
+            return MessageDigest.isEqual(verifier,candidate);
+        } finally {
+            Arrays.fill(password,'\0');
+            if(candidate!=null)Arrays.fill(candidate,(byte)0);
+        }
+    }
+    private static char[] factoryPassword(){return new char[]{'a','d','m','i','n'};}
 
     /** Same derivation path for wrong usernames and wrong passwords of valid shape. */
     boolean verify(String username, char[] password) throws GeneralSecurityException {
-        if(username==null || !USER.matcher(username).matches() || !validPassword(password))return false;
+        if(username==null || !USER.matcher(username).matches() ||
+                !validPassword(password,localFactory?1:12))return false;
         byte[] candidate=derive(password,salt,iterations);
         try {
             return MessageDigest.isEqual(verifier,candidate) & MessageDigest.isEqual(usernameField,usernameField(username));
@@ -79,8 +105,8 @@ public final class PasswordAccount {
             return bytes;
         } finally { spec.clearPassword(); }
     }
-    private static boolean validPassword(char[] password) {
-        if(password==null || password.length<12 || password.length>128)return false;
+    private static boolean validPassword(char[] password,int minimum) {
+        if(password==null || password.length<minimum || password.length>128)return false;
         for(int i=0;i<password.length;i++) {
             char c=password[i];
             if(Character.isISOControl(c))return false;

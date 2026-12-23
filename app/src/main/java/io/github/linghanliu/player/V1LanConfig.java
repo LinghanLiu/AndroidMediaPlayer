@@ -8,24 +8,24 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import amp.http.PasswordAccount;
-import amp.http.LocalAdminEnrollment;
+import java.security.GeneralSecurityException;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.SocketException;
 import java.net.UnknownHostException;
 import java.util.regex.Pattern;
 
-/** C05 credential storage and explicit one-peer LAN configuration. No cross-package migration. */
+/** C06 custom credentials and an explicit one-peer LAN configuration. No cross-package migration. */
 final class V1LanConfig {
-    static final int PORT=8081;
+    static final int PORT=8082;
     static final long MAX_UPLOAD_BYTES=1024L * 1024 * 1024;
     static final long STORAGE_QUOTA_BYTES=4L * MAX_UPLOAD_BYTES;
     private static final String PREFS="v1_c03_management_private";
     private static final String USERNAME="management_username";
     private static final String RECORD="management_password_verifier";
-    private static final String ENROLLED="native_or_loopback_enrolled";
+    private static final String ENROLLED="custom_web_account_initialized";
     // A separate durable file survives loss of the two credential fields in their preferences.
-    private static final String INITIALIZATION_GUARD="v1_c05_initialization.guard";
+    private static final String INITIALIZATION_GUARD="v1_c06_custom_account.guard";
     private static final int GUARD_WRITING='W', GUARD_READY='R';
     private enum GuardState { ABSENT, WRITING, READY, INVALID }
     private static final Object ACCOUNT_IO=new Object();
@@ -45,7 +45,7 @@ final class V1LanConfig {
     }
 
     static V1LanConfig create(String localIp, String allowedClient, PasswordAccount account, boolean tls) throws SocketException {
-        if (account==null) throw new IllegalStateException("Set the local management account first.");
+        if (account==null) throw new IllegalStateException("Management account is not available.");
         InetAddress local=parsePrivate(localIp), peer=parsePrivate(allowedClient);
         if (local.isLoopbackAddress() != peer.isLoopbackAddress())
             throw new IllegalArgumentException("Loopback test requires 127.0.0.1 on both sides.");
@@ -74,8 +74,7 @@ final class V1LanConfig {
                 String username=prefs.getString(USERNAME,null);
                 String record=prefs.getString(RECORD,null);
                 if(!validUsername(username) || record==null) return AccountState.LOCKED;
-                if(LocalAdminEnrollment.open(username,record,false).status()!=LocalAdminEnrollment.Status.PROVISIONED)
-                    return AccountState.LOCKED;
+                PasswordAccount.fromEncoded(username,record);
                 // Adopt a pre-existing valid record without changing that account.
                 // Do this before serving anything so later pair loss cannot re-enable factory setup.
                 if(marker==GuardState.ABSENT && !writeGuard(guard,GUARD_READY,GuardState.READY)) {
@@ -83,56 +82,74 @@ final class V1LanConfig {
                     return AccountState.LOCKED;
                 }
                 return AccountState.PROVISIONED;
-            } catch(IllegalArgumentException | ClassCastException | SecurityException invalid) {
+            } catch(IllegalArgumentException | IllegalStateException | ClassCastException | SecurityException invalid) {
                 return AccountState.LOCKED;
             }
         }
     }
-    static LocalAdminEnrollment openFactoryEnrollment(Context context) {
+    /** Only the worker handling an explicit start of the exact loopback listener uses this. */
+    static PasswordAccount readLocalAccount(Context context) throws GeneralSecurityException {
         synchronized(ACCOUNT_IO) {
-            if(accountState(context)!=AccountState.FRESH)
-                throw new IllegalStateException("Factory setup is unavailable; existing account data was not changed.");
-            return LocalAdminEnrollment.open(null,null,true);
+            switch(accountState(context)) {
+                case FRESH: return PasswordAccount.localFactoryAccount();
+                case PROVISIONED: return readProvisionedAccount(context);
+                default: throw new IllegalStateException("Stored management account is invalid. No listener was opened.");
+            }
         }
     }
 
-    static PasswordAccount readAccount(Context context) {
+    /** LAN must not use a built-in account or even an imported verifier matching its password. */
+    static PasswordAccount readLanAccount(Context context) throws GeneralSecurityException {
         synchronized(ACCOUNT_IO) {
-            AccountState status=accountState(context);
-            if(status==AccountState.LOCKED)
-                throw new IllegalStateException("The management account is locked. Factory credentials are unavailable.");
-            if(status!=AccountState.PROVISIONED)
-                throw new IllegalStateException("Complete local first setup before enabling playback or web control.");
-            SharedPreferences prefs=credentials(context);
-            return LocalAdminEnrollment.open(prefs.getString(USERNAME,null),prefs.getString(RECORD,null),false).accountForLan();
+            AccountState state=accountState(context);
+            if(state==AccountState.FRESH)
+                throw new IllegalStateException("Set a custom local account before enabling HTTPS LAN.");
+            if(state!=AccountState.PROVISIONED)
+                throw new IllegalStateException("Stored management account is invalid. No listener was opened.");
+            PasswordAccount account=readProvisionedAccount(context);
+            if(account.usesFactoryPassword())
+                throw new IllegalStateException("The local default password cannot be used on LAN.");
+            return account;
         }
     }
 
-    /** The only write for first setup, called by the restricted loopback listener. */
-    static boolean commitFirstAccount(Context context,String username,String encoded) {
+    private static PasswordAccount readProvisionedAccount(Context context) {
+        SharedPreferences prefs=credentials(context);
+        return PasswordAccount.fromEncoded(prefs.getString(USERNAME,null),prefs.getString(RECORD,null));
+    }
+
+    static String savedUsername(Context context) {
         synchronized(ACCOUNT_IO) {
-            if(!"admin".equals(username) || accountState(context)!=AccountState.FRESH) return false;
+            try {
+                String value=credentials(context).getString(USERNAME,"");
+                return validUsername(value)?value:"";
+            } catch(ClassCastException | SecurityException invalid) { return ""; }
+        }
+    }
+
+    /** Called after the owner voluntarily sets an account; no factory verifier is stored. */
+    static void saveAccount(Context context,String username,String encoded) {
+        synchronized(ACCOUNT_IO) {
+            if(accountState(context)==AccountState.LOCKED)
+                throw new IllegalStateException("Existing management credentials are damaged and were not overwritten.");
             PasswordAccount.fromEncoded(username,encoded);
             AtomicFile guard=initializationGuard(context);
-            // Fence re-enrollment first, in a separate durable file. If any later step has
-            // an uncertain outcome, the persistent WRITING marker keeps all control locked.
             if(!writeGuard(guard,GUARD_WRITING,GuardState.WRITING)) {
                 accountWriteFailed=true;
-                return false;
+                throw new IllegalStateException("The custom account could not be safely saved.");
             }
-            if (!credentials(context).edit().putString(USERNAME,username).putString(RECORD,encoded)
+            if(!credentials(context).edit().putString(USERNAME,username).putString(RECORD,encoded)
                    .putBoolean(ENROLLED,true).commit()) {
                 accountWriteFailed=true;
-                return false;
+                throw new IllegalStateException("The custom account could not be safely saved.");
             }
-            if(!writeGuard(guard,GUARD_READY,GuardState.READY)) {
+            if(!writeGuard(guard,GUARD_READY,GuardState.READY)
+                   || accountState(context)!=AccountState.PROVISIONED) {
                 accountWriteFailed=true;
-                return false;
+                throw new IllegalStateException("The custom account could not be safely saved.");
             }
-            return accountState(context)==AccountState.PROVISIONED;
         }
     }
-
     private static AtomicFile initializationGuard(Context context) {
         return new AtomicFile(new File(context.getNoBackupFilesDir(),INITIALIZATION_GUARD));
     }
