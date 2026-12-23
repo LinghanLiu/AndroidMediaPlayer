@@ -4,6 +4,7 @@ package io.github.linghanliu.player;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Bitmap;
 import android.graphics.Paint;
 import android.os.Handler;
 import android.os.Looper;
@@ -26,7 +27,7 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
     private boolean foreground,closed;
     private long playId, visualEpoch;
     private Runnable waitLimit, delayedFade, fadeStep, fadeLimit;
-    private boolean fadePending, incomingVideo, videoFirstFrame;
+    private boolean fadePending, incomingVideo, videoFirstFrame, revealingStill;
     private long readyDeadline;
 
     V1Crossfade(Context context,V1StillSurface still,V1SurfacePreview preview,View curtain) {
@@ -73,12 +74,43 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
         if(plane.frame!=null && incomingVideo) cut();
     }
 
+    @Override public boolean revealStill(Bitmap image,boolean fill,Runnable opaque) {
+        if(closed || !foreground || plane.getWidth()<=0 || plane.getHeight()<=0) return false;
+        cut();
+        revealingStill=true;
+        plane.frame=new V1StillSurface.PostedFrame(image,plane.getWidth(),plane.getHeight(),fill);
+        plane.setAlpha(0f);
+        plane.setVisibility(View.VISIBLE);plane.invalidate();
+        preview.setTransitionActive(true);
+        final long epoch=visualEpoch, began=SystemClock.uptimeMillis();
+        fadeStep=() -> {
+            if(epoch!=visualEpoch || !foreground) return;
+            float alpha=Math.min(1f,(SystemClock.uptimeMillis()-began)/(float)FADE_MS);
+            plane.setAlpha(alpha);
+            if(alpha<1f) plane.postOnAnimation(fadeStep);
+            else {
+                // Leave alpha=1 through the normal still Surface handoff.
+                delayedFade=() -> {if(epoch==visualEpoch) opaque.run();};
+                main.postDelayed(delayedFade,COMPOSITOR_SETTLE_MS);
+            }
+        };
+        plane.postOnAnimation(fadeStep);
+        return true;
+    }
+
+    @Override public void stillSurfacePosted() {
+        if(!revealingStill) return;
+        final long epoch=visualEpoch;
+        fadeLimit=() -> {if(epoch==visualEpoch) cut();};
+        main.postDelayed(fadeLimit,COMPOSITOR_SETTLE_MS);
+    }
+
     void observe(PlaybackController.Event event) {
         if(plane.frame==null) return;
         PlaybackController.Snapshot p=event.snapshot;
         if(p.blank || event.type==PlaybackController.EventType.STOPPED ||
                 p.phase==PlaybackController.Phase.ERROR) {cut();return;}
-        if(p.playId!=playId) return;
+        if(revealingStill || p.playId!=playId) return;
         if(incomingVideo && ("audio".equals(p.mediaKind) ||
                 event.type==PlaybackController.EventType.COMPLETED)) {cut();return;}
         if(event.type!=PlaybackController.EventType.PLAYING || fadePending) return;
@@ -117,7 +149,7 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
         if(fadeStep!=null) plane.removeCallbacks(fadeStep);
         if(fadeLimit!=null) main.removeCallbacks(fadeLimit);
         waitLimit=delayedFade=fadeStep=fadeLimit=null;
-        fadePending=incomingVideo=videoFirstFrame=false;
+        fadePending=incomingVideo=videoFirstFrame=revealingStill=false;
         readyDeadline=0;
         boolean hadFrame=plane.frame!=null;
         plane.frame=null;

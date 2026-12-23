@@ -31,6 +31,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private final PlaybackController.Listener listener=this::onNativeEvent;
     private boolean closed;
     private long nextCommand, stateSeq, lastPlaybackId;
+    private final DeferredPlaybackEof eof=new DeferredPlaybackEof();
     private String committedEntry, targetEntry, failureStatus;
     private boolean pendingVisit, policyRefreshPending, adHoc, activeOnDemand;
     private int consumeHistoryFrom=-1;
@@ -106,6 +107,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             synchronized(lock) {
                 if(closed) return;
                 cancelWork("Superseded by playback from a local file.");
+                eof.committed();eof.start();
                 adHoc=true; activeOnDemand=false; pendingVisit=false; targetEntry=null; committedEntry=null;
                 history.clear(); failureStatus=null;
                 PlaybackController.LoopMode loop=PlaybackController.LoopMode.NONE;
@@ -223,6 +225,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
 
     /** Must hold lock on the owner. All explicit and natural Stop paths use the same actual release. */
     private void stopActive(long receipt,String detail) {
+        eof.stop();
         cancelWork(detail);
         pendingVisit=false;
         targetEntry=null;
@@ -255,6 +258,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         for(PlaylistPolicy.Entry e:conf.entries) if(e.id.equals(item.entryId)) { kind=e.media;break; }
         boolean image=kind==PlaylistPolicy.Media.STILL_IMAGE;
         if(image) {
+            eof.start();
             cancelWork("Superseded by a new playback item.");
             adHoc=false;activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND;targetEntry=item.entryId;pendingVisit=true;consumeHistoryFrom=transition.consumeHistoryFrom;
             failureStatus=null;
@@ -277,6 +281,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             adHoc=false; activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND; targetEntry=item.entryId; pendingVisit=true; consumeHistoryFrom=transition.consumeHistoryFrom;
             failureStatus=null;
             applyDisplay(s);
+            eof.start();
             lastPlaybackId=playback.playOwned(lease.file.getAbsolutePath(),loopFor(s,item.entryId),lease,animate && kind==PlaylistPolicy.Media.VIDEO);
             submitted=true;
             if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);
@@ -316,8 +321,23 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                     detail="Standard loop active; continuous playback is not verified for this file.";
                 finish(n.receipt,event.type!=PlaybackController.EventType.ERROR,detail);
             }
+            // The old video still owns its real generation during image staging.
+            if(!adHoc && pendingVisit && event.type==PlaybackController.EventType.COMPLETED &&
+                    event.commandId==event.snapshot.playId && event.snapshot.playId!=lastPlaybackId) {
+                eof.defer(event.snapshot.playId);
+            }
+            if(pendingVisit && event.type==PlaybackController.EventType.ERROR &&
+                    event.commandId==lastPlaybackId && event.snapshot.playId!=lastPlaybackId) {
+                pendingVisit=false;targetEntry=committedEntry;lastPlaybackId=event.snapshot.playId;
+                final long restored=lastPlaybackId;
+                if(eof.recover(restored,event.snapshot.phase==PlaybackController.Phase.COMPLETED))
+                    owner.post(() -> naturalEnd(restored));
+            }
             if (lastPlaybackId<=0 || event.snapshot.playId!=lastPlaybackId) return;
-            if(event.type==PlaybackController.EventType.PREPARING) reconcileActiveLoop();
+            if(event.type==PlaybackController.EventType.PREPARING) {
+                eof.committed(); // The replacement now owns the controller; stale EOF is not replayable.
+                reconcileActiveLoop();
+            }
             if(event.type==PlaybackController.EventType.PLAYING && pendingVisit) {
                 NativeCommand original=nativeCommands.remove(lastPlaybackId);
                 if(original!=null) finish(original.receipt,true,event.detail);
@@ -344,8 +364,11 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
 
     private void naturalEnd(long ended) {
         synchronized(lock) {
-            if(closed || adHoc || ended!=lastPlaybackId || playback.getState().playId!=ended
-                    || playback.getState().phase!=PlaybackController.Phase.COMPLETED || pendingVisit) return;
+            PlaybackController.Snapshot current=playback.getState();
+            if(closed || adHoc || current.playId!=ended || current.phase!=PlaybackController.Phase.COMPLETED) return;
+            // The genuine EOF may already have been queued when a manual stage overtook the owner task.
+            if(pendingVisit && ended!=lastPlaybackId) {eof.defer(ended);return;}
+            if(ended!=lastPlaybackId || pendingVisit || !eof.claim(ended)) return;
             try {
                 MediaPlaylistStore.PlaybackSnapshot s=store.readPlaybackConfig();
                 PlaylistPolicy.Config conf=s.policy;

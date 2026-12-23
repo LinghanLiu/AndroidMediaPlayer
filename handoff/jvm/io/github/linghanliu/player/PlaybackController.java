@@ -4,7 +4,7 @@ class PlaybackController {
   V1StillSurface.PostedFrame retainStill();
   void arm(long id,V1StillSurface.PostedFrame still,boolean incomingVideo);
   void onVideoFirstFrame(long id);
-  void onVideoSurfaceLost();
+  void onVideoSurfaceLost(); boolean revealStill(android.graphics.Bitmap image,boolean fill,Runnable done); void stillSurfacePosted();
   void cut();
  }
  enum Phase { IDLE, PREPARED, PLAYING, ERROR }
