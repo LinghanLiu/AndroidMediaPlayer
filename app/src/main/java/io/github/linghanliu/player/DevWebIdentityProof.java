@@ -58,6 +58,12 @@ final class DevWebIdentityProof {
     static X509Certificate[] verify(byte[] publicBundle,X509Certificate independentlyTrustedCa,PrivateKey key,
                                     PublicKey enrolledPublicKey,String approvedIp,Date now)
             throws GeneralSecurityException,IOException {
+        return verify(publicBundle,independentlyTrustedCa,key,enrolledPublicKey,approvedIp,now,MAX_VALIDITY);
+    }
+
+    static X509Certificate[] verify(byte[] publicBundle,X509Certificate independentlyTrustedCa,PrivateKey key,
+                                    PublicKey enrolledPublicKey,String approvedIp,Date now,long maxValidity)
+            throws GeneralSecurityException,IOException {
         String ip=exactPrivateIp(approvedIp);
         if(independentlyTrustedCa==null || now==null || publicBundle==null ||
                 publicBundle.length<1 || publicBundle.length>MAX_BUNDLE)
@@ -92,7 +98,7 @@ final class DevWebIdentityProof {
         if(leaf.getBasicConstraints()>=0 || alt==null || alt.size()!=1 ||
                 !V1TlsCredential.hasExactSan(leaf,ip) || ekus==null || !ekus.contains(KeyPurposeId.id_kp_serverAuth.getId()) ||
                 leafUsage==null || leafUsage.length<1 || !leafUsage[0] ||
-                leaf.getNotAfter().getTime()-leaf.getNotBefore().getTime()>MAX_VALIDITY)
+                leaf.getNotAfter().getTime()-leaf.getNotBefore().getTime()>maxValidity)
             throw new GeneralSecurityException("The certificate is not a short-lived signing identity for the exact approved IP.");
         if(enrolledPublicKey==null || enrolledPublicKey.getEncoded()==null ||
                 !MessageDigest.isEqual(enrolledPublicKey.getEncoded(),leaf.getPublicKey().getEncoded()))

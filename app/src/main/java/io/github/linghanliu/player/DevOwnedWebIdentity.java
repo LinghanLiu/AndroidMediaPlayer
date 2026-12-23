@@ -13,12 +13,14 @@ import java.util.Date;
 
 /**
  * Prototype only. Intended for a physically authorized, explicit developer flow using the Android
- * document picker and independently provisioned CA. Not called by the launcher, network or managed host.
+ * document picker and independently provisioned CA. The opt-in debug lab is the only current caller.
  */
 final class DevOwnedWebIdentity {
     private static final String PROVIDER="AndroidKeyStore";
     private static final String ALIAS="amp-developer-https-p256-v1";
     private static final String PUBLIC_CHAIN_FILE="developer-web-identity-v1.der";
+    // One controlled debug fixture may span the mismatched lab device and client clocks.
+    private static final long DEBUG_FIXTURE_MAX_VALIDITY = 366L*24*60*60*1000;
 
     private DevOwnedWebIdentity() {}
 
@@ -48,7 +50,7 @@ final class DevOwnedWebIdentity {
         String ip=currentApprovedIp(approved,network);
         Identity i=identity(openStore());
         X509Certificate[] chain=DevWebIdentityProof.verify(DevWebIdentityProof.readBounded(selectedPublicChain),
-            separatelyTrustedCa,i.key,i.publicKey,ip,new Date());
+            separatelyTrustedCa,i.key,i.publicKey,ip,new Date(),validityLimit(context));
         byte[] bytes=DevWebIdentityProof.chainDer(chain);
         ensureUnchangedNetwork(approved,network,ip);
         AtomicFile file=chainFile(context);
@@ -75,10 +77,18 @@ final class DevOwnedWebIdentity {
         X509Certificate[] chain;
         try(InputStream input=chainFile(context).openRead()) {
             chain=DevWebIdentityProof.verify(DevWebIdentityProof.readBounded(input),
-                separatelyTrustedCa,i.key,i.publicKey,ip,new Date());
+                separatelyTrustedCa,i.key,i.publicKey,ip,new Date(),validityLimit(context));
         }
         ensureUnchangedNetwork(approved,network,ip);
         return V1TlsCredential.server(ip,i.key,chain);
+    }
+
+    static synchronized boolean installed(Context context) {
+        File path=chainFile(context).getBaseFile();
+        return path.exists() || new File(path.getPath()+".bak").exists();
+    }
+    private static long validityLimit(Context context) {
+        return DevOwnedWebTlsLab.enabled(context) ? DEBUG_FIXTURE_MAX_VALIDITY : 90L*24*60*60*1000;
     }
 
     private static String currentApprovedIp(V1LanTlsSettings approved,ConnectivityManager network) throws IOException {

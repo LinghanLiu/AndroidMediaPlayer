@@ -197,6 +197,8 @@ final class V1HttpHost implements AutoCloseable {
         if(invalidateOnRefresh.getAndSet(false)) closeServer();
         try {
             V1LanTlsSettings policy=V1LanTlsSettings.read(context);
+            DevOwnedWebTlsLab.Settings lab=policy==null ? DevOwnedWebTlsLab.read(context) : null;
+            if(lab!=null) policy=lab.policy;
             if(policy==null) {
                 closeServer();
                 status("Web control is not provisioned. Contact the equipment supplier.");
@@ -209,18 +211,24 @@ final class V1HttpHost implements AutoCloseable {
                 retryIfCurrent(version,attempt);
                 return;
             }
-            String bindingKey=policy.bindingKey(bind);
+            String bindingKey=policy.bindingKey(bind)+(lab==null?"":lab.discriminator());
             if(bindingKey.equals(activeBinding)) return;
             closeServer(); // Never leave a previous listen scope active after a network/policy change.
             if(attempt==0) status("Checking web control…");
             InetAddress address=V1LanConfig.parsePrivate(bind);
             if(address.isLoopbackAddress() || NetworkInterface.getByInetAddress(address)==null)
                 throw new IOException("The selected private LAN address changed.");
-            V1TlsCredential.Endpoint identity=V1TlsCredential.openGranted(context,policy.endpointHost(bind),policy.alias);
+            V1TlsCredential.Endpoint identity=lab==null
+                ? V1TlsCredential.openGranted(context,policy.endpointHost(bind),policy.alias)
+                : lab.open(context,connectivity);
             if(closed || version!=refreshVersion.get()) return;
             // Require the current intended link and usable protected identity before changing a fresh account.
             V1LanTlsSettings current=V1LanTlsSettings.read(context);
-            if(!policy.sameAs(current) || !bind.equals(current.discoverBind(connectivity))) {
+            DevOwnedWebTlsLab.Settings refreshedLab=current==null ? DevOwnedWebTlsLab.read(context) : null;
+            if(refreshedLab!=null) current=refreshedLab.policy;
+            if(!policy.sameAs(current) || !bind.equals(current.discoverBind(connectivity)) ||
+                    (lab==null)!=(refreshedLab==null) ||
+                    lab!=null && !lab.discriminator().equals(refreshedLab.discriminator())) {
                 scheduleRefresh();
                 return;
             }
@@ -237,6 +245,10 @@ final class V1HttpHost implements AutoCloseable {
                 activeBinding=bindingKey;
             }
             status("Web control: "+origin);
+        } catch(DevOwnedWebTlsLab.Pending awaitingCertificate) {
+            closeServer();
+            status("Developer web control is waiting for the issued public certificate.");
+            retryIfCurrent(version,attempt);
         } catch(IllegalStateException notReady) {
             closeServer();
             status("Web control is waiting for a valid administrator account.");
