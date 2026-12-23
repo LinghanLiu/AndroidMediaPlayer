@@ -104,7 +104,99 @@ public final class DevOwnedIdentityHostLab {
             rejects(()->http(badTrust,loop,port,IP,ORIGIN,"GET","state",null,null),"client rejects unknown CA automatically");
             rejects(()->http(trust,loop,port,OTHER_IP,ORIGIN,"GET","state",null,null),"client rejects wrong literal IP automatically");
         }
+        if(Arrays.asList(args).contains("--boot-contract"))headlessHttp(loop,trust,endpoint,account,password);
         System.out.println("DEV_OWNED_TLS_HOST_LAB passed="+tests+"; standard JVM key simulation; no Android KeyStore/AtomicFile, on-LAN, browser or boot acceptance.");
+    }
+
+
+    private static void headlessHttp(InetAddress loop,SSLContext client,V1TlsCredential.Endpoint endpoint,PasswordAccount account,String password) throws Exception {
+        Path storage=Files.createTempDirectory("amp-headless-boot-fixture-").toAbsolutePath().normalize();
+        try {
+            androidmediaplayer.playlist.MediaPlaylistStore store=new androidmediaplayer.playlist.MediaPlaylistStore(storage.toFile(),1_000_000,2_000_000);
+            WebPlaybackDisplayGate gate=new WebPlaybackDisplayGate(true);
+            int[] called={0};
+            StorePlayerPorts.Player syntheticScreen=new StorePlayerPorts.Player(){
+                long seq;
+                public Routes.State state()throws Routes.Failure{
+                    try{
+                        var s=store.readPlaybackConfig();
+                        return gate.lease()==null?WebPlaybackDisplayGate.unavailable(++seq,s.playlist.playlistVersion,"list"):
+                            new Routes.State("idle",null,0,0,50,"list",++seq,s.playlist.playlistVersion,false);
+                    }catch(IOException e){throw new Routes.Failure(503,"fixture","Fixture store unavailable.");}
+                }
+                public long submit(Routes.Command cmd)throws Routes.Failure{gate.requireLease();called[0]++;return called[0];}
+                public JsonObject commandResult(long id){return null;}
+            };
+            Routes.Config cfg=new Routes.Config(Collections.singleton(ORIGIN),loop.getHostAddress()::equals,account,1_000_000,1,3_600_000);
+            try(LanHttpServer host=new LanHttpServer(new Routes(new StorePlayerPorts(store,syntheticScreen,ignored->null),cfg),
+                    loop,0,4,3500,8000,endpoint.factory)){
+                int port=host.localPort();
+                check(http(client,loop,port,IP,ORIGIN,"GET","storage",null,null).startsWith("HTTP/1.1 401"),"headless storage still authenticated");
+                String login=http(client,loop,port,IP,ORIGIN,"POST","session","{\"username\":\"lab\",\"password\":\""+password+"\"}",null);
+                check(login.startsWith("HTTP/1.1 200"),"headless HTTPS login succeeds normally");
+                String auth=header(login,"Set-Cookie").split(";")[0];
+                check(http(client,loop,port,IP,ORIGIN,"GET","state",null,auth).contains("\"status\":\"display_unavailable\""),"headless state declares no playback display");
+                String denied=http(client,loop,port,IP,ORIGIN,"POST","playback","{\"action\":\"pause\"}",auth);
+                check(denied.startsWith("HTTP/1.1 503") && denied.contains("\"code\":\"display_unavailable\"") && called[0]==0,"headless playback rejected before controller");
+                check(http(client,loop,port,IP,ORIGIN,"GET","preview.jpg",null,auth).startsWith("HTTP/1.1 204"),"headless preview produces no fake image");
+                byte[] syntheticBytes={0,0,0,24,102,116,121,112,105,115,111,109,0,0,0,0,105,115,111,109,109,112,52,49};
+                String imported=wire(client,loop,port,IP,ORIGIN,"POST","media/uploads",auth,
+                     "Content-Type: application/octet-stream\r\nX-Filename: fixture.mp4\r\n",syntheticBytes);
+                check(imported.startsWith("HTTP/1.1 201"),"real media import while screen absent");
+                String mediaId=com.google.gson.JsonParser.parseString(imported.split("\r\n\r\n",2)[1]).getAsJsonObject().get("id").getAsString();
+                String before=http(client,loop,port,IP,ORIGIN,"GET","playlist",null,auth);
+                check(before.contains("\"items\":[]"),"upload does not auto-add playlist entries");
+                String listJson="{\"items\":[{\"entryId\":\"fixture-first\",\"mediaId\":\""+mediaId+"\"}]}";
+                String saved=wire(client,loop,port,IP,ORIGIN,"PUT","playlist",auth,
+                    "Content-Type: application/json\r\nIf-Match: "+header(before,"ETag")+"\r\n",listJson.getBytes(StandardCharsets.UTF_8));
+                check(saved.startsWith("HTTP/1.1 200") && saved.contains("\"fixture-first\""),"explicit ordered playlist edit succeeds headless");
+                String oldSettings=http(client,loop,port,IP,ORIGIN,"GET","player-settings",null,auth);
+                String settings="{\"repeatMode\":\"single\",\"customNext\":{},\"imageDurationMs\":7000}";
+                String updated=wire(client,loop,port,IP,ORIGIN,"PUT","player-settings",auth,
+                    "Content-Type: application/json\r\nIf-Match: "+header(oldSettings,"ETag")+"\r\n",settings.getBytes(StandardCharsets.UTF_8));
+                check(updated.startsWith("HTTP/1.1 200") && updated.contains("\"imageDurationMs\":7000") &&
+                    store.readPlayerSettings().imageDurationMs==7000,"real settings persist headless with normal ETag");
+                check(http(client,loop,port,IP,ORIGIN,"GET","storage",null,auth).contains("\"mediaUsedBytes\":24"),"real storage reports persisted synthetic media");
+                gate.setReady(true);Object displayOne=gate.requireLease();
+                check(http(client,loop,port,IP,ORIGIN,"POST","playback","{\"action\":\"pause\"}",auth).startsWith("HTTP/1.1 202") && called[0]==1,
+                    "same authenticated session can dispatch only after renderer attaches (synthetic renderer)");
+                gate.setReady(false);gate.setReady(true);
+                check(!gate.isCurrent(displayOne) && gate.isCurrent(gate.requireLease()),"new display cannot revive queued command lease");
+                gate.setReady(false);
+                check(http(client,loop,port,IP,ORIGIN,"POST","playback","{\"action\":\"pause\"}",auth).startsWith("HTTP/1.1 503") && called[0]==1,
+                    "after display detaches state stops accepting commands again");
+                check(http(client,loop,port,IP,ORIGIN,"GET","playlist",null,auth).contains("fixture-first"),
+                    "attach/detach does not replace the real playlist store");
+            }
+        }finally{
+            if(!storage.getFileName().toString().startsWith("amp-headless-boot-fixture-"))throw new IOException("Invalid test cleanup path");
+            try(var files=Files.walk(storage)){
+                for(Path item:files.sorted(Comparator.reverseOrder()).toArray(Path[]::new))Files.delete(item);
+            }
+        }
+    }
+
+    private static String header(String response,String name) {
+        return Arrays.stream(response.split("\r\n")).filter(s->s.regionMatches(true,0,name+": ",0,name.length()+2))
+                .findFirst().orElseThrow().substring(name.length()+2);
+    }
+
+    private static String wire(SSLContext client,InetAddress loop,int port,String ip,String origin,String method,String path,
+                               String cookie,String headers,byte[] data)throws Exception{
+        try(Socket raw=new Socket()){
+            raw.connect(new InetSocketAddress(loop,port),2000);
+            try(SSLSocket tls=(SSLSocket)client.getSocketFactory().createSocket(raw,ip,port,true)){
+                SSLParameters params=tls.getSSLParameters();params.setEndpointIdentificationAlgorithm("HTTPS");tls.setSSLParameters(params);
+                tls.setSoTimeout(4500);tls.startHandshake();
+                String req=method+" /api/v1/"+path+" HTTP/1.1\r\nHost: "+IP+":8083\r\nOrigin: "+origin+"\r\nConnection: close\r\n";
+                if(cookie!=null)req+="Cookie: "+cookie+"\r\n";
+                if(data!=null)req+=headers+"Content-Length: "+data.length+"\r\n";
+                tls.getOutputStream().write((req+"\r\n").getBytes(StandardCharsets.US_ASCII));
+                if(data!=null)tls.getOutputStream().write(data);
+                tls.getOutputStream().flush();
+                return new String(tls.getInputStream().readAllBytes(),StandardCharsets.UTF_8);
+            }
+        }
     }
 
     private static X509Certificate[] verify(byte[] bundle,X509Certificate anchor,KeyPair key,String expected)throws Exception{

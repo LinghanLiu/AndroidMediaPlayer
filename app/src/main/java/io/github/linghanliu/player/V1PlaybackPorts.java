@@ -24,6 +24,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private final PlaybackController playback;
     private final V1SurfacePreview preview;
     private final AndroidStillImageValidator imageValidator;
+    private final WebPlaybackDisplayGate displayGate;
     private final Object lock=new Object();
     private final LinkedHashMap<Long,Receipt> outcomes=new LinkedHashMap<>();
     private final Map<Long,NativeCommand> nativeCommands=new HashMap<>();
@@ -36,7 +37,9 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private boolean pendingVisit, policyRefreshPending, adHoc, activeOnDemand;
     private int consumeHistoryFrom=-1;
 
-    V1PlaybackPorts(MediaPlaylistStore store, PlaybackController playback,V1SurfacePreview preview,AndroidStillImageValidator imageValidator) {
+    V1PlaybackPorts(MediaPlaylistStore store, PlaybackController playback,V1SurfacePreview preview,
+                    AndroidStillImageValidator imageValidator,WebPlaybackDisplayGate displayGate) {
+        this.displayGate=displayGate;
         this.store=store; this.playback=playback; this.preview=preview; this.imageValidator=imageValidator;
         playback.addListener(listener);
         configurationChanged(); // Read the persisted display mode also before a first Web play.
@@ -47,6 +50,9 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             if (closed) throw new Routes.Failure(503, "unavailable", "Playback owner is closed.");
             try {
                 MediaPlaylistStore.PlaybackSnapshot snapshot=store.readPlaybackConfig();
+                if(displayGate.lease()==null)
+                    return WebPlaybackDisplayGate.unavailable(++stateSeq,snapshot.playlist.playlistVersion,
+                        MediaPlaylistStore.modeName(snapshot.settings.repeatMode));
                 PlaybackController.Snapshot p=playback.getState();
                 String active=p.playId == lastPlaybackId && lastPlaybackId > 0
                     ? (targetEntry != null ? targetEntry : committedEntry) : null;
@@ -62,6 +68,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     @Override public long submit(Routes.Command c) throws Routes.Failure {
         synchronized(lock) {
             if (closed) throw new Routes.Failure(503, "unavailable", "Playback owner is closed.");
+            Object display=displayGate.requireLease();
             for (Iterator<Map.Entry<Long,Receipt>> i=outcomes.entrySet().iterator(); outcomes.size()>=MAX_RECEIPTS && i.hasNext();) {
                 if (!"pending".equals(i.next().getValue().status)) i.remove();
             }
@@ -69,7 +76,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                 throw new Routes.Failure(429, "busy", "Playback command queue is full.");
             long id=++nextCommand;
             outcomes.put(id,new Receipt());
-            owner.post(() -> execute(c,id));
+            owner.post(() -> execute(c,id,display));
             owner.postDelayed(() -> {
                 synchronized(lock) {
                     if (finish(id, false, "Timed out waiting for the playback result."))
@@ -157,15 +164,29 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         }
     }
 
-    @Override public void requestPreview() { preview.request(); }
+    @Override public void requestPreview() { if(displayGate.lease()!=null)preview.request(); }
 
     @Override public Routes.PreviewFrame previewFrame() {
+        if(displayGate.lease()==null)return null;
         V1SurfacePreview.Frame frame=preview.frame();
         return frame==null?null:new Routes.PreviewFrame(frame.jpeg,frame.capturedAtNs,frame.width,frame.height,frame.mediaKind);
     }
-    private void execute(Routes.Command c,long id) {
+    /** Main-thread display loss invalidates unfinished receipts and releases hardware playback. */
+    void displayLost() {
+        synchronized(lock) {
+            if(closed)return;
+            for(long id:outcomes.keySet())finish(id,false,"盒子上的播放器界面已关闭。");
+            nativeCommands.clear();
+            stopActive(0,"Playback display closed.");
+        }
+    }
+
+    private void execute(Routes.Command c,long id,Object display) {
         synchronized(lock) {
             if (closed) { finish(id,false,"Playback owner is closed."); return; }
+            if(!displayGate.isCurrent(display)) { finish(id,false,"盒子上的播放器界面已关闭。"); return; }
+            Receipt pending=outcomes.get(id);
+            if(pending==null || !"pending".equals(pending.status))return;
             try {
                 boolean needsPlaylist=c.playlistRevision!=null || "play".equals(c.action)
                     || "next".equals(c.action) || "previous".equals(c.action);
@@ -317,7 +338,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
 
     private void onNativeEvent(PlaybackController.Event event) {
         synchronized(lock) {
-            if (closed) return;
+            if (closed || displayGate.lease()==null) return;
 
             NativeCommand n=nativeCommands.get(event.commandId);
             if(n!=null && (event.type==n.completion || event.type==PlaybackController.EventType.ERROR)) {

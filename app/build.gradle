@@ -3,6 +3,9 @@ plugins { id 'com.android.application' }
 final String directHttpsLab = providers.gradleProperty('ampDirectHttpsLab').orElse('false').get()
 if (!(directHttpsLab in ['true', 'false']))
     throw new GradleException('ampDirectHttpsLab must be true or false.')
+final String bootWebLab=providers.gradleProperty('ampBootWebLab').orElse('false').get()
+if (!(bootWebLab in ['true', 'false']) || (bootWebLab == 'true' && directHttpsLab != 'true'))
+    throw new GradleException('ampBootWebLab must be true or false, and needs the isolated ampDirectHttpsLab build.')
 final String dedicatedHome = providers.gradleProperty('ampDedicatedHome').orElse('false').get()
 if (!(dedicatedHome in ['true', 'false']))
     throw new GradleException('ampDedicatedHome must be true or false.')
@@ -17,15 +20,17 @@ android {
         manifestPlaceholders = [ampDedicatedHomeEnabled: dedicatedHome,
             ampPlayerLabel: directHttpsLab == 'true' ? 'AMP HTTPS Developer Lab' : 'AndroidMediaPlayer V1 C22']
         buildConfigField 'boolean', 'AMP_DIRECT_HTTPS_LAB', directHttpsLab
+        buildConfigField 'boolean', 'AMP_BOOT_WEB_LAB', bootWebLab
         if (directHttpsLab == 'true') {
             applicationIdSuffix '.directhttpslab'
-            versionNameSuffix '-dev-owned-web-lab-keystore2'
+            versionNameSuffix bootWebLab == 'true' ? '-boot-web-lab' : '-dev-owned-web-lab-keystore2'
         }
-        versionCode directHttpsLab == 'true' ? 38 : 37
+        versionCode bootWebLab == 'true' ? 39 : (directHttpsLab == 'true' ? 38 : 37)
         versionName '1.0.0-v1-http-c22.1-managed-ip'
         ndk { abiFilters 'arm64-v8a' }
     }
     buildFeatures { buildConfig = true }
+    if (bootWebLab == 'true') sourceSets.debug.manifest.srcFile 'src/bootWebLab/AndroidManifest.xml'
     androidResources { noCompress += 'mp4' }
     packaging { jniLibs { useLegacyPackaging = true }; resources.excludes += 'META-INF/versions/9/OSGI-INF/MANIFEST.MF' }
 }

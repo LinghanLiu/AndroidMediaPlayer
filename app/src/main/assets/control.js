@@ -254,12 +254,17 @@
   }
   function renderState() {
     const s = model.state;
-    const unavailable = model.signedIn === false || !s || model.stateStale;
+    const disconnected = model.signedIn === false || !s || model.stateStale;
+    const displayMissing = s?.status === 'display_unavailable';
+    const unavailable = disconnected || displayMissing;
     const entry = model.controlItems.find((item) => item.entryId === s?.entryId);
     $('now').textContent = titleWithKind(entry?.name || (s?.entryId ? '当前条目 '+s.entryId : '暂无播放条目'),s?.mediaKind || entry?.mediaKind);
-    $('status').textContent = s ? (labels[s.status] || s.status || '未知状态') : '未取得状态';
+    $('status').textContent = displayMissing ? '请在盒子上打开播放器后再控制播放' :
+      s ? (labels[s.status] || s.status || '未知状态') : '未取到状态';
     $('blankNote').textContent = s?.blank ? '设备画面已黑屏' : '';
-    $('online').textContent = unavailable ? (model.stateStale ? '连接中断 · 上次状态' : '等待设备') : '设备已连接';
+    $('online').textContent = disconnected ? (model.stateStale ? '连接中断 · 上次状态' : '等待设备') :
+      displayMissing ? '管理在线，播放暂不可用' : '设备在线';
+    $('previewEnabled').disabled=displayMissing;
     $('logout').hidden = model.signedIn !== true;
     useIcon($('blank'),s?.blank?'display':'blank',s?.blank?'取消黑屏':'启用黑屏');
     $('blank').setAttribute('aria-pressed',String(!!s?.blank));
@@ -279,7 +284,7 @@
     $('duration').textContent = duration > 0 ? formatTime(duration) : '–';
     for (const button of $('transport').querySelectorAll('button')) {
       const a = button.dataset.action;
-      button.disabled = unavailable || model.command || (a === 'pause' && s.status !== 'playing') || (a === 'resume' && s.status !== 'paused') || ((a === 'next' || a === 'previous') && !model.controlItems.length);
+      button.disabled = (button.id === 'reloadControl' ? disconnected : unavailable) || model.command || (a === 'pause' && s.status !== 'playing') || (a === 'resume' && s.status !== 'paused') || ((a === 'next' || a === 'previous') && !model.controlItems.length);
     }
     const key=[s?.entryId,unavailable,model.command].join('|');
     if (key!==model.controlRenderKey) { model.controlRenderKey=key; renderCompact(); }
@@ -320,7 +325,7 @@
     finally { model.fetchingControl=false; }
   }
   async function playback(action, args = {}) {
-    if (model.command || model.signedIn === false || model.stateStale || !model.state) return;
+    if (model.command || model.signedIn === false || model.stateStale || !model.state || model.state.status==='display_unavailable') return;
     model.command = true; renderState();
     notice('controlMessage','正在提交指令…');
     try {
@@ -749,7 +754,7 @@
       play.append(icon('play'),node('span',titleWithKind(name,item.mediaKind)));
       if (current) play.setAttribute('aria-current','true');
       const exists=model.controlItems.some(e=>e.entryId===item.entryId);
-      play.disabled=!exists || !model.state || model.stateStale;
+      play.disabled=!exists || !model.state || model.stateStale || model.state.status==='display_unavailable';
       play.setAttribute('aria-disabled',String(play.disabled||model.command));
       play.onclick=()=>playback('play',{entryId:item.entryId});
       const nudge=node('div');nudge.className='nudges';
@@ -966,6 +971,12 @@
   }
   async function preview() {
     if (!$('previewEnabled').checked || model.signedIn!==true) return;
+    if (model.state?.status==='display_unavailable') {
+      if(previewSeen){previewSeen=false;previewEpoch++;previewController?.abort();}
+      setPreviewImage(null);
+      $('previewStatus').textContent='在盒子上打开播放器后可预览';
+      return;
+    }
     previewVisibility();
     if (!previewSeen || previewBusy || Date.now()-previewLast<1000) return;
     previewLast=Date.now();previewBusy=true;

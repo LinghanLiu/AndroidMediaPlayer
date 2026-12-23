@@ -34,24 +34,47 @@ public final class PlayerActivity extends Activity {
     private String webActionMessage="";
     private View blankLayer;
     private LinearLayout controls;
+    private BootWebRuntime managedBoot;
+    private final Object screenToken=new Object();
+    private PlaybackController.Listener screenListener;
+    private SurfaceView attachedVideo;
+    private V1StillSurface attachedStill;
+    private boolean screenResumed, screenWasReady;
+
+    private boolean ownsScreen() {return managedBoot==null || managedBoot.isScreen(screenToken);}
+    private void refreshDisplay() {
+        if(managedBoot==null || !ownsScreen())return;
+        // Hold screen readiness across the existing video/still SurfaceView exchange.
+        if(screenResumed && (attachedVideo!=null && attachedVideo.getHolder().getSurface().isValid() ||
+                            attachedStill!=null && attachedStill.getHolder().getSurface().isValid()))
+            screenWasReady=true;
+        managedBoot.displayReady(screenToken,screenResumed && screenWasReady);
+    }
 
     public PlaybackController getPlaybackController() { return playback; }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        playback=new PlaybackController(this);
-        preview=new V1SurfacePreview(playback);
-        lan=new V1HttpHost(this,playback,preview);
+        if(BootWebRuntime.supported(this)) {
+            managedBoot=BootWebRuntime.attachScreen(this,screenToken);
+            playback=managedBoot.playback; preview=managedBoot.preview; lan=managedBoot.lan;
+        } else {
+            playback=new PlaybackController(this);
+            preview=new V1SurfacePreview(playback);
+            lan=new V1HttpHost(this,playback,preview);
+        }
         FrameLayout root=new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         SurfaceView surface=new SurfaceView(this);
+        attachedVideo=surface;
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
         // Scale only the platform-composited video layer. Its Surface/producer/buffer
         // dimensions do not change when the setting is toggled. The black root backs it.
         final boolean[] fillVideo={false};
         final double[] videoRatio={0d};
         Runnable layoutVideo=() -> {
+            if(!ownsScreen())return;
             int w=surface.getWidth(),h=surface.getHeight();
             if(w<1 || h<1) return;
             DisplayGeometry.Bounds b=DisplayGeometry.fit(w,h,videoRatio[0],fillVideo[0]);
@@ -67,10 +90,13 @@ public final class PlayerActivity extends Activity {
             fillVideo[0]=fill;videoRatio[0]=ratio;layoutVideo.run();
         });
         V1StillSurface stillSurface=new V1StillSurface(this);
+        attachedStill=stillSurface;
         root.addView(stillSurface,new FrameLayout.LayoutParams(-1,-1));
         playback.setStillSurface(stillSurface,visible -> surface.setVisibility(visible?View.INVISIBLE:View.VISIBLE));
         preview.setStillView(stillSurface);
-        stillSurface.setSurfaceChanged(preview::stillSurfaceChanged);
+        stillSurface.setSurfaceChanged(() -> {
+            if(ownsScreen()){preview.stillSurfaceChanged();refreshDisplay();}
+        });
         // SurfaceView may retain the last hardware frame after native release.
         // This noninteractive ordinary View blacks playback only, with controls above it.
         View stoppedCurtain=new View(this);
@@ -87,9 +113,15 @@ public final class PlayerActivity extends Activity {
         blankLayer.setVisibility(View.GONE);
 
         surface.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(SurfaceHolder holder) { preview.setSurfaceView(surface); playback.setSurface(holder.getSurface()); }
-            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { preview.setSurfaceView(surface); }
-            @Override public void surfaceDestroyed(SurfaceHolder holder) { preview.setSurfaceView(null); playback.setSurface(null); }
+            @Override public void surfaceCreated(SurfaceHolder holder) {
+                if(ownsScreen()){preview.setSurfaceView(surface);playback.setSurface(holder.getSurface());refreshDisplay();}
+            }
+            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                if(ownsScreen()){preview.setSurfaceView(surface);refreshDisplay();}
+            }
+            @Override public void surfaceDestroyed(SurfaceHolder holder) {
+                if(ownsScreen()){preview.setSurfaceView(null);playback.setSurface(null);refreshDisplay();}
+            }
         });
 
         controls=new LinearLayout(this);
@@ -124,7 +156,8 @@ public final class PlayerActivity extends Activity {
         choose.requestFocus();
         lan.observe(message -> updateWebControlDialog());
 
-        playback.addListener(event -> {
+        screenListener=event -> {
+            if(!ownsScreen())return;
             blankLayer.setVisibility(event.snapshot.blank ? View.VISIBLE : View.GONE);
             if(event.type==PlaybackController.EventType.STOPPED) {
                 stoppedCurtain.setVisibility(View.VISIBLE);
@@ -142,7 +175,8 @@ public final class PlayerActivity extends Activity {
             status.setText("V1 · " + event.snapshot.phase + " · " + event.type
                 + (event.snapshot.videoDecoder.isEmpty() ? "" : " · " + event.snapshot.videoDecoder)
                 + loopStatus + (event.detail == null ? "" : " · " + event.detail));
-        });
+        };
+        playback.addListener(screenListener);
     }
 
     private void showWebManagement() {
@@ -278,22 +312,45 @@ public final class PlayerActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if(preview!=null) preview.setForeground(true);
-        if(crossfade!=null) crossfade.setForeground(true);
+        if(ownsScreen()) {
+            screenResumed=true;
+            if(preview!=null) preview.setForeground(true);
+            if(crossfade!=null) crossfade.setForeground(true);
+            refreshDisplay();
+            if(managedBoot!=null) BootWebService.startForLab(this);
+        }
     }
 
     @Override protected void onPause() {
-        if(crossfade!=null) crossfade.setForeground(false);
-        if(preview!=null) preview.setForeground(false);
+        if(ownsScreen()) {
+            screenResumed=false; screenWasReady=false; refreshDisplay();
+            if(crossfade!=null) crossfade.setForeground(false);
+            if(preview!=null) preview.setForeground(false);
+        }
         super.onPause();
     }
 
     @Override protected void onDestroy() {
         if(webControlDialog!=null) webControlDialog.dismiss();
-        if(crossfade!=null) crossfade.close();
-        if(preview!=null) preview.close();
-        if (lan != null) lan.close();
-        if (playback != null) playback.close();
+        if(playback!=null && screenListener!=null)playback.removeListener(screenListener);
+        if(attachedStill!=null)attachedStill.setSurfaceChanged(null);
+        if(managedBoot==null) {
+            if(crossfade!=null) crossfade.close();
+            if(preview!=null) preview.close();
+            if(lan!=null) lan.close();
+            if(playback!=null) playback.close();
+        } else if(ownsScreen()) {
+            managedBoot.displayReady(screenToken,false);
+            if(crossfade!=null)crossfade.close();
+            playback.setSwitchEffects(null);
+            playback.setVideoGeometryListener(null);
+            playback.setStillSurface(null,null);
+            playback.setSurface(null);
+            preview.setForeground(false);
+            preview.setSurfaceView(null);
+            preview.setStillView(null);
+            managedBoot.detachScreen(screenToken);
+        }
         super.onDestroy();
     }
 }

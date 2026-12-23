@@ -40,6 +40,7 @@ final class V1HttpHost implements AutoCloseable {
     private final Context context;
     private final PlaybackController playback;
     private final V1SurfacePreview preview;
+    private final WebPlaybackDisplayGate displayGate;
     private final AndroidStillImageValidator imageValidator=new AndroidStillImageValidator();
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService operator=Executors.newSingleThreadExecutor();
@@ -54,6 +55,7 @@ final class V1HttpHost implements AutoCloseable {
     private final ConnectivityManager connectivity;
     private boolean watchingNetwork;
     private boolean watchingPolicy;
+    private boolean observing;
     private volatile String managementStatus="Checking web control…";
     private volatile Feedback managementFeedback;
     private final Runnable refreshJob=() -> {
@@ -75,6 +77,11 @@ final class V1HttpHost implements AutoCloseable {
     private volatile V1PlaybackPorts playerPorts;
 
     V1HttpHost(Context context,PlaybackController playback,V1SurfacePreview preview) {
+        this(context,playback,preview,new WebPlaybackDisplayGate(false));
+    }
+
+    V1HttpHost(Context context,PlaybackController playback,V1SurfacePreview preview,WebPlaybackDisplayGate displayGate) {
+        this.displayGate=displayGate;
         this.context=context.getApplicationContext(); this.playback=playback; this.preview=preview;
         connectivity=this.context.getSystemService(ConnectivityManager.class);
     }
@@ -151,10 +158,12 @@ final class V1HttpHost implements AutoCloseable {
 
     String managementStatus() { return managementStatus; }
 
-    /** Activity startup owns the listener. Network and signed-device policy changes reopen as needed. */
+    /** The one owner can attach a local screen without restarting its HTTPS listening socket. */
     void observe(Feedback feedback) {
         if(closed) return;
         managementFeedback=feedback;
+        if(observing)return;
+        observing=true;
         try {
             if(connectivity!=null) { connectivity.registerDefaultNetworkCallback(networkObserver); watchingNetwork=true; }
             IntentFilter filter=new IntentFilter(Intent.ACTION_APPLICATION_RESTRICTIONS_CHANGED);
@@ -166,6 +175,13 @@ final class V1HttpHost implements AutoCloseable {
             // Startup still checks actual policy and exact network state once.
         }
         scheduleRefresh();
+    }
+
+    void displayReady(boolean ready) {
+        if(closed || !displayGate.setReady(ready))return;
+        V1PlaybackPorts ports=playerPorts;
+        if(ports==null)playback.stop();
+        else ports.displayLost();
     }
 
     private void scheduleRefresh() {
@@ -267,7 +283,7 @@ final class V1HttpHost implements AutoCloseable {
         if(playerPorts==null) {
             MediaPlaylistStore store=new MediaPlaylistStore(new File(context.getFilesDir(),"amp-v1-store"),
                     V1LanConfig.MAX_UPLOAD_BYTES,V1LanConfig.STORAGE_QUOTA_BYTES);
-            V1PlaybackPorts created=new V1PlaybackPorts(store,playback,preview,imageValidator);
+            V1PlaybackPorts created=new V1PlaybackPorts(store,playback,preview,imageValidator,displayGate);
             ports=new StorePlayerPorts(store,created,this::asset,AndroidStillImageDecoder.supported()?imageValidator:null);
             playerPorts=created;
         }
