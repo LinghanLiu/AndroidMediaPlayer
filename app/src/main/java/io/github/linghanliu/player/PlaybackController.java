@@ -82,80 +82,27 @@ public final class PlaybackController implements AutoCloseable {
     private boolean initStarted, pendingLoaded, pendingVerified, continuousArmed;
     private volatile long generation;
     private V1StillSurface stillSurface;
-    private static final long SWITCH_CAPTURE_WAIT_MS=160L;
     interface SwitchEffects {
-        void capture(Snapshot source, java.util.function.Consumer<V1Crossfade.Frame> complete);
-        void arm(long nextId,V1Crossfade.Frame frame);
+        V1StillSurface.PostedFrame retainStill();
+        void arm(long id,V1StillSurface.PostedFrame still,boolean incomingVideo);
+        void onVideoFirstFrame(long id);
+        void onVideoSurfaceLost();
         void cut();
     }
-    private static final class PendingReplace {
-        final long targetId, sourceGeneration, captureDeadline;
-        final Runnable start,discard;
-        Runnable timeout;
-        PendingReplace(long targetId,long sourceGeneration,long captureDeadline,Runnable start,Runnable discard) {
-            this.targetId=targetId;this.sourceGeneration=sourceGeneration;this.captureDeadline=captureDeadline;
-            this.start=start;this.discard=discard;
-        }
-    }
     private SwitchEffects switchEffects;
-    private PendingReplace pendingReplace;
+    void setSwitchEffects(SwitchEffects effect) { switchEffects=effect; }
 
-    void setSwitchEffects(SwitchEffects next) { switchEffects=next; }
-
-    private void replace(long id,boolean animate,Runnable start,Runnable discard) {
-        cancelReplace();
-        Snapshot before=current;
-        // Only use this source's actual retained visual; audio/blank/empty never supplies a picture.
-        if(!animate || switchEffects==null || before.blank ||
-                (before.phase!=Phase.PLAYING && before.phase!=Phase.PAUSED && before.phase!=Phase.COMPLETED) ||
-                (!before.videoOutputReady && !before.imageOutputReady)) {
-            if(switchEffects!=null) switchEffects.cut();
-            start.run();return;
+    private void replace(long id,boolean allowTransition,boolean incomingVideo,Runnable start) {
+        if(switchEffects!=null) {
+            Snapshot before=current;
+            V1StillSurface.PostedFrame old=null;
+            if(allowTransition && !before.blank && before.imageOutputReady &&
+                    (before.phase==Phase.PLAYING || before.phase==Phase.PAUSED || before.phase==Phase.COMPLETED))
+                old=switchEffects.retainStill();
+            // Arm null preserves the existing black curtain while new media prepares.
+            switchEffects.arm(id,old,incomingVideo);
         }
-        PendingReplace job=new PendingReplace(id,generation,SystemClock.uptimeMillis()+SWITCH_CAPTURE_WAIT_MS,start,discard);
-        pendingReplace=job;
-        job.timeout=() -> {
-            final long dispatched=SystemClock.uptimeMillis();
-            android.util.Log.i("V1Crossfade","Exact snapshot deadline expired; no low-resolution fallback"+
-                " deadlineAtMs="+job.captureDeadline+" dispatchedAtMs="+dispatched);
-            finishReplace(job,null);
-        };
-        main.postDelayed(job.timeout,SWITCH_CAPTURE_WAIT_MS);
-        try { switchEffects.capture(before,frame -> finishReplace(job,frame)); }
-        catch(RuntimeException | LinkageError failed) { finishReplace(job,null); }
-    }
-
-    private void finishReplace(PendingReplace job,V1Crossfade.Frame frame) {
-        if(closed || job!=pendingReplace) {
-            if(frame!=null) frame.recycle();
-            return;
-        }
-        pendingReplace=null;
-        main.removeCallbacks(job.timeout);
-        if(frame!=null) {
-            boolean expired=SystemClock.uptimeMillis()>=job.captureDeadline;
-            if(expired || job.sourceGeneration!=generation || blank ||
-                    (!current.videoOutputReady && !current.imageOutputReady)) {
-                if(expired) android.util.Log.i("V1Crossfade","Late exact snapshot discarded at monotonic deadline");
-                frame.recycle();frame=null;
-            }
-        }
-        if(switchEffects!=null) switchEffects.arm(job.targetId,frame);
-        else if(frame!=null) frame.recycle();
-        job.start.run(); // Existing release occurs before opening any replacement decoder.
-    }
-
-    private void finishReplaceImmediately() {
-        if(pendingReplace!=null) finishReplace(pendingReplace,null);
-    }
-
-    private void cancelReplace() {
-        PendingReplace job=pendingReplace;
-        pendingReplace=null;
-        if(job!=null) {
-            main.removeCallbacks(job.timeout);
-            job.discard.run();
-        }
+        start.run();
     }
     private SurfaceViewGeometryListener videoGeometryListener;
     private boolean fillWindow;
@@ -171,6 +118,7 @@ public final class PlaybackController implements AutoCloseable {
     void setFillWindow(boolean next) {
         if(Looper.myLooper()!=Looper.getMainLooper()) {main.post(() -> setFillWindow(next));return;}
         if(closed || fillWindow==next) return;
+        if(switchEffects!=null) switchEffects.cut();
         fillWindow=next;
         if(stillSurface!=null) stillSurface.setFillWindow(next);
         updateVideoGeometry();
@@ -212,7 +160,7 @@ public final class PlaybackController implements AutoCloseable {
             if(!AndroidStillImageDecoder.supported()) {reject(id,"Still images require Android 9 or later.");return;}
             if(stillSurface==null || loader==null || durationMs<StillPlaybackClock.MIN_DURATION_MS ||
                     durationMs>StillPlaybackClock.MAX_DURATION_MS) {reject(id,"Invalid still image configuration");return;}
-            replace(id,animate,() -> {
+            replace(id,animate,false,() -> {
             releaseSession();
             still=true; stillClock=new StillPlaybackClock(durationMs);
             playId=startId=id; source=""; requested=effective=LoopMode.NONE;
@@ -225,7 +173,7 @@ public final class PlaybackController implements AutoCloseable {
                     fail(id,"Timed out waiting for the still image output");
             },60_000L);
             stillIo.execute(() -> decodeStill(loader,gen,id));
-            },() -> { });
+            });
         });
     }
 
@@ -339,6 +287,7 @@ public final class PlaybackController implements AutoCloseable {
     public void setSurface(Surface next) {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post(() -> setSurface(next)); return; }
         if (closed) return;
+        if(next==null && player!=null && switchEffects!=null) switchEffects.onVideoSurfaceLost();
         surface = next;
         if (player != null) {
             try { player.setSurface(next); } catch (RuntimeException e) { fail(playId, "Could not attach output surface"); }
@@ -352,8 +301,8 @@ public final class PlaybackController implements AutoCloseable {
     public long play(String pathOrUri, LoopMode mode) { return playOwned(pathOrUri,mode,null); }
 
     /** Takes ownership at queue insertion. Only native release, cancellation or rejection releases it. */
-    public long playOwned(String pathOrUri,LoopMode mode,AutoCloseable lease) {return playOwned(pathOrUri,mode,lease,true);}
-    public long playOwned(String pathOrUri,LoopMode mode,AutoCloseable lease,boolean animate) {
+    public long playOwned(String pathOrUri,LoopMode mode,AutoCloseable lease) {return playOwned(pathOrUri,mode,lease,false);}
+    public long playOwned(String pathOrUri,LoopMode mode,AutoCloseable lease,boolean animateFromStillToVideo) {
         return submit(id -> {
             if (pathOrUri == null || pathOrUri.trim().isEmpty() || mode == null) {
                 closeLease(lease); reject(id, "A local path or URI and loop mode are required"); return;
@@ -363,7 +312,7 @@ public final class PlaybackController implements AutoCloseable {
             if (scheme != null && !"content".equalsIgnoreCase(scheme) && !"file".equalsIgnoreCase(scheme)) {
                 closeLease(lease); reject(id, "Only local paths, file:// or content:// sources are supported"); return;
             }
-            replace(id,animate && !pathOrUri.equals(source),() -> {
+            replace(id,animateFromStillToVideo,true,() -> {
             releaseSession();
             mediaLease=lease;
             long gen = generation;
@@ -377,13 +326,12 @@ public final class PlaybackController implements AutoCloseable {
                     fail(playId, "Timed out waiting for preparation or first output");
             }, 60_000L);
             io.execute(() -> stageAndPrepare(uri, scheme, pathOrUri, gen, id));
-            },() -> closeLease(lease));
+            });
         }, () -> closeLease(lease));
     }
 
     public long pause() {
         return submit(id -> {
-            finishReplaceImmediately();
             if (!(phase == Phase.PREPARING || phase == Phase.PREPARED || phase == Phase.STARTING || phase == Phase.PLAYING)) {
                 reject(id, "Playback cannot be paused in " + phase); return;
             }
@@ -406,7 +354,6 @@ public final class PlaybackController implements AutoCloseable {
 
     public long resume() {
         return submit(id -> {
-            finishReplaceImmediately();
             if (!(phase == Phase.PREPARING || phase == Phase.PAUSED || phase == Phase.PREPARED)) {
                 reject(id, "Playback cannot resume in " + phase); return;
             }
@@ -418,7 +365,6 @@ public final class PlaybackController implements AutoCloseable {
 
     public long stop() {
         return submit(id -> {
-            cancelReplace();
             if(switchEffects!=null) switchEffects.cut();
             emit(id, EventType.ACCEPTED, null);
             releaseSession(); phase=Phase.STOPPED; position=duration=0; decoder=error="";
@@ -428,7 +374,6 @@ public final class PlaybackController implements AutoCloseable {
 
     public long seek(long positionMs) {
         return submit(id -> {
-            finishReplaceImmediately();
             if(switchEffects!=null) switchEffects.cut();
             if(still && stillClock!=null) {
                 if(!(phase==Phase.PLAYING || phase==Phase.PAUSED || phase==Phase.PREPARED || phase==Phase.STARTING) ||
@@ -488,7 +433,6 @@ public final class PlaybackController implements AutoCloseable {
     public long setBlank(boolean next) {
         return submit(id -> {
             if(next) {
-                finishReplaceImmediately();
                 if(switchEffects!=null) switchEffects.cut();
             }
             emit(id, EventType.ACCEPTED, null);
@@ -578,6 +522,8 @@ public final class PlaybackController implements AutoCloseable {
                     .onMediaCodecSelect(mp, mime, profile, level);
             });
             p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "start-on-prepared", 0);
+            // Explicit upstream default: never request a paused/pre-start rendering notification.
+            p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "render-wait-start", 0);
             p.setScreenOnWhilePlaying(false);
             p.setSurface(surface);
             p.setDataSource(local.getAbsolutePath());
@@ -631,6 +577,11 @@ public final class PlaybackController implements AutoCloseable {
                     return true;
                 }
                 if (what == IMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                    // The callback and rendering readiness belong to this active IJK generation.
+                    // It signals submission to the Surface, not observed HDMI scanout.
+                    if(switchEffects!=null && wantPlay && (phase==Phase.STARTING || phase==Phase.PLAYING) &&
+                            surface!=null && surface.isValid())
+                        switchEffects.onVideoFirstFrame(playId);
                     videoPresent=true; previewSeekPending=false; refresh(); outputHasStarted(); return true;
                 }
                 if (what == IMediaPlayer.MEDIA_INFO_AUDIO_RENDERING_START && audioOnly) {
@@ -763,9 +714,12 @@ public final class PlaybackController implements AutoCloseable {
         main.removeCallbacks(stillEnd);
         main.removeCallbacks(stillTick);
         if(still) {
+            boolean retained=stillSurface!=null && stillSurface.isRetainedForTransition(stillBitmap);
             if(stillSurface!=null) stillSurface.present(null,null);
             if(stillVisibility!=null) stillVisibility.accept(false);
-            if(stillBitmap!=null) {stillBitmap.recycle();stillBitmap=null;}
+            // Once referenced by a View display list, let Android/GC own native bitmap retirement.
+            if(stillBitmap!=null && !retained) stillBitmap.recycle();
+            stillBitmap=null;
             stillClock=null;stillPosted=false;still=false;
         }
         pendingVerified=continuousArmed=pendingLoaded=initStarted=videoPresent=audioOnly=rendered=wantPlay=sawOutputWhilePaused=seekPending=previewSeekPending=false;
@@ -801,7 +755,6 @@ public final class PlaybackController implements AutoCloseable {
         incoming.post(() -> {
             if (closed) return;
             closed=true;
-            cancelReplace();
             if(switchEffects!=null) switchEffects.cut();
             releaseSession();
             phase=Phase.STOPPED;
