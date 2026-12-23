@@ -31,15 +31,15 @@ public final class PlaybackController implements AutoCloseable {
         public final long positionMs, durationMs;
         public final long playId;
         public final float volume;
-        public final boolean blank;
+        public final boolean blank, videoOutputReady;
         public final LoopMode requestedLoop, effectiveLoop;
 
         private Snapshot(Phase phase, String source, long positionMs, long durationMs, long playId,
                          float volume, boolean blank, LoopMode requestedLoop, LoopMode effectiveLoop,
-                         String videoDecoder, String error) {
+                         String videoDecoder, String error, boolean videoOutputReady) {
             this.phase=phase; this.source=source; this.positionMs=positionMs; this.durationMs=durationMs;
             this.playId=playId; this.volume=volume; this.blank=blank; this.requestedLoop=requestedLoop;
-            this.effectiveLoop=effectiveLoop; this.videoDecoder=videoDecoder; this.error=error;
+            this.effectiveLoop=effectiveLoop; this.videoDecoder=videoDecoder; this.error=error; this.videoOutputReady=videoOutputReady;
         }
     }
 
@@ -66,12 +66,14 @@ public final class PlaybackController implements AutoCloseable {
     private long position, duration, playId, startId, seekId, pauseId;
     private float volume = 1f;
     private boolean blank, closed, videoPresent, audioOnly, rendered, wantPlay, sawOutputWhilePaused;
-    private boolean seekPending;
+    private boolean seekPending, previewSeekPending;
     private LoopMode requested = LoopMode.NONE, effective = LoopMode.NONE;
     private volatile Snapshot current = state();
     private Surface surface;
     private IjkMediaPlayer player;
     private File staged, pendingFile;
+    private AutoCloseable mediaLease;
+    private final java.util.ArrayList<AutoCloseable> unreleasedNativeLeases = new java.util.ArrayList<>();
     private boolean initStarted, pendingLoaded, pendingVerified, continuousArmed;
     private volatile long generation;
 
@@ -97,17 +99,21 @@ public final class PlaybackController implements AutoCloseable {
 
     public long play(String pathOrUri) { return play(pathOrUri, LoopMode.CONTINUOUS); }
 
-    public long play(String pathOrUri, LoopMode mode) {
+    public long play(String pathOrUri, LoopMode mode) { return playOwned(pathOrUri,mode,null); }
+
+    /** Takes ownership at queue insertion. Only native release, cancellation or rejection releases it. */
+    public long playOwned(String pathOrUri,LoopMode mode,AutoCloseable lease) {
         return submit(id -> {
             if (pathOrUri == null || pathOrUri.trim().isEmpty() || mode == null) {
-                reject(id, "A local path or URI and loop mode are required"); return;
+                closeLease(lease); reject(id, "A local path or URI and loop mode are required"); return;
             }
             Uri uri = Uri.parse(pathOrUri);
             String scheme = uri.getScheme();
             if (scheme != null && !"content".equalsIgnoreCase(scheme) && !"file".equalsIgnoreCase(scheme)) {
-                reject(id, "Only local paths, file:// or content:// sources are supported"); return;
+                closeLease(lease); reject(id, "Only local paths, file:// or content:// sources are supported"); return;
             }
             releaseSession();
+            mediaLease=lease;
             long gen = generation;
             playId=id; startId=id; source=pathOrUri; requested=mode;
             effective=mode == LoopMode.CONTINUOUS ? LoopMode.STANDARD : mode;
@@ -119,7 +125,7 @@ public final class PlaybackController implements AutoCloseable {
                     fail(playId, "Timed out waiting for preparation or first output");
             }, 60_000L);
             io.execute(() -> stageAndPrepare(uri, scheme, pathOrUri, gen, id));
-        });
+        }, () -> closeLease(lease));
     }
 
     public long pause() {
@@ -164,12 +170,12 @@ public final class PlaybackController implements AutoCloseable {
                 reject(id, "Seek unavailable or outside the current duration"); return;
             }
             if (seekPending) { reject(id, "A seek is already pending"); return; }
-            seekPending=true; seekId=id;
+            seekPending=true; previewSeekPending=videoPresent; seekId=id;
             emit(id, EventType.ACCEPTED, null);
             try {
                 player.seekTo(positionMs);
             } catch (RuntimeException e) {
-                seekPending=false; reject(id, "Seek failed");
+                seekPending=false; previewSeekPending=false; reject(id, "Seek failed");
             }
         });
     }
@@ -215,9 +221,14 @@ public final class PlaybackController implements AutoCloseable {
     }
 
     private interface Command { void run(long id); }
-    private long submit(Command action) {
+    private long submit(Command action) { return submit(action, () -> { }); }
+
+    private long submit(Command action,Runnable discard) {
         long id = nextId.incrementAndGet();
-        incoming.post(() -> { if (!closed) action.run(id); else reject(id, "Playback controller is closed"); });
+        if(!incoming.post(() -> {
+            if (!closed) action.run(id);
+            else { discard.run(); reject(id, "Playback controller is closed"); }
+        })) discard.run();
         return id;
     }
 
@@ -319,8 +330,13 @@ public final class PlaybackController implements AutoCloseable {
             });
             p.setOnInfoListener((mp, what, extra) -> {
                 if (!isActive(p, gen)) return false;
+                if (what == IMediaPlayer.MEDIA_INFO_VIDEO_SEEK_RENDERING_START) {
+                    previewSeekPending=false;
+                    refresh();
+                    return true;
+                }
                 if (what == IMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-                    videoPresent=true; outputHasStarted(); return true;
+                    videoPresent=true; previewSeekPending=false; refresh(); outputHasStarted(); return true;
                 }
                 if (what == IMediaPlayer.MEDIA_INFO_AUDIO_RENDERING_START && audioOnly) {
                     outputHasStarted(); return true;
@@ -413,7 +429,7 @@ public final class PlaybackController implements AutoCloseable {
     }
 
     private Snapshot state() {
-        return new Snapshot(phase, source, position, duration, playId, volume, blank, requested, effective, decoder, error);
+        return new Snapshot(phase, source, position, duration, playId, volume, blank, requested, effective, decoder, error, videoPresent && rendered && !seekPending && !previewSeekPending);
     }
 
     private void refresh() { current=state(); }
@@ -443,16 +459,31 @@ public final class PlaybackController implements AutoCloseable {
     private void releaseSession() {
         generation++;
         main.removeCallbacks(tick);
-        pendingVerified=continuousArmed=pendingLoaded=initStarted=videoPresent=audioOnly=rendered=wantPlay=sawOutputWhilePaused=seekPending=false;
+        pendingVerified=continuousArmed=pendingLoaded=initStarted=videoPresent=audioOnly=rendered=wantPlay=sawOutputWhilePaused=seekPending=previewSeekPending=false;
         pendingFile=null;
         final IjkMediaPlayer old=player;
         player=null;
+        AutoCloseable previousLease=mediaLease;
+        mediaLease=null;
+        boolean nativeReleased=true;
         if (old != null) {
             try { old.setSurface(null); } catch (RuntimeException ignored) { }
-            try { old.release(); } catch (RuntimeException ignored) { }
+            try { old.release(); } catch (RuntimeException ignored) { nativeReleased=false; }
+        }
+        if(nativeReleased) closeLease(previousLease);
+        else if(previousLease!=null) {
+            // Don't permit an HTTP delete if native code may still own the source file.
+            unreleasedNativeLeases.add(previousLease);
+            android.util.Log.w("V1Playback", "Native release failed; an owned media file remains protected for this process.");
         }
         discard(staged);
         staged=null;
+    }
+
+    private static void closeLease(AutoCloseable lease) {
+        if(lease!=null) try { lease.close(); } catch(Exception ignored) {
+            android.util.Log.w("V1Playback", "Could not release an owned media lease");
+        }
     }
 
     private static void discard(File f) { if (f != null && !f.delete()) android.util.Log.w("V1Playback", "Could not remove an owned cached media file"); }
@@ -469,6 +500,10 @@ public final class PlaybackController implements AutoCloseable {
         });
     }
 }
+
+
+
+
 
 
 

@@ -27,11 +27,11 @@ public final class PlayerActivity extends Activity {
     private static final int PICK_MEDIA = 1401;
     private static final int PICK_TLS = 1402;
     private PlaybackController playback;
+    private V1SurfacePreview preview;
     private V1HttpHost lan;
     private TextView status;
     private View blankLayer;
     private LinearLayout controls;
-    private PlaybackController.LoopMode mode=PlaybackController.LoopMode.CONTINUOUS;
 
     public PlaybackController getPlaybackController() { return playback; }
 
@@ -39,7 +39,8 @@ public final class PlayerActivity extends Activity {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         playback=new PlaybackController(this);
-        lan=new V1HttpHost(this,playback);
+        preview=new V1SurfacePreview(playback);
+        lan=new V1HttpHost(this,playback,preview);
         FrameLayout root=new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         SurfaceView surface=new SurfaceView(this);
@@ -49,9 +50,9 @@ public final class PlayerActivity extends Activity {
         blankLayer.setVisibility(View.GONE);
 
         surface.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(SurfaceHolder holder) { playback.setSurface(holder.getSurface()); }
-            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
-            @Override public void surfaceDestroyed(SurfaceHolder holder) { playback.setSurface(null); }
+            @Override public void surfaceCreated(SurfaceHolder holder) { preview.setSurfaceView(surface); playback.setSurface(holder.getSurface()); }
+            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { preview.setSurfaceView(surface); }
+            @Override public void surfaceDestroyed(SurfaceHolder holder) { preview.setSurfaceView(null); playback.setSurface(null); }
         });
 
         controls=new LinearLayout(this);
@@ -60,7 +61,7 @@ public final class PlayerActivity extends Activity {
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(0xc0000000);
         status.setPadding(16, 8, 16, 8);
-        status.setText("V1 c03 · Web control is off · Select a local sample");
+        status.setText("V1 c04 · Web control is off · Select a local sample");
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout row=new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
@@ -75,20 +76,6 @@ public final class PlayerActivity extends Activity {
         button("Pause / resume", row, this::togglePause);
         button("Stop", row, lan::operatorStop);
         button("Blank", row, () -> playback.setBlank(!playback.getState().blank));
-        Button loop=button("Loop: continuous", row, () -> {
-            switch (mode) {
-                case CONTINUOUS: mode=PlaybackController.LoopMode.STANDARD; break;
-                case STANDARD: mode=PlaybackController.LoopMode.NONE; break;
-                default: mode=PlaybackController.LoopMode.CONTINUOUS;
-            }
-            for (int i=0; i<row.getChildCount(); i++) {
-                View v=row.getChildAt(i);
-                if ("loop".equals(v.getTag()))
-                    ((Button)v).setText("Loop: " + mode.name().toLowerCase(java.util.Locale.ROOT));
-            }
-            status.setText("Loop setting applies when opening the next source.");
-        });
-        loop.setTag("loop");
         button("Web account", row, this::showWebManagement);
         controls.addView(row, new LinearLayout.LayoutParams(-1, -2));
         FrameLayout.LayoutParams placement=new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
@@ -268,7 +255,7 @@ public final class PlayerActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == PICK_MEDIA && result == RESULT_OK && data != null && data.getData() != null)
-            lan.operatorOpen(data.getData().toString(), mode);
+            lan.operatorOpen(data.getData().toString());
         if (request == PICK_TLS && result == RESULT_OK && data != null && data.getData() != null)
             showTlsSetup(data.getData());
     }
@@ -298,12 +285,25 @@ public final class PlayerActivity extends Activity {
         }
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        if(preview!=null) preview.setForeground(true);
+    }
+
+    @Override protected void onPause() {
+        if(preview!=null) preview.setForeground(false);
+        super.onPause();
+    }
+
     @Override protected void onDestroy() {
+        if(preview!=null) preview.close();
         if (lan != null) lan.close();
         if (playback != null) playback.close();
         super.onDestroy();
     }
 }
+
+
 
 
 

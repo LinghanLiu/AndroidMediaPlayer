@@ -7,7 +7,6 @@ import androidmediaplayer.playlist.PlaylistPolicy;
 import amp.http.Routes;
 import amp.http.StorePlayerPorts;
 import com.google.gson.JsonObject;
-import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -23,6 +22,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private final Handler owner=new Handler(Looper.getMainLooper());
     private final MediaPlaylistStore store;
     private final PlaybackController playback;
+    private final V1SurfacePreview preview;
     private final Object lock=new Object();
     private final LinkedHashMap<Long,Receipt> outcomes=new LinkedHashMap<>();
     private final Map<Long,NativeCommand> nativeCommands=new HashMap<>();
@@ -31,11 +31,11 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private boolean closed;
     private long nextCommand, stateSeq, lastPlaybackId;
     private String committedEntry, targetEntry, failureStatus;
-    private boolean pendingVisit;
+    private boolean pendingVisit, policyRefreshPending, adHoc;
     private int consumeHistoryFrom=-1;
 
-    V1PlaybackPorts(MediaPlaylistStore store, PlaybackController playback) {
-        this.store=store; this.playback=playback;
+    V1PlaybackPorts(MediaPlaylistStore store, PlaybackController playback,V1SurfacePreview preview) {
+        this.store=store; this.playback=playback; this.preview=preview;
         playback.addListener(listener);
     }
 
@@ -43,13 +43,13 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         synchronized(lock) {
             if (closed) throw new Routes.Failure(503, "unavailable", "Playback owner is closed.");
             try {
-                MediaPlaylistStore.Snapshot snapshot=store.readPlaylist();
+                MediaPlaylistStore.PlaybackSnapshot snapshot=store.readPlaybackConfig();
                 PlaybackController.Snapshot p=playback.getState();
                 String active=p.playId == lastPlaybackId && lastPlaybackId > 0
                     ? (targetEntry != null ? targetEntry : committedEntry) : null;
                 return new Routes.State(failureStatus == null ? p.phase.name().toLowerCase(Locale.ROOT) : "error",
                     active, p.positionMs, p.durationMs, Math.round(100f*p.volume),
-                    MediaPlaylistStore.modeName(snapshot.mode), ++stateSeq, snapshot.playlistVersion, p.blank);
+                    MediaPlaylistStore.modeName(snapshot.settings.repeatMode), ++stateSeq, snapshot.playlist.playlistVersion, p.blank);
             } catch(IOException e) {
                 throw new Routes.Failure(503, "unavailable", "Playlist storage is unavailable.");
             }
@@ -101,62 +101,80 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         });
     }
 
-    void operatorOpen(String uri, PlaybackController.LoopMode loop) {
+    void operatorOpen(String uri) {
         owner.post(() -> {
             synchronized(lock) {
                 if(closed) return;
                 cancelWork("Superseded by playback from a local file.");
-                lastPlaybackId=0; pendingVisit=false; targetEntry=null; committedEntry=null;
+                adHoc=true; pendingVisit=false; targetEntry=null; committedEntry=null;
                 history.clear(); failureStatus=null;
-                playback.play(uri,loop);
+                PlaybackController.LoopMode loop=PlaybackController.LoopMode.NONE;
+                try { loop=adHocLoop(store.readPlaybackConfig()); }
+                catch(IOException invalidConfig) { android.util.Log.w("V1Playback", "Temporary file plays once because player settings are unavailable."); }
+                lastPlaybackId=playback.play(uri,loop);
             }
         });
     }
 
-    /** PUT playlist commits on the HTTP worker; playback reconciliation remains main-thread only. */
-    void playlistChanged() {
+    /** A playlist or independent settings PUT may change native single-item behavior. */
+    @Override public void configurationChanged() {
         owner.post(() -> {
             synchronized(lock) {
-                if (closed || lastPlaybackId <= 0 || playback.getState().playId != lastPlaybackId) return;
-                try {
-                    MediaPlaylistStore.Snapshot s=store.readPlaylist();
-                    String active=targetEntry != null ? targetEntry : committedEntry;
-                    PlaybackController.LoopMode mode=loopFor(s,active);
-                    if (mode != playback.getState().requestedLoop) playback.setLoopMode(mode);
-                } catch (IOException e) {
-                    android.util.Log.w("V1Playback", "Could not reconcile a playlist update");
-                }
+                if (closed) return;
+                policyRefreshPending=true;
+                reconcileActiveLoop();
             }
         });
     }
 
+    private void reconcileActiveLoop() {
+        if(!policyRefreshPending || lastPlaybackId<=0 || playback.getState().playId!=lastPlaybackId) return;
+        try {
+            MediaPlaylistStore.PlaybackSnapshot s=store.readPlaybackConfig();
+            String active=targetEntry!=null?targetEntry:committedEntry;
+            PlaybackController.LoopMode mode=adHoc ? adHocLoop(s) : loopFor(s,active);
+            policyRefreshPending=false;
+            if(mode!=playback.getState().requestedLoop) playback.setLoopMode(mode);
+        } catch(IOException e) {
+            android.util.Log.w("V1Playback", "Could not reconcile a player configuration update");
+        }
+    }
+
+    @Override public void requestPreview() { preview.request(); }
+
+    @Override public Routes.PreviewFrame previewFrame() {
+        V1SurfacePreview.Frame frame=preview.frame();
+        return frame==null?null:new Routes.PreviewFrame(frame.jpeg,frame.capturedAtNs,frame.width,frame.height);
+    }
     private void execute(Routes.Command c,long id) {
         synchronized(lock) {
             if (closed) { finish(id,false,"Playback owner is closed."); return; }
             try {
-                MediaPlaylistStore.Snapshot s=store.readPlaylist();
-                if (c.playlistRevision!=null && c.playlistRevision.longValue()!=s.playlistVersion) {
+                boolean needsPlaylist=c.playlistRevision!=null || "play".equals(c.action)
+                    || "next".equals(c.action) || "previous".equals(c.action);
+                MediaPlaylistStore.PlaybackSnapshot s=needsPlaylist?store.readPlaybackConfig():null;
+                if (c.playlistRevision!=null && c.playlistRevision.longValue()!=s.playlist.playlistVersion) {
                     finish(id,false,"Playlist changed. Reload it before issuing this command."); return;
                 }
                 switch(c.action) {
                     case "play": {
-                        PlaylistPolicy.Config conf=store.toPolicyConfig(s);
+                        PlaylistPolicy.Config conf=s.policy;
                         String requested=c.entryId;
                         if (requested==null) {
                             String active=targetEntry!=null?targetEntry:committedEntry;
-                            requested=item(s,active)!=null ? active : s.items.isEmpty()?null:s.items.get(0).entryId;
+                            requested=item(s.playlist,active)!=null ? active : s.playlist.items.isEmpty()?null:s.playlist.items.get(0).entryId;
                         }
                         if (requested==null) { finish(id,false,"The playlist is empty."); break; }
                         follow(s,conf,PlaylistPolicy.jump(conf,requested),id);
                         break;
                     }
                     case "next": {
-                        PlaylistPolicy.Config conf=store.toPolicyConfig(s);
+                        PlaylistPolicy.Config conf=s.policy;
                         follow(s,conf,PlaylistPolicy.next(conf,targetEntry!=null?targetEntry:committedEntry),id);
                         break;
                     }
                     case "previous": {
-                        PlaylistPolicy.Config conf=store.toPolicyConfig(s);
+                        PlaylistPolicy.Config conf=s.policy;
                         follow(s,conf,PlaylistPolicy.previous(conf,targetEntry!=null?targetEntry:committedEntry,history),id);
                         break;
                     }
@@ -178,15 +196,9 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                     case "unblank":
                         track(playback.setBlank("blank".equals(c.action)),id,PlaybackController.EventType.BLANK_CHANGED);
                         break;
-                    case "mode": {
-                        PlaylistPolicy.Mode next=MediaPlaylistStore.parseMode(c.mode);
-                        if(next!=s.mode) s=store.savePlaylist(s.playlistVersion,s.items,next,s.customNext);
-                        String active=targetEntry!=null?targetEntry:committedEntry;
-                        if(lastPlaybackId>0 && playback.getState().playId==lastPlaybackId)
-                            track(playback.setLoopMode(loopFor(s,active)),id,PlaybackController.EventType.LOOP_CHANGED);
-                        else finish(id,true,null);
+                    case "mode":
+                        finish(id,false,"Use /api/v1/player-settings to change repeat mode.");
                         break;
-                    }
                     default: finish(id,false,"Unknown playback command."); break;
                 }
             } catch(MediaPlaylistStore.VersionConflictException e) {
@@ -201,7 +213,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         }
     }
 
-    private void follow(MediaPlaylistStore.Snapshot s, PlaylistPolicy.Config conf,
+    private void follow(MediaPlaylistStore.PlaybackSnapshot s, PlaylistPolicy.Config conf,
                         PlaylistPolicy.Transition transition,long receipt) throws IOException {
         if (transition.action==PlaylistPolicy.Action.NONE) {
             if(receipt!=0) finish(receipt,false,"No matching current or target item in this playlist.");
@@ -210,18 +222,24 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         if (transition.action==PlaylistPolicy.Action.HOLD) {
             throw new UnsupportedOperationException("Still playback not available");
         }
-        MediaPlaylistStore.Item item=item(s,transition.targetId);
+        MediaPlaylistStore.Item item=item(s.playlist,transition.targetId);
         if(item==null) throw new IOException("Unresolved playlist entry");
         for (PlaylistPolicy.Entry e:conf.entries) {
             if (e.id.equals(item.entryId) && e.media==PlaylistPolicy.Media.STILL_IMAGE)
                 throw new UnsupportedOperationException("Still playback not available");
         }
-        File file=store.resolveMediaFile(item.mediaId);
-        cancelWork("Superseded by a new playback item.");
-        targetEntry=item.entryId; pendingVisit=true; consumeHistoryFrom=transition.consumeHistoryFrom;
-        failureStatus=null;
-        lastPlaybackId=playback.play(file.getAbsolutePath(),loopFor(s,item.entryId));
-        if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);
+        MediaPlaylistStore.MediaHold lease=store.holdMedia(item.mediaId);
+        boolean submitted=false;
+        try {
+            cancelWork("Superseded by a new playback item.");
+            adHoc=false; targetEntry=item.entryId; pendingVisit=true; consumeHistoryFrom=transition.consumeHistoryFrom;
+            failureStatus=null;
+            lastPlaybackId=playback.playOwned(lease.file.getAbsolutePath(),loopFor(s,item.entryId),lease);
+            submitted=true;
+            if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);
+        } finally {
+            if(!submitted) lease.close();
+        }
     }
 
     private static MediaPlaylistStore.Item item(MediaPlaylistStore.Snapshot s,String id) {
@@ -229,10 +247,15 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         return null;
     }
 
-    private static PlaybackController.LoopMode loopFor(MediaPlaylistStore.Snapshot s,String id) {
-        if(item(s,id)==null) return PlaybackController.LoopMode.NONE;
-        return (s.mode==PlaylistPolicy.Mode.SINGLE ||
-                (s.mode==PlaylistPolicy.Mode.RETURN_FIRST && s.items.get(0).entryId.equals(id)))
+    private static PlaybackController.LoopMode loopFor(MediaPlaylistStore.PlaybackSnapshot s,String id) {
+        if(item(s.playlist,id)==null) return PlaybackController.LoopMode.NONE;
+        return (s.settings.repeatMode==PlaylistPolicy.Mode.SINGLE ||
+                (s.settings.repeatMode==PlaylistPolicy.Mode.RETURN_FIRST &&
+                 s.playlist.items.get(0).entryId.equals(id)))
+            ? PlaybackController.LoopMode.CONTINUOUS : PlaybackController.LoopMode.NONE;
+    }
+    private static PlaybackController.LoopMode adHocLoop(MediaPlaylistStore.PlaybackSnapshot s) {
+        return s.settings.repeatMode==PlaylistPolicy.Mode.SINGLE
             ? PlaybackController.LoopMode.CONTINUOUS : PlaybackController.LoopMode.NONE;
     }
 
@@ -251,6 +274,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                 finish(n.receipt,event.type!=PlaybackController.EventType.ERROR,detail);
             }
             if (lastPlaybackId<=0 || event.snapshot.playId!=lastPlaybackId) return;
+            if(event.type==PlaybackController.EventType.PREPARING) reconcileActiveLoop();
             if(event.type==PlaybackController.EventType.PLAYING && pendingVisit) {
                 NativeCommand original=nativeCommands.remove(lastPlaybackId);
                 if(original!=null) finish(original.receipt,true,event.detail);
@@ -277,11 +301,11 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
 
     private void naturalEnd(long ended) {
         synchronized(lock) {
-            if(closed || ended!=lastPlaybackId || playback.getState().playId!=ended
+            if(closed || adHoc || ended!=lastPlaybackId || playback.getState().playId!=ended
                     || playback.getState().phase!=PlaybackController.Phase.COMPLETED || pendingVisit) return;
             try {
-                MediaPlaylistStore.Snapshot s=store.readPlaylist();
-                PlaylistPolicy.Config conf=store.toPolicyConfig(s);
+                MediaPlaylistStore.PlaybackSnapshot s=store.readPlaybackConfig();
+                PlaylistPolicy.Config conf=s.policy;
                 follow(s,conf,PlaylistPolicy.naturalEnd(conf,committedEntry),0);
             } catch(UnsupportedOperationException e) {
                 failureStatus="Still images can be saved but are not playable in this V1 build.";
@@ -341,4 +365,8 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         }
     }
 }
+
+
+
+
 

@@ -16,12 +16,18 @@ public final class MediaPlaylistStore {
     private static final String LIST_PREFIX = "v-";
     private static final String STAGE_PREFIX = ".stage-";
     private static final int MEDIA_MAGIC = 0x414d4d31;
-    private static final int LIST_MAGIC = 0x414d4c31;
-    private static final int HEAD_MAGIC = 0x414d4831;
+    private static final int LEGACY_LIST_MAGIC = 0x414d4c31;
+    private static final int LIST_MAGIC = 0x414d4c32;
+    private static final int SETTINGS_MAGIC = 0x414d5331;
+    private static final String TRASH_PREFIX = ".trash-";
+    private static final Map<File, Integer> ACTIVE = new HashMap<>();
+    private static final int LEGACY_HEAD_MAGIC = 0x414d4831;
+    private static final int HEAD_MAGIC = 0x414d4832;
     private static final int MAX_RECORD = 8 * 1024 * 1024;
     private static final int MAX_ITEMS = 4096;
     private final File mediaDir;
     private final File playlistDir;
+    private final File settingsDir;
     private final long maxUploadBytes;
     private final long quotaBytes;
 
@@ -58,16 +64,66 @@ public final class MediaPlaylistStore {
     public static final class Snapshot {
         public final long playlistVersion;
         public final List<Item> items;
-        public final PlaylistPolicy.Mode mode;
-        public final Map<String, String> customNext;
-
-        private Snapshot(long version, List<Item> items, PlaylistPolicy.Mode mode,
-                         Map<String, String> customNext) {
+        private Snapshot(long version, List<Item> items) {
             this.playlistVersion = version;
             this.items = Collections.unmodifiableList(new ArrayList<>(items));
-            this.mode = mode;
-            this.customNext = Collections.unmodifiableMap(new LinkedHashMap<>(customNext));
         }
+    }
+
+    public static final class PlaybackSnapshot {
+        public final Snapshot playlist;
+        public final DevicePlayerSettingsStore.Snapshot settings;
+        public final PlaylistPolicy.Config policy;
+
+        private PlaybackSnapshot(Snapshot playlist, DevicePlayerSettingsStore.Snapshot settings,
+                                 PlaylistPolicy.Config policy) {
+            this.playlist = playlist;
+            this.settings = settings;
+            this.policy = policy;
+        }
+    }
+
+    public static final class Storage {
+        public final long availableBytes, totalBytes, mediaUsedBytes, mediaQuotaBytes;
+        private Storage(long available, long total, long used, long quota) {
+            availableBytes = available;
+            totalBytes = total;
+            mediaUsedBytes = used;
+            mediaQuotaBytes = quota;
+        }
+    }
+
+    public static final class MediaHold implements AutoCloseable {
+        public final File file;
+        private boolean closed;
+        private MediaHold(File file) { this.file = file; }
+        @Override public void close() {
+            synchronized (LOCK) {
+                if (closed) return;
+                closed = true;
+                int count = ACTIVE.get(file);
+                if (count == 1) ACTIVE.remove(file); else ACTIVE.put(file, count - 1);
+            }
+        }
+    }
+
+    public static final class MediaInUseException extends IOException {
+        private static final long serialVersionUID = 1L;
+        public final boolean active;
+        private MediaInUseException(boolean active) {
+            super(active ? "Media has an active playback hold" : "Media referenced by current playlist");
+            this.active = active;
+        }
+    }
+
+    public static final class MediaNotFoundException extends FileNotFoundException {
+        private static final long serialVersionUID = 1L;
+        private MediaNotFoundException() { super("Managed media not found"); }
+    }
+
+    public static final class CustomReferenceConflictException extends IOException {
+        private static final long serialVersionUID = 1L;
+        private CustomReferenceConflictException(Throwable cause) { super("Current custom rule refers to removed entry", cause); }
     }
 
     public static final class VersionConflictException extends IOException {
@@ -103,13 +159,20 @@ public final class MediaPlaylistStore {
         File base = Objects.requireNonNull(root, "root").getCanonicalFile();
         mediaDir = new File(base, "media");
         playlistDir = new File(base, "playlists");
+        settingsDir = new File(base, "player-settings");
         synchronized (UPLOAD_LOCK) {
             synchronized (LOCK) {
                 ensureDir(mediaDir);
                 ensureDir(playlistDir);
+                ensureDir(settingsDir);
+                ensureManagedDir(mediaDir);
+                ensureManagedDir(playlistDir);
+                ensureManagedDir(settingsDir);
                 cleanupStages(mediaDir);
                 cleanupStages(playlistDir);
-                if (!headFile().exists() && revisionFiles().isEmpty()) writeHead(0);
+                cleanupStages(settingsDir);
+                cleanupTrash();
+                initialize();
             }
         }
     }
@@ -124,8 +187,8 @@ public final class MediaPlaylistStore {
         if (expectedSize == 0) throw new UploadException(UploadException.Reason.EMPTY);
         if (expectedSize > maxUploadBytes) throw new UploadException(UploadException.Reason.TOO_LARGE);
         synchronized (UPLOAD_LOCK) {
-            long used = mediaBytes();
-            long available = quotaBytes - used;
+            final long available;
+            synchronized (LOCK) { available = quotaBytes - mediaBytes(); }
             if (available <= 0 || expectedSize > available) throw new UploadException(UploadException.Reason.QUOTA);
             String id = UUID.randomUUID().toString();
             File stage = new File(mediaDir, STAGE_PREFIX + id);
@@ -162,7 +225,7 @@ public final class MediaPlaylistStore {
                 }
                 MediaRecord record = new MediaRecord(id, displayName, media, count, hex(hash.digest()));
                 writeFrame(new File(stage, "record"), encodeMedia(record));
-                publish(stage, committed);
+                synchronized (LOCK) { publish(stage, committed); }
                 return record;
             } catch (IOException | RuntimeException failure) {
                 cleanupAfterFailure(stage, failure);
@@ -192,7 +255,7 @@ public final class MediaPlaylistStore {
     }
 
     /** Internal playback adapter only: never send this local file path over HTTP. */
-    public File resolveMediaFile(String mediaId) throws IOException {
+    private File resolveMediaFile(String mediaId) throws IOException {
         synchronized (LOCK) {
             File intendedDir = directoryFor(mediaId);
             File canonicalDir = intendedDir.getCanonicalFile();
@@ -203,51 +266,113 @@ public final class MediaPlaylistStore {
                     || !record.equals(record.getCanonicalFile())) {
                 throw new IOException("Invalid media file location");
             }
+            if (!intendedDir.exists()) throw new MediaNotFoundException();
             readMedia(mediaId);
             return canonicalPayload;
         }
     }
 
     public InputStream openMedia(String mediaId) throws IOException {
-        return new FileInputStream(resolveMediaFile(mediaId));
-    }
-
-    public Snapshot readPlaylist() throws IOException {
-        synchronized (LOCK) {
-            return loadPlaylist();
+        MediaHold hold = holdMedia(mediaId);
+        try {
+            return new FilterInputStream(new FileInputStream(hold.file)) {
+                @Override public void close() throws IOException {
+                    try { super.close(); } finally { hold.close(); }
+                }
+            };
+        } catch (IOException | RuntimeException failure) {
+            hold.close();
+            throw failure;
         }
     }
 
-    public Snapshot savePlaylist(long expectedVersion, List<Item> items, PlaylistPolicy.Mode mode,
-                                 Map<String, String> customNext) throws IOException {
+    public MediaHold holdMedia(String mediaId) throws IOException {
+        synchronized (LOCK) {
+            File file = resolveMediaFile(mediaId);
+            Integer count = ACTIVE.get(file);
+            if (count != null && count == Integer.MAX_VALUE) throw new IOException("Too many media holds");
+            ACTIVE.put(file, count == null ? 1 : count + 1);
+            return new MediaHold(file);
+        }
+    }
+
+    public Storage storage() throws IOException {
+        synchronized (LOCK) {
+            long total = mediaDir.getTotalSpace(), available = mediaDir.getUsableSpace();
+            if (total <= 0 || available < 0 || available > total) {
+                throw new IOException("Managed storage capacity unavailable");
+            }
+            return new Storage(available, total, mediaBytes(), quotaBytes);
+        }
+    }
+
+    public void deleteMedia(String mediaId) throws IOException {
+        synchronized (LOCK) {
+            File path = resolveMediaFile(mediaId);
+            for (Item item : loadPlaylist().items) {
+                if (item.mediaId.equals(mediaId)) throw new MediaInUseException(false);
+            }
+            if (ACTIVE.containsKey(path)) throw new MediaInUseException(true);
+            File trash = new File(mediaDir, TRASH_PREFIX + UUID.randomUUID());
+            publish(path.getParentFile(), trash);
+            // Once removed from the managed library, a cleanup failure is not a failed logical delete.
+            // Charge remaining trash bytes and retry cleanup on restart.
+            try { deleteStage(trash); } catch (IOException deferred) { /* restart will retry */ }
+        }
+    }
+
+    public Snapshot readPlaylist() throws IOException {
+        synchronized (LOCK) { return loadPlaylist(); }
+    }
+
+    public DevicePlayerSettingsStore.Snapshot readPlayerSettings() throws IOException {
+        synchronized (LOCK) { return loadSettings(); }
+    }
+
+    public PlaybackSnapshot readPlaybackConfig() throws IOException {
+        synchronized (LOCK) {
+            Snapshot playlist = loadPlaylist();
+            DevicePlayerSettingsStore.Snapshot settings = loadSettings();
+            return new PlaybackSnapshot(playlist, settings, buildPolicy(playlist, settings));
+        }
+    }
+
+    public Snapshot savePlaylist(long expectedVersion, List<Item> items) throws IOException {
         synchronized (LOCK) {
             Snapshot current = loadPlaylist();
             if (current.playlistVersion != expectedVersion) {
                 throw new VersionConflictException(current.playlistVersion);
             }
-            NavigableMap<Long, File> revisions = revisionFiles();
-            long highWater = revisions.isEmpty() ? expectedVersion : Math.max(expectedVersion, revisions.firstKey());
-            if (highWater == Long.MAX_VALUE) throw new IOException("Playlist version exhausted");
-            Snapshot next = new Snapshot(highWater + 1, items, Objects.requireNonNull(mode, "mode"),
-                                         customNext);
-            buildPolicy(next);
-            File stage = new File(playlistDir, STAGE_PREFIX + UUID.randomUUID());
+            Snapshot next = new Snapshot(nextVersion(playlistDir, current.playlistVersion), items);
+            List<PlaylistPolicy.Entry> entries = policyEntries(next);
+            new PlaylistPolicy.Config(entries, PlaylistPolicy.Mode.LIST, Collections.emptyMap());
+            DevicePlayerSettingsStore.Snapshot settings = loadSettings();
             try {
-                writeFrame(stage, encodePlaylist(next));
-                publish(stage, new File(playlistDir, fileName(next.playlistVersion)));
-                writeHead(next.playlistVersion);
-            } catch (IOException | RuntimeException failure) {
-                cleanupAfterFailure(stage, failure);
-                throw failure;
+                new PlaylistPolicy.Config(entries, settings.repeatMode, settings.customNext);
+            } catch (IllegalArgumentException conflict) {
+                throw new CustomReferenceConflictException(conflict);
             }
+            commit(playlistDir, next.playlistVersion, encodePlaylist(next));
             return next;
         }
     }
 
-    public PlaylistPolicy.Config toPolicyConfig(Snapshot snapshot) throws IOException {
+    public DevicePlayerSettingsStore.Snapshot savePlayerSettings(long expectedVersion, PlaylistPolicy.Mode repeatMode,
+                                                                  Map<String, String> customNext) throws IOException {
         synchronized (LOCK) {
-            return buildPolicy(Objects.requireNonNull(snapshot, "snapshot"));
+            DevicePlayerSettingsStore.Snapshot current = loadSettings();
+            if (current.settingsVersion != expectedVersion) throw new VersionConflictException(current.settingsVersion);
+            DevicePlayerSettingsStore.Snapshot next = new DevicePlayerSettingsStore.Snapshot(
+                nextVersion(settingsDir, current.settingsVersion), repeatMode, customNext);
+            buildPolicy(loadPlaylist(), next);
+            commit(settingsDir, next.settingsVersion, encodeSettings(next));
+            return next;
         }
+    }
+
+    public PlaylistPolicy.Config toPolicyConfig(Snapshot playlist, DevicePlayerSettingsStore.Snapshot settings)
+            throws IOException {
+        synchronized (LOCK) { return buildPolicy(playlist, settings); }
     }
 
     public static String newEntryId() {
@@ -272,13 +397,17 @@ public final class MediaPlaylistStore {
         throw new IllegalArgumentException("Invalid mode");
     }
 
-    private PlaylistPolicy.Config buildPolicy(Snapshot snapshot) throws IOException {
-        if (snapshot.items.size() > MAX_ITEMS || snapshot.customNext.size() > MAX_ITEMS) {
-            throw new IllegalArgumentException("Playlist entry limit exceeded");
-        }
+    private PlaylistPolicy.Config buildPolicy(Snapshot playlist, DevicePlayerSettingsStore.Snapshot settings)
+            throws IOException {
+        if (settings.customNext.size() > MAX_ITEMS) throw new IllegalArgumentException("Too many custom rules");
+        return new PlaylistPolicy.Config(policyEntries(playlist), settings.repeatMode, settings.customNext);
+    }
+
+    private List<PlaylistPolicy.Entry> policyEntries(Snapshot playlist) throws IOException {
+        if (playlist.items.size() > MAX_ITEMS) throw new IllegalArgumentException("Playlist entry limit exceeded");
         Map<String, PlaylistPolicy.Media> types = new HashMap<>();
         List<PlaylistPolicy.Entry> entries = new ArrayList<>();
-        for (Item item : snapshot.items) {
+        for (Item item : playlist.items) {
             PlaylistPolicy.Media type = types.get(item.mediaId);
             if (type == null) {
                 type = readMedia(item.mediaId).media;
@@ -286,26 +415,45 @@ public final class MediaPlaylistStore {
             }
             entries.add(new PlaylistPolicy.Entry(item.entryId, type));
         }
-        return new PlaylistPolicy.Config(entries, snapshot.mode, snapshot.customNext);
+        return entries;
     }
 
-    private NavigableMap<Long, File> revisionFiles() throws IOException {
+    private static NavigableMap<Long, File> revisionFiles(File dir) throws IOException {
         NavigableMap<Long, File> versions = new TreeMap<>(Collections.reverseOrder());
-        for (File f : files(playlistDir)) {
-            String name = f.getName();
+        for (File file : files(dir)) {
+            String name = file.getName();
             if (!name.startsWith(LIST_PREFIX)) continue;
             try {
-                long version = Long.parseLong(name.substring(LIST_PREFIX.length()));
-                if (version > 0 && name.equals(fileName(version))) versions.put(version, f);
+                long revision = Long.parseLong(name.substring(LIST_PREFIX.length()));
+                if (revision >= 0 && name.equals(fileName(revision))) versions.put(revision, file);
             } catch (NumberFormatException ignored) {}
         }
         return versions;
     }
 
-    private File headFile() { return new File(playlistDir, "head"); }
+    private static long nextVersion(File dir, long committed) throws IOException {
+        NavigableMap<Long, File> versions = revisionFiles(dir);
+        long highWater = versions.isEmpty() ? committed : Math.max(committed, versions.firstKey());
+        if (highWater == Long.MAX_VALUE) throw new IOException("Revision exhausted");
+        return highWater + 1;
+    }
 
-    private void writeHead(long version) throws IOException {
-        File stage = new File(playlistDir, STAGE_PREFIX + UUID.randomUUID());
+    private static File headFile(File dir) { return new File(dir, "head"); }
+
+    private static void commit(File dir, long version, byte[] payload) throws IOException {
+        File stage = new File(dir, STAGE_PREFIX + UUID.randomUUID());
+        try {
+            writeFrame(stage, payload);
+            publish(stage, new File(dir, fileName(version)));
+            writeHead(dir, version);
+        } catch (IOException | RuntimeException failure) {
+            cleanupAfterFailure(stage, failure);
+            throw failure;
+        }
+    }
+
+    private static void writeHead(File dir, long version) throws IOException {
+        File stage = new File(dir, STAGE_PREFIX + UUID.randomUUID());
         try {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (DataOutputStream out = new DataOutputStream(bytes)) {
@@ -313,28 +461,141 @@ public final class MediaPlaylistStore {
                 out.writeLong(version);
             }
             writeFrame(stage, bytes.toByteArray());
-            // Android/Linux internal filesystems use same-directory rename to replace the existing file.
-            // Never delete the previous head first; failure leaves it unchanged.
-            if (!stage.renameTo(headFile())) throw new IOException("Cannot advance playlist head");
+            if (!stage.renameTo(headFile(dir))) throw new IOException("Cannot advance revision head");
         } catch (IOException | RuntimeException failure) {
             cleanupAfterFailure(stage, failure);
             throw failure;
         }
     }
 
-    private Snapshot loadPlaylist() throws IOException {
-        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(readFrame(headFile())))) {
-            if (in.readInt() != HEAD_MAGIC) throw new IOException("Invalid playlist head");
+    private static final class Head {
+        final long version;
+        final boolean legacy;
+        Head(long version, boolean legacy) { this.version = version; this.legacy = legacy; }
+    }
+
+    private static Head readHead(File dir, boolean allowLegacy) throws IOException {
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(readFrame(headFile(dir))))) {
+            int magic = in.readInt();
+            if (magic != HEAD_MAGIC && (!allowLegacy || magic != LEGACY_HEAD_MAGIC)) {
+                throw new IOException("Invalid revision head");
+            }
             long version = in.readLong();
-            if (version < 0 || in.read() != -1) throw new IOException("Invalid playlist head version");
-            if (version == 0) return new Snapshot(0, Collections.emptyList(), PlaylistPolicy.Mode.LIST,
-                                                   Collections.emptyMap());
-            Snapshot parsed = decodePlaylist(new File(playlistDir, fileName(version)), version);
-            buildPolicy(parsed);
-            return parsed;
-        } catch (IOException | IllegalArgumentException | NullPointerException corrupt) {
-            throw new StoreUnavailableException("Committed playlist revision unavailable; files retained for recovery", corrupt);
+            if (version < 0 || in.read() != -1) throw new IOException("Invalid revision head version");
+            return new Head(version, magic == LEGACY_HEAD_MAGIC);
         }
+    }
+
+    private void initialize() throws IOException {
+        try {
+            boolean settingsHead = headFile(settingsDir).exists();
+            boolean playlistHead = headFile(playlistDir).exists();
+            boolean newPlaylist = !playlistHead && revisionFiles(playlistDir).isEmpty();
+            if (newPlaylist && !settingsHead && revisionFiles(settingsDir).isEmpty()) {
+                // New-store partial initialization fails closed rather than guessing a missing head.
+                DevicePlayerSettingsStore.Snapshot initial = new DevicePlayerSettingsStore.Snapshot(
+                    0, PlaylistPolicy.Mode.LIST, Collections.emptyMap());
+                commit(settingsDir, 0, encodeSettings(initial));
+                commit(playlistDir, 0, encodePlaylist(new Snapshot(0, Collections.emptyList())));
+            } else if (!playlistHead) {
+                // Do not treat a previously committed C04 repository with a lost head as empty.
+                throw new IOException("Missing committed playlist pointer");
+            } else {
+                Head head = readHead(playlistDir, true);
+                long version = head.version;
+                LegacyOrCurrent decoded = readPlaylistRevision(head);
+                if (!settingsHead) {
+                    if (!decoded.legacy || !revisionFiles(settingsDir).isEmpty()) {
+                        throw new IOException("Missing committed settings pointer");
+                    }
+                    List<PlaylistPolicy.Entry> entries = policyEntries(decoded.playlist);
+                    new PlaylistPolicy.Config(entries, PlaylistPolicy.Mode.LIST, Collections.emptyMap());
+                    Set<String> validIds = new HashSet<>();
+                    for (PlaylistPolicy.Entry entry : entries) validIds.add(entry.id);
+                    Map<String, String> validRules = new LinkedHashMap<>();
+                    for (Map.Entry<String, String> jump : decoded.rules.entrySet()) {
+                        if (validIds.contains(jump.getKey()) && validIds.contains(jump.getValue())) {
+                            validRules.put(jump.getKey(), jump.getValue());
+                        }
+                    }
+                    DevicePlayerSettingsStore.Snapshot imported = new DevicePlayerSettingsStore.Snapshot(
+                        0, decoded.mode, validRules);
+                    commit(settingsDir, 0, encodeSettings(imported));
+                }
+                DevicePlayerSettingsStore.Snapshot settings = loadSettings();
+                buildPolicy(decoded.playlist, settings);
+                if (decoded.legacy) {
+                    long migratedVersion = nextVersion(playlistDir, version);
+                    Snapshot migrated = new Snapshot(migratedVersion, decoded.playlist.items);
+                    commit(playlistDir, migratedVersion, encodePlaylist(migrated));
+                }
+            }
+        } catch (IllegalArgumentException | NullPointerException invalid) {
+            throw new StoreUnavailableException("Store initialization failed; files retained", invalid);
+        } catch (IOException invalid) {
+            if (invalid instanceof StoreUnavailableException) throw invalid;
+            throw new StoreUnavailableException("Store initialization failed; files retained", invalid);
+        }
+    }
+
+    private Snapshot loadPlaylist() throws IOException {
+        try {
+            LegacyOrCurrent decoded = readPlaylistRevision(readHead(playlistDir, false));
+            if (decoded.legacy) throw new IOException("Migration not committed");
+            new PlaylistPolicy.Config(policyEntries(decoded.playlist), PlaylistPolicy.Mode.LIST, Collections.emptyMap());
+            return decoded.playlist;
+        } catch (IOException | IllegalArgumentException | NullPointerException corrupt) {
+            throw new StoreUnavailableException("Committed playlist revision unavailable", corrupt);
+        }
+    }
+
+    private DevicePlayerSettingsStore.Snapshot loadSettings() throws IOException {
+        try {
+            long version = readHead(settingsDir, false).version;
+            try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(
+                    readFrame(new File(settingsDir, fileName(version)))))) {
+                if (in.readInt() != SETTINGS_MAGIC || in.readLong() != version) throw new IOException("Bad settings version");
+                PlaylistPolicy.Mode mode = parseMode(in.readUTF());
+                Map<String, String> jumps = readRules(in);
+                if (in.read() != -1) throw new IOException("Trailing settings bytes");
+                return new DevicePlayerSettingsStore.Snapshot(version, mode, jumps);
+            }
+        } catch (IOException | IllegalArgumentException | NullPointerException corrupt) {
+            throw new StoreUnavailableException("Committed settings revision unavailable", corrupt);
+        }
+    }
+
+    private LegacyOrCurrent readPlaylistRevision(Head head) throws IOException {
+        long version = head.version;
+        File revision = new File(playlistDir, fileName(version));
+        if (head.legacy && version == 0 && !revision.exists()) {
+            return new LegacyOrCurrent(new Snapshot(0, Collections.emptyList()), true,
+                                       PlaylistPolicy.Mode.LIST, Collections.emptyMap());
+        }
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(readFrame(revision)))) {
+            int magic = in.readInt();
+            if ((magic != LIST_MAGIC && magic != LEGACY_LIST_MAGIC) || in.readLong() != version) {
+                throw new IOException("Invalid playlist revision format");
+            }
+            boolean legacy = magic == LEGACY_LIST_MAGIC;
+            if (legacy != head.legacy) throw new IOException("Playlist head and revision schema mismatch");
+            PlaylistPolicy.Mode mode = legacy ? parseMode(in.readUTF()) : PlaylistPolicy.Mode.LIST;
+            int count = boundedCount(in.readInt());
+            List<Item> items = new ArrayList<>();
+            for (int i = 0; i < count; i++) items.add(new Item(in.readUTF(), in.readUTF()));
+            Map<String, String> jumps = legacy ? readRules(in) : Collections.emptyMap();
+            if (in.read() != -1) throw new IOException("Unexpected playlist bytes");
+            return new LegacyOrCurrent(new Snapshot(version, items), legacy, mode, jumps);
+        }
+    }
+
+    private static Map<String, String> readRules(DataInputStream in) throws IOException {
+        int links = boundedCount(in.readInt());
+        Map<String, String> jumps = new LinkedHashMap<>();
+        for (int i = 0; i < links; i++) {
+            if (jumps.put(in.readUTF(), in.readUTF()) != null) throw new IOException("Duplicate jump key");
+        }
+        return jumps;
     }
 
     private static byte[] encodePlaylist(Snapshot snapshot) throws IOException {
@@ -342,14 +603,23 @@ public final class MediaPlaylistStore {
         try (DataOutputStream out = new DataOutputStream(bytes)) {
             out.writeInt(LIST_MAGIC);
             out.writeLong(snapshot.playlistVersion);
-            out.writeUTF(modeName(snapshot.mode));
             out.writeInt(snapshot.items.size());
             for (Item item : snapshot.items) {
                 out.writeUTF(item.entryId);
                 out.writeUTF(item.mediaId);
             }
-            out.writeInt(snapshot.customNext.size());
-            for (Map.Entry<String, String> jump : snapshot.customNext.entrySet()) {
+        }
+        return bytes.toByteArray();
+    }
+
+    private static byte[] encodeSettings(DevicePlayerSettingsStore.Snapshot settings) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
+            out.writeInt(SETTINGS_MAGIC);
+            out.writeLong(settings.settingsVersion);
+            out.writeUTF(modeName(settings.repeatMode));
+            out.writeInt(settings.customNext.size());
+            for (Map.Entry<String, String> jump : settings.customNext.entrySet()) {
                 out.writeUTF(jump.getKey());
                 out.writeUTF(jump.getValue());
             }
@@ -357,20 +627,16 @@ public final class MediaPlaylistStore {
         return bytes.toByteArray();
     }
 
-    private static Snapshot decodePlaylist(File file, long version) throws IOException {
-        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(readFrame(file)))) {
-            if (in.readInt() != LIST_MAGIC || in.readLong() != version) throw new IOException("Wrong playlist version/magic");
-            PlaylistPolicy.Mode mode = parseMode(in.readUTF());
-            int count = boundedCount(in.readInt());
-            List<Item> items = new ArrayList<>();
-            for (int i = 0; i < count; i++) items.add(new Item(in.readUTF(), in.readUTF()));
-            int links = boundedCount(in.readInt());
-            Map<String, String> jumps = new LinkedHashMap<>();
-            for (int i = 0; i < links; i++) {
-                if (jumps.put(in.readUTF(), in.readUTF()) != null) throw new IOException("Duplicate jump key");
-            }
-            if (in.read() != -1) throw new IOException("Unexpected playlist bytes");
-            return new Snapshot(version, items, mode, jumps);
+    private static final class LegacyOrCurrent {
+        final Snapshot playlist;
+        final boolean legacy;
+        final PlaylistPolicy.Mode mode;
+        final Map<String, String> rules;
+        LegacyOrCurrent(Snapshot playlist, boolean legacy, PlaylistPolicy.Mode mode, Map<String, String> rules) {
+            this.playlist = playlist;
+            this.legacy = legacy;
+            this.mode = mode;
+            this.rules = rules;
         }
     }
 
@@ -394,8 +660,14 @@ public final class MediaPlaylistStore {
 
     private MediaRecord readMedia(String id) throws IOException {
         File dir = directoryFor(id);
+        if (!dir.exists()) throw new MediaNotFoundException();
         File payload = new File(dir, "payload");
-        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(readFrame(new File(dir, "record"))))) {
+        File record = new File(dir, "record");
+        if (!dir.equals(dir.getCanonicalFile()) || !payload.equals(payload.getCanonicalFile())
+                || !record.equals(record.getCanonicalFile())) {
+            throw new IOException("Invalid media file location");
+        }
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(readFrame(record)))) {
             if (in.readInt() != MEDIA_MAGIC || !id.equals(in.readUTF())) throw new IOException("Invalid media identity");
             String name = in.readUTF();
             requireDisplayName(name);
@@ -415,7 +687,7 @@ public final class MediaPlaylistStore {
     private long mediaBytes() throws IOException {
         long total = 0;
         for (File dir : files(mediaDir)) {
-            if (!dir.getName().startsWith(MEDIA_PREFIX)) continue;
+            if (!dir.getName().startsWith(MEDIA_PREFIX) && !dir.getName().startsWith(TRASH_PREFIX)) continue;
             long size = new File(dir, "payload").length();
             if (Long.MAX_VALUE - total < size) return Long.MAX_VALUE;
             total += size;
@@ -458,6 +730,18 @@ public final class MediaPlaylistStore {
         try { deleteStage(stage); } catch (IOException cleanup) { failure.addSuppressed(cleanup); }
     }
 
+    private void cleanupTrash() throws IOException {
+        for (File file : files(mediaDir)) {
+            if (file.getName().startsWith(TRASH_PREFIX)) {
+                try { deleteStage(file); } catch (IOException deferred) { /* still charged */ }
+            }
+        }
+    }
+
+    private static void ensureManagedDir(File directory) throws IOException {
+        if (!directory.equals(directory.getCanonicalFile())) throw new IOException("Managed directory is redirected");
+    }
+
     private static void cleanupStages(File parent) throws IOException {
         for (File candidate : files(parent)) {
             if (candidate.getName().startsWith(STAGE_PREFIX)) deleteStage(candidate);
@@ -465,7 +749,7 @@ public final class MediaPlaylistStore {
     }
 
     private static void deleteStage(File stage) throws IOException {
-        if (stage.isDirectory()) {
+        if (stage.isDirectory() && stage.getCanonicalFile().equals(stage)) {
             // Stage schema has only these two files; never recursively traverse arbitrary data.
             delete(new File(stage, "payload"));
             delete(new File(stage, "record"));

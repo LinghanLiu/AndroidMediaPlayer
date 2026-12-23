@@ -22,6 +22,8 @@ public final class Routes {
     private final Ports ports;
     private final Config cfg;
     private final Semaphore uploads;
+    private long lastPreviewRequest;
+    private boolean previewRequested;
     private final Semaphore loginWorker = new Semaphore(1);
     private final SecureRandom random = new SecureRandom();
     private final Map<String, Long> sessions = new LinkedHashMap<>();
@@ -40,7 +42,14 @@ public final class Routes {
         /** Read until EOF BEFORE publishing. Any thrown exception must abort provisional storage. */
         Media upload(String filename, long length, InputStream body) throws IOException, Failure;
         Playlist playlist() throws Failure;
-        Playlist replacePlaylist(long expectedRevision, List<Entry> entries, String mode, Map<String,String> customNext) throws Failure;
+        Playlist replacePlaylist(long expectedRevision, List<Entry> entries) throws Failure;
+        PlayerSettings playerSettings() throws Failure;
+        PlayerSettings replacePlayerSettings(long expectedRevision, String repeatMode, Map<String,String> customNext) throws Failure;
+        Storage storage() throws Failure;
+        void deleteMedia(String id) throws Failure;
+        /** Capture trigger, not a synchronous wait. Actual media generation is owned by the player. */
+        default void requestPreview() throws Failure {}
+        default PreviewFrame previewFrame() throws Failure { return null; }
         long submit(Command command) throws Failure;
         JsonObject commandResult(long commandId) throws Failure;
         /** Map only known bundle resources; do not treat path as a disk path. */
@@ -120,13 +129,13 @@ public final class Routes {
         public Failure(int status, String code, String details) { super(details); this.status=status; this.code=code; }
     }
     public static final class State {
-        public final String status, entryId, mode;
+        public final String status, entryId, mode, repeatMode;
         public final long positionMs, durationMs, stateSeq, playlistRevision;
         public final int volume;
         public final boolean blank;
         public State(String status, String entryId, long positionMs, long durationMs, int volume,
                      String mode, long stateSeq, long playlistRevision, boolean blank) {
-            this.status=status; this.entryId=entryId; this.mode=mode; this.positionMs=positionMs;
+            this.status=status; this.entryId=entryId; this.mode=mode; this.repeatMode=mode; this.positionMs=positionMs;
             this.durationMs=durationMs; this.volume=volume; this.stateSeq=stateSeq;
             this.playlistRevision=playlistRevision; this.blank=blank;
         }
@@ -142,12 +151,41 @@ public final class Routes {
     }
     public static final class Playlist {
         public final long revision;
-        public final String mode;
         public final List<Entry> items;
+        public Playlist(long revision, List<Entry> items) {
+            this.revision=revision; this.items=Collections.unmodifiableList(new ArrayList<>(items));
+        }
+    }
+    public static final class PlayerSettings {
+        public final long revision;
+        public final String repeatMode;
         public final Map<String,String> customNext;
-        public Playlist(long revision, List<Entry> items, String mode, Map<String,String> customNext) {
-            this.revision=revision; this.items=Collections.unmodifiableList(new ArrayList<>(items)); this.mode=mode;
+        public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext) {
+            this.revision=revision;this.repeatMode=repeatMode;
             this.customNext=Collections.unmodifiableMap(new LinkedHashMap<>(customNext));
+        }
+    }
+    public static final class Storage {
+        public final long availableBytes,totalBytes,mediaUsedBytes,mediaQuotaBytes;
+        public Storage(long availableBytes,long totalBytes,long mediaUsedBytes,long mediaQuotaBytes) {
+            if(availableBytes<0 || totalBytes<0 || availableBytes>totalBytes || mediaUsedBytes<0 || mediaQuotaBytes<=0)
+                throw new IllegalArgumentException("invalid volume or managed storage capacity");
+            this.availableBytes=availableBytes;this.totalBytes=totalBytes;
+            this.mediaUsedBytes=mediaUsedBytes;this.mediaQuotaBytes=mediaQuotaBytes;
+        }
+    }
+    public static final class PreviewFrame {
+        public final long capturedAtNs;
+        public final int width,height;
+        private final byte[] jpeg;
+        /** Timestamp the actual sample with System.nanoTime, not HTTP response time. */
+        public PreviewFrame(byte[] jpeg,long capturedAtNs,int width,int height) {
+            if(jpeg==null || jpeg.length<4 || jpeg.length>1024*1024 ||
+                    width<=0 || height<=0 || width>4096 || height>4096 ||
+                    (jpeg[0]&255)!=255 || (jpeg[1]&255)!=216 ||
+                    (jpeg[jpeg.length-2]&255)!=255 || (jpeg[jpeg.length-1]&255)!=217)
+                throw new IllegalArgumentException("preview must be bounded JPEG data");
+            this.jpeg=jpeg.clone();this.capturedAtNs=capturedAtNs;this.width=width;this.height=height;
         }
     }
     public static final class Command {
@@ -184,12 +222,12 @@ public final class Routes {
         if ("cross-site".equals(fetch) && (r.path.startsWith(BASE) || !"GET".equals(r.method)))
             throw fail(403,"origin_denied","Request must be same origin.");
         if (!r.path.startsWith(BASE + "/")) {
-            if ("GET".equals(r.method) && ("/".equals(r.path) || "/playlist".equals(r.path)
+            if ("GET".equals(r.method) && ("/".equals(r.path) || "/playlist".equals(r.path) || "/library".equals(r.path)
                     || r.path.matches("/assets/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
                     && !Arrays.asList(r.path.split("/")).contains(".."))) {
                 Response page = ports.asset(r.path);
                 if (page != null) {
-                    page.headers.put("Content-Security-Policy","default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+                    page.headers.put("Content-Security-Policy","default-src 'self'; connect-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
                     return page;
                 }
             }
@@ -199,7 +237,26 @@ public final class Routes {
         if (!validSession(cookie(r))) throw fail(401,"unauthorized","Sign in to the management console.");
         if (!"GET".equals(r.method) && !origin.equals(browserOrigin))
             throw fail(403,"origin_required","Browser mutations require a same-origin request.");
-        switch (r.path.substring(BASE.length())) {
+        String resource=r.path.substring(BASE.length());
+        if(resource.startsWith("/media/") && !"/media/uploads".equals(resource)) {
+            String mediaId=resource.substring("/media/".length());
+            if(!mediaId.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+                throw fail(404,"not_found","Media resource not found.");
+            if(!"DELETE".equals(r.method)) return method("DELETE");
+            ports.deleteMedia(mediaId);
+            return new Response(204,null,new byte[0]);
+        }
+        switch (resource) {
+            case "/player-settings":
+                if("GET".equals(r.method)) return playerSettingsResponse(ports.playerSettings());
+                if("PUT".equals(r.method)) return playerSettingsPut(r);
+                return method("GET, PUT");
+            case "/storage":
+                if(!"GET".equals(r.method)) return method("GET");
+                return json(200,ports.storage());
+            case "/preview.jpg":
+                if(!"GET".equals(r.method)) return method("GET");
+                return preview();
             case "/state":
                 if (!"GET".equals(r.method)) return method("GET");
                 return json(200, ports.state());
@@ -354,49 +411,84 @@ public final class Routes {
     }
 
     private Response playlistPut(Request r) throws Failure, IOException {
-        String match=r.header("If-Match");
-        if (match==null) throw fail(428,"version_required","Supply the current playlist ETag.");
-        if (!match.matches("\"[0-9]{1,19}\"")) throw bad("Invalid playlist ETag.");
-        long revision=decimal(match.substring(1,match.length()-1));
+        long revision=match(r,"playlist");
         JsonObject input=readObject(r);
-        String mode=mode(input);
-        JsonElement items=input.get("items"), custom=input.get("customNext");
-        if(items==null || !items.isJsonArray() || items.getAsJsonArray().size()>MAX_ITEMS ||
-                (custom!=null && !custom.isJsonObject())) throw bad("Invalid playlist.");
+        if(input.size()!=1 || !input.has("items"))
+            throw bad("Playlist accepts items only. Repeat policy is updated under player-settings.");
+        JsonElement items=input.get("items");
+        if(!items.isJsonArray() || items.getAsJsonArray().size()>MAX_ITEMS) throw bad("Invalid playlist.");
         List<Entry> entries=new ArrayList<>();
         Set<String> ids=new HashSet<>();
         for(JsonElement e:items.getAsJsonArray()) {
-            if (!e.isJsonObject()) throw bad("Invalid playlist entry.");
+            if(!e.isJsonObject()) throw bad("Invalid playlist entry.");
             JsonObject item=e.getAsJsonObject();
             String id=id(item,"entryId"),media=id(item,"mediaId");
             if(!ids.add(id)) throw bad("Duplicate entry ID.");
             entries.add(new Entry(id,media,null));
         }
+        return playlistResponse(ports.replacePlaylist(revision,entries));
+    }
+    private Response playerSettingsPut(Request r) throws Failure, IOException {
+        long revision=match(r,"player settings");
+        JsonObject input=readObject(r);
+        if(input.size()!=2 || !input.has("repeatMode") || !input.has("customNext"))
+            throw bad("Player settings require repeatMode and customNext.");
+        String mode=mode(input,"repeatMode");
+        JsonElement custom=input.get("customNext");
+        if(!custom.isJsonObject() || custom.getAsJsonObject().size()>MAX_ITEMS) throw bad("Invalid customNext mapping.");
         Map<String,String> next=new LinkedHashMap<>();
-        if(custom!=null) for(Map.Entry<String,JsonElement> e:custom.getAsJsonObject().entrySet()) {
-            if(!e.getValue().isJsonPrimitive() || !e.getValue().getAsJsonPrimitive().isString() ||
-                    !ids.contains(e.getKey()) || !ids.contains(e.getValue().getAsString()))
-                throw bad("Invalid customNext reference.");
-            next.put(e.getKey(),e.getValue().getAsString());
+        for(Map.Entry<String,JsonElement> e:custom.getAsJsonObject().entrySet()) {
+            JsonElement v=e.getValue();
+            if(!validId(e.getKey()) || !v.isJsonPrimitive() || !v.getAsJsonPrimitive().isString()
+                    || !validId(v.getAsString())) throw bad("Invalid customNext entry identifier.");
+            next.put(e.getKey(),v.getAsString());
         }
-        return playlistResponse(ports.replacePlaylist(revision,entries,mode,next));
+        return playerSettingsResponse(ports.replacePlayerSettings(revision,mode,next));
+    }
+    private static long match(Request r,String subject) throws Failure {
+        String match=r.header("If-Match");
+        if(match==null) throw fail(428,"version_required","Supply the current "+subject+" ETag.");
+        if(!match.matches("\"[0-9]{1,19}\"")) throw bad("Invalid "+subject+" ETag.");
+        return decimal(match.substring(1,match.length()-1));
+    }
+    private static Response versioned(Response response,long revision) {
+        response.headers.put("ETag","\""+revision+"\"");
+        return response;
     }
     private Response playlistResponse(Playlist p) {
+        return versioned(json(200,Collections.singletonMap("items",p.items)),p.revision);
+    }
+    private Response playerSettingsResponse(PlayerSettings s) {
         Map<String,Object> payload=new LinkedHashMap<>();
-        payload.put("items",p.items); payload.put("mode",p.mode); payload.put("customNext",p.customNext);
-        Response response=json(200,payload);
-        response.headers.put("ETag","\""+p.revision+"\""); return response;
+        payload.put("repeatMode",s.repeatMode);payload.put("customNext",s.customNext);
+        return versioned(json(200,payload),s.revision);
+    }
+    private Response preview() throws Failure {
+        if(claimPreviewRequest(System.nanoTime())) ports.requestPreview();
+        PreviewFrame frame=ports.previewFrame();
+        long age=frame==null?-1:System.nanoTime()-frame.capturedAtNs;
+        if(age<0 || age>2_000_000_000L) return new Response(204,null,new byte[0]);
+        Response r=new Response(200,"image/jpeg",frame.jpeg.clone());
+        r.headers.put("X-Preview-Age-Ms",Long.toString(age/1_000_000L));
+        r.headers.put("X-Preview-Width",Integer.toString(frame.width));
+        r.headers.put("X-Preview-Height",Integer.toString(frame.height));
+        return r;
+    }
+    private synchronized boolean claimPreviewRequest(long now) {
+        if(previewRequested && now-lastPreviewRequest<1_000_000_000L)return false;
+        previewRequested=true;lastPreviewRequest=now;return true;
     }
 
     private Command command(JsonObject input) throws Failure {
         String action=string(input,"action",32);
+        if ("mode".equals(action)) throw fail(400,"use_player_settings","Repeat policy uses /api/v1/player-settings.");
         if (!ACTIONS.contains(action)) throw fail(400,"unknown_action","Unknown playback action.");
         Long revision=input.has("playlistRevision") ? integer(input,"playlistRevision") : null;
         String id="play".equals(action) && input.has("entryId") ? id(input,"entryId") : null;
         Long position="seek".equals(action)?integer(input,"positionMs"):null;
         Long volume="volume".equals(action)?integer(input,"volume"):null;
         if(volume!=null && volume>100) throw bad("Volume must be 0–100.");
-        return new Command(action,id,position,volume==null?null:volume.intValue(),"mode".equals(action)?mode(input):null,revision);
+        return new Command(action,id,position,volume==null?null:volume.intValue(),null,revision);
     }
 
     private static JsonObject readObject(Request r) throws Failure, IOException {
@@ -453,14 +545,15 @@ public final class Routes {
         String s=e.getAsString(); if(s.isEmpty() || s.length()>max) throw bad("Invalid "+key+".");
         return s;
     }
-    private static String mode(JsonObject o) throws Failure {
-        String m=string(o,"mode",32);
+    private static String mode(JsonObject o,String field) throws Failure {
+        String m=string(o,field,32);
         if(!MODES.contains(m)) throw bad("Unknown loop mode."); return m;
     }
     private static String id(JsonObject o,String key) throws Failure {
         String s=string(o,key,128);
-        if(!s.matches("[A-Za-z0-9_-]+")) throw bad("Invalid "+key+"."); return s;
+        if(!validId(s)) throw bad("Invalid "+key+"."); return s;
     }
+    private static boolean validId(String id) {return id.length()<=128 && id.matches("[A-Za-z0-9_-]+");}
     private static long integer(JsonObject o,String key) throws Failure {
         JsonElement e=o.get(key);
         if(e==null || !e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) throw bad("Expected "+key+".");
