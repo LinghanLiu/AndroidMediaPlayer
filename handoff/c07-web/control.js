@@ -24,17 +24,28 @@
   }
   async function request(path, method = 'GET', body, headers = {}) {
     const epoch = model.epoch;
+    const login = path === '/session' && method === 'POST';
     const local = new AbortController();
-    const timer = setTimeout(()=>local.abort(),10000);
-    let res;
-    try { res = await fetch(api + path, {
-      ...policy, method,
-      headers: body === undefined ? headers : {'Content-Type':'application/json', ...headers},
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: local.signal
-    }); } finally { clearTimeout(timer); }
-    let value = null;
-    if (res.status !== 204 && /^application\/json\b/i.test(res.headers.get('Content-Type') || '')) value = await res.json();
+    const timer = setTimeout(()=>local.abort(),login ? 45000 : 10000);
+    let res,value=null;
+    const readJson = () => res.status !== 204 && /^application\/json\b/i.test(res.headers.get('Content-Type') || '') ? res.json() : null;
+    try {
+      res = await fetch(api + path, {
+        ...policy, method,
+        headers: body === undefined ? headers : {'Content-Type':'application/json', ...headers},
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: local.signal
+      });
+      // Only login keeps its deadline until the JSON response has arrived.
+      if (login) value=await readJson();
+    } catch (error) {
+      if (!login) throw error;
+      const kind=local.signal.aborted?'timeout':res?'response':'network';
+      const failure=new HttpError(res?.status || 0,'登录未完成。');
+      failure.kind=kind;
+      throw failure;
+    } finally { clearTimeout(timer); }
+    if (!login) value=await readJson();
     if (epoch !== model.epoch) throw new HttpError(0, '会话已变更，请重试。');
     if (res.status === 401 && path !== '/session') lock(model.signedIn === true ? '管理会话已过期，请重新登录。' : '请登录后使用管理功能。');
     if (!res.ok) throw new HttpError(res.status, value?.error?.message || '设备返回 HTTP ' + res.status);
@@ -95,22 +106,28 @@
     if (!username || !password) return;
     loginButton.disabled = true;
     model.epoch++; // Ignore older reads while the explicit login establishes a new session.
-    notice('authMessage','正在登录…');
+    notice('authMessage','正在登录，请稍候…');
+    let authenticated=false;
     try {
       const pending = request('/session','POST',{username,password});
       username = ''; password = '';
       const {value} = await pending;
       if (value?.authenticated !== true) throw new Error('session response');
       unlock();
+      authenticated=true;
       notice('authMessage','');
-      await refreshPage();
     } catch (error) {
       visibility();
       const authFailure = error.status === 400 || error.status === 401 || error.status === 403;
-      notice('authMessage', authFailure ? '用户名或密码不正确，请重试。' :
-        error.status === 503 ? '服务暂忙，请重试。' : '暂时无法登录，请检查连接后重试。', true);
+      const message=authFailure?'用户名或密码不正确，请重试。':
+        error.status===503?'服务暂忙，请重试。':
+        error.kind==='timeout'?'等待登录响应超过 45 秒，请重试。':
+        error.kind==='network'?'无法连接管理服务，请检查连接后重试。':
+        '未收到有效的登录响应，请重试。';
+      notice('authMessage',message,true);
       if (authFailure) $('username').focus();
     } finally { loginButton.disabled = false; }
+    if (authenticated) await refreshPage();
   });
   $('logout').addEventListener('click', async () => {
     if ((model.dirty||model.settingsDirty) && !confirm('退出后列表草稿保留在此标签页，未应用的播放设置将丢弃。确定退出？')) return;
