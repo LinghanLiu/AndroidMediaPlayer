@@ -1,1 +1,0 @@
-package io.github.linghanliu.player;class V1SurfacePreview {boolean active;void setTransitionActive(boolean b){active=b;}}
