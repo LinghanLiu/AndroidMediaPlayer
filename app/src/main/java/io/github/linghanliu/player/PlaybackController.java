@@ -76,6 +76,7 @@ public final class PlaybackController implements AutoCloseable {
     private volatile Snapshot current = state();
     private Surface surface;
     private IjkMediaPlayer player;
+    private boolean warmEligible, warmIssued;
     private final VideoOutputProof videoOutputProof=new VideoOutputProof();
     private File staged, pendingFile;
     private AutoCloseable mediaLease;
@@ -90,6 +91,7 @@ public final class PlaybackController implements AutoCloseable {
         void onVideoSurfaceLost();
         boolean revealStill(Bitmap image,boolean fill,Runnable opaque);
         void stillSurfacePosted();
+        void requestTransparentWarm(long id,String timing);
         void cut();
     }
     private SwitchEffects switchEffects;
@@ -449,8 +451,8 @@ public final class PlaybackController implements AutoCloseable {
     public long play(String pathOrUri, LoopMode mode) { return playOwned(pathOrUri,mode,null); }
 
     /** Takes ownership at queue insertion. Only native release, cancellation or rejection releases it. */
-    public long playOwned(String pathOrUri,LoopMode mode,AutoCloseable lease) {return playOwned(pathOrUri,mode,lease,false);}
-    public long playOwned(String pathOrUri,LoopMode mode,AutoCloseable lease,boolean animateFromStillToVideo) {
+    public long playOwned(String pathOrUri,LoopMode mode,AutoCloseable lease) {return playOwned(pathOrUri,mode,lease,false,false);}
+    public long playOwned(String pathOrUri,LoopMode mode,AutoCloseable lease,boolean animateFromStillToVideo,boolean knownVideo) {
         return submit(id -> {
             if (pathOrUri == null || pathOrUri.trim().isEmpty() || mode == null) {
                 closeLease(lease); reject(id, "A local path or URI and loop mode are required"); return;
@@ -460,8 +462,13 @@ public final class PlaybackController implements AutoCloseable {
             if (scheme != null && !"content".equalsIgnoreCase(scheme) && !"file".equalsIgnoreCase(scheme)) {
                 closeLease(lease); reject(id, "Only local paths, file:// or content:// sources are supported"); return;
             }
+            // This diagnostic is confined to cold video and real video-to-video.
+            // A still→video transition that already provides a drawable is unchanged.
+            final boolean eligible=!still && (player==null || (videoPresent && !audioOnly));
             replace(id,animateFromStillToVideo,true,() -> {
             releaseSession();
+            warmEligible=eligible;
+            if(knownVideo) issueTransparentWarm(id,"request");
             mediaLease=lease;
             long gen = generation;
             playId=id; startId=id; source=pathOrUri; requested=mode;
@@ -713,6 +720,7 @@ public final class PlaybackController implements AutoCloseable {
                     videoWidth=p.getVideoWidth(); videoHeight=p.getVideoHeight();
                 }
                 updateVideoGeometry();
+                if(videoPresent && !audioOnly) issueTransparentWarm(playId,"prepared");
                 phase=Phase.PREPARED;
                 emit(playId, EventType.PREPARED,
                      requested == LoopMode.CONTINUOUS && effective == LoopMode.STANDARD
@@ -771,6 +779,12 @@ public final class PlaybackController implements AutoCloseable {
         } catch (IOException | RuntimeException | LinkageError e) {
             fail(playId, "IJK could not open the source (" + e.getClass().getSimpleName() + ")");
         }
+    }
+
+    private void issueTransparentWarm(long id,String timing) {
+        if(!warmEligible || warmIssued || switchEffects==null) return;
+        warmIssued=true;
+        switchEffects.requestTransparentWarm(id,timing);
     }
 
     private void startCurrent() {
@@ -872,6 +886,7 @@ public final class PlaybackController implements AutoCloseable {
 
     private void releaseSession() {
         videoOutputProof.clear();
+        warmEligible=warmIssued=false;
         videoWidth=videoHeight=videoSarNum=videoSarDen=codedWidth=codedHeight=0;
         updateVideoGeometry();
         generation++;
