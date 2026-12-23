@@ -9,7 +9,6 @@ import amp.http.LanHttpServer;
 import amp.http.PasswordAccount;
 import amp.http.Routes;
 import amp.http.StorePlayerPorts;
-import com.google.gson.JsonObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -17,8 +16,6 @@ import java.io.InputStream;
 import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -30,26 +27,40 @@ final class V1HttpHost implements AutoCloseable {
 
     private final Context context;
     private final PlaybackController playback;
+    private final V1SurfacePreview preview;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService background=Executors.newSingleThreadExecutor();
     private volatile boolean closed;
     private LanHttpServer server;
     private volatile V1PlaybackPorts playerPorts;
 
-    V1HttpHost(Context context,PlaybackController playback) {
-        this.context=context.getApplicationContext(); this.playback=playback;
+    V1HttpHost(Context context,PlaybackController playback,V1SurfacePreview preview) {
+        this.context=context.getApplicationContext(); this.playback=playback; this.preview=preview;
     }
 
     void operatorStop() {
-        V1PlaybackPorts p=playerPorts;
-        if(p==null) playback.stop(); else p.operatorStop();
+        if(closed) return;
+        background.execute(() -> {
+            if(closed) return;
+            V1PlaybackPorts p=playerPorts;
+            if(p==null) playback.stop(); else p.operatorStop();
+        });
     }
 
-    void operatorOpen(String uri,PlaybackController.LoopMode loop) {
-        V1PlaybackPorts p=playerPorts;
-        if(p==null) playback.play(uri,loop); else p.operatorOpen(uri,loop);
+    void operatorOpen(String uri) {
+        if(closed) return;
+        background.execute(() -> {
+            if(closed) return;
+            try {
+                ensurePorts();
+                V1PlaybackPorts p=playerPorts;
+                if(p!=null) p.operatorOpen(uri);
+            } catch(IOException failedStorage) {
+                // A viewer's own picked file is still usable; no automatic repeat is inferred.
+                playback.play(uri,PlaybackController.LoopMode.NONE);
+            }
+        });
     }
-
     /** Takes ownership of the password array and clears it on every success/failure path. */
     void provision(String username,char[] password,Feedback feedback) {
         if(closed) { Arrays.fill(password,'\0'); return; }
@@ -114,7 +125,7 @@ final class V1HttpHost implements AutoCloseable {
                     Routes.Config configuration=new Routes.Config(Collections.singleton(origin),
                         permitted::equals,config.account,V1LanConfig.MAX_UPLOAD_BYTES,1,60L*60*1000);
                     closeServer();
-                    server=new LanHttpServer(new Routes(new NotifyingPorts(ports,playerPorts),configuration),
+                    server=new LanHttpServer(new Routes(ports,configuration),
                         config.binding,V1LanConfig.PORT,4,10_000,300_000,identity.factory);
                     if(closed) { closeServer(); return; }
                     report(feedback,"Provisioned HTTPS: " + origin + " · permitted " + permitted);
@@ -135,7 +146,7 @@ final class V1HttpHost implements AutoCloseable {
         if(closed) return;
         background.execute(() -> {
             closeServer();
-            report(feedback,"Local web test is off.");
+            report(feedback,"Web control is off.");
         });
     }
     private void bootLocalTest(V1LanConfig v,Feedback feedback) throws IOException {
@@ -147,7 +158,7 @@ final class V1HttpHost implements AutoCloseable {
         Routes.Config configuration=new Routes.Config(Collections.singleton(v.origin),
                 peer -> permitted.equals(peer),v.account,V1LanConfig.MAX_UPLOAD_BYTES,1,20L*60*1000,permitted);
         closeServer();
-        server=new LanHttpServer(new Routes(new NotifyingPorts(ports,playerPorts),configuration),
+        server=new LanHttpServer(new Routes(ports,configuration),
                 v.binding,V1LanConfig.PORT,4,10_000,300_000,ServerSocketFactory.getDefault());
         if(closed) { closeServer(); return; }
         report(feedback,"Disposable local web test: " + v.origin + " · localhost only");
@@ -157,7 +168,7 @@ final class V1HttpHost implements AutoCloseable {
         if(playerPorts==null) {
             MediaPlaylistStore store=new MediaPlaylistStore(new File(context.getFilesDir(),"amp-v1-store"),
                     V1LanConfig.MAX_UPLOAD_BYTES,V1LanConfig.STORAGE_QUOTA_BYTES);
-            playerPorts=new V1PlaybackPorts(store,playback);
+            playerPorts=new V1PlaybackPorts(store,playback,preview);
             ports=new StorePlayerPorts(store,playerPorts,this::asset);
         }
     }
@@ -169,6 +180,7 @@ final class V1HttpHost implements AutoCloseable {
         switch(path) {
             case "/": file="index.html"; mime="text/html; charset=UTF-8"; break;
             case "/playlist": file="playlist.html"; mime="text/html; charset=UTF-8"; break;
+            case "/library": file="library.html"; mime="text/html; charset=UTF-8"; break;
             case "/assets/control.js": file="control.js"; mime="text/javascript; charset=UTF-8"; break;
             case "/assets/control.css": file="control.css"; mime="text/css; charset=UTF-8"; break;
             default: return null;
@@ -201,26 +213,10 @@ final class V1HttpHost implements AutoCloseable {
         background.shutdown();
     }
 
-    private static final class NotifyingPorts implements Routes.Ports {
-        private final StorePlayerPorts d;
-        private final V1PlaybackPorts player;
-        NotifyingPorts(StorePlayerPorts d,V1PlaybackPorts player) { this.d=d; this.player=player; }
-        @Override public Routes.State state() throws Routes.Failure { return d.state(); }
-        @Override public List<Routes.Media> media() throws Routes.Failure { return d.media(); }
-        @Override public Routes.Media upload(String name,long size,InputStream body)
-                throws IOException,Routes.Failure { return d.upload(name,size,body); }
-        @Override public Routes.Playlist playlist() throws Routes.Failure { return d.playlist(); }
-        @Override public Routes.Playlist replacePlaylist(long revision,List<Routes.Entry> entries,String mode,
-                                                         Map<String,String> customNext) throws Routes.Failure {
-            Routes.Playlist saved=d.replacePlaylist(revision,entries,mode,customNext);
-            player.playlistChanged();
-            return saved;
-        }
-        @Override public long submit(Routes.Command command) throws Routes.Failure { return d.submit(command); }
-        @Override public JsonObject commandResult(long id) throws Routes.Failure { return d.commandResult(id); }
-        @Override public Routes.Response asset(String path) { return d.asset(path); }
-    }
 }
+
+
+
 
 
 

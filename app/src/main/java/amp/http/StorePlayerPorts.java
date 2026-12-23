@@ -1,6 +1,7 @@
 package amp.http;
 
 import androidmediaplayer.playlist.MediaPlaylistStore;
+import androidmediaplayer.playlist.DevicePlayerSettingsStore;
 import androidmediaplayer.playlist.PlaylistPolicy;
 import com.google.gson.JsonObject;
 import java.io.*;
@@ -15,6 +16,11 @@ public final class StorePlayerPorts implements Routes.Ports {
         long submit(Routes.Command command) throws Routes.Failure;
         /** Return a bounded retained outcome: commandId, status pending/completed/failed, optional detail. */
         JsonObject commandResult(long id) throws Routes.Failure;
+        /** Nonblocking request for the player's actual presentation surface. No screenshot fallback. */
+        default void requestPreview() throws Routes.Failure {}
+        default Routes.PreviewFrame previewFrame() throws Routes.Failure {return null;}
+        /** Enqueue a refresh on the player owner; called after successful persistent CAS only. */
+        default void configurationChanged() {}
     }
     public interface Assets { Routes.Response get(String path); }
     private final MediaPlaylistStore store;
@@ -30,6 +36,22 @@ public final class StorePlayerPorts implements Routes.Ports {
     @Override public Routes.State state() throws Routes.Failure { return player.state(); }
     @Override public JsonObject commandResult(long id) throws Routes.Failure { return player.commandResult(id); }
     @Override public long submit(Routes.Command cmd) throws Routes.Failure { return player.submit(cmd); }
+    @Override public void requestPreview() throws Routes.Failure {player.requestPreview();}
+    @Override public Routes.PreviewFrame previewFrame() throws Routes.Failure {return player.previewFrame();}
+    @Override public Routes.Storage storage() throws Routes.Failure {
+        try {
+            MediaPlaylistStore.Storage capacity=store.storage();
+            return new Routes.Storage(capacity.availableBytes,capacity.totalBytes,capacity.mediaUsedBytes,capacity.mediaQuotaBytes);
+        } catch(IOException e) {throw unavailable();}
+    }
+    @Override public void deleteMedia(String id) throws Routes.Failure {
+        try {store.deleteMedia(id);}
+        catch(MediaPlaylistStore.MediaInUseException e){
+            throw new Routes.Failure(409,"media_in_use","Media is referenced by the playlist or is in use.");
+        } catch(MediaPlaylistStore.MediaNotFoundException e){
+            throw new Routes.Failure(404,"media_not_found","Media not found.");
+        } catch(IOException e){throw unavailable();}
+    }
     @Override public List<Routes.Media> media() throws Routes.Failure {
         try {
             List<Routes.Media> output=new ArrayList<>();
@@ -57,19 +79,23 @@ public final class StorePlayerPorts implements Routes.Ports {
         try { return convert(store.readPlaylist(),names()); }
         catch(IOException e) { throw unavailable(); }
     }
-    @Override public Routes.Playlist replacePlaylist(long revision,List<Routes.Entry> entries,String mode,
-                                                      Map<String,String> next) throws Routes.Failure {
+    @Override public Routes.Playlist replacePlaylist(long revision,List<Routes.Entry> entries) throws Routes.Failure {
         try {
             MediaPlaylistStore.Snapshot current=store.readPlaylist();
-            if(current.playlistVersion!=revision) throw conflict();
+            if(current.playlistVersion!=revision) throw conflict("Playlist");
             Map<String,String> names=names();
             List<MediaPlaylistStore.Item> selected=new ArrayList<>();
             for(Routes.Entry e:entries) {
                 if (!names.containsKey(e.mediaId)) throw new Routes.Failure(422,"unknown_media","A playlist entry references media that is not available.");
                 selected.add(new MediaPlaylistStore.Item(e.entryId,e.mediaId));
             }
-            return convert(store.savePlaylist(revision,selected,MediaPlaylistStore.parseMode(mode),next),names);
-        } catch(MediaPlaylistStore.VersionConflictException e) { throw conflict(); }
+            MediaPlaylistStore.Snapshot persisted=store.savePlaylist(revision,selected);
+            notifyConfigurationChanged();
+            return convert(persisted,names);
+        } catch(MediaPlaylistStore.VersionConflictException e) { throw conflict("Playlist"); }
+        catch(MediaPlaylistStore.CustomReferenceConflictException e) {
+            throw new Routes.Failure(409,"custom_reference_conflict","Update custom repeat targets before removing these playlist entries.");
+        }
         catch(IllegalArgumentException e) { throw new Routes.Failure(422,"invalid_playlist","Playlist entries or transitions are invalid."); }
         catch(IOException e) { throw unavailable(); }
     }
@@ -80,7 +106,29 @@ public final class StorePlayerPorts implements Routes.Ports {
             if (name==null) throw unavailable();
             result.add(new Routes.Entry(e.entryId,e.mediaId,name));
         }
-        return new Routes.Playlist(source.playlistVersion,result,MediaPlaylistStore.modeName(source.mode),source.customNext);
+        return new Routes.Playlist(source.playlistVersion,result);
+    }
+    @Override public Routes.PlayerSettings playerSettings() throws Routes.Failure {
+        try {return convertSettings(store.readPlayerSettings());}
+        catch(IOException e){throw unavailable();}
+    }
+    @Override public Routes.PlayerSettings replacePlayerSettings(long expected,String repeatMode,Map<String,String> next)
+            throws Routes.Failure {
+        try {
+            DevicePlayerSettingsStore.Snapshot persisted=store.savePlayerSettings(expected,MediaPlaylistStore.parseMode(repeatMode),next);
+            notifyConfigurationChanged();
+            return convertSettings(persisted);
+        } catch(MediaPlaylistStore.VersionConflictException e){throw conflict("Player settings");}
+        catch(MediaPlaylistStore.CustomReferenceConflictException | IllegalArgumentException e){
+            throw new Routes.Failure(422,"invalid_custom_reference","Custom repeat references must point to current playlist entries.");
+        } catch(IOException e){throw unavailable();}
+    }
+    private void notifyConfigurationChanged() {
+        // The edit is already committed. A callback failure cannot turn success into an apparent rollback.
+        try {player.configurationChanged();} catch(RuntimeException ignored) { /* owner may be shutting down */ }
+    }
+    private static Routes.PlayerSettings convertSettings(DevicePlayerSettingsStore.Snapshot s) {
+        return new Routes.PlayerSettings(s.settingsVersion,MediaPlaylistStore.modeName(s.repeatMode),s.customNext);
     }
     private Map<String,String> names() throws IOException {
         Map<String,String> names=new HashMap<>();
@@ -89,7 +137,7 @@ public final class StorePlayerPorts implements Routes.Ports {
     }
     private static Routes.Media dto(MediaPlaylistStore.MediaRecord r) { return new Routes.Media(r.mediaId,r.displayName,r.sizeBytes); }
     private static Routes.Failure unavailable(){return new Routes.Failure(503,"store_unavailable","Media or playlist storage is unavailable.");}
-    private static Routes.Failure conflict(){return new Routes.Failure(412,"version_conflict","Playlist changed; reload before saving.");}
+    private static Routes.Failure conflict(String what){return new Routes.Failure(412,"version_conflict",what+" changed; reload before saving.");}
     /** Classification is for the store only, not verified decoder compatibility. */
     private static PlaylistPolicy.Media classify(String name) throws Routes.Failure {
         int dot=name.lastIndexOf('.');
