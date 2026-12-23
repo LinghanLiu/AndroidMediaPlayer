@@ -4,6 +4,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.ImageDecoder;
 import android.os.Build;
+import androidmediaplayer.playlist.ImagePayload;
 import java.io.File;
 import java.io.IOException;
 import java.util.Locale;
@@ -11,8 +12,8 @@ import java.util.Locale;
 /** Bounds untrusted JPEG/PNG before decode. No partial, animated or hardware bitmap is accepted. */
 final class AndroidStillImageDecoder {
     static final long MAX_INPUT_BYTES=25L*1024*1024;
-    private static final int MAX_SOURCE_SIDE=8192, MAX_DECODE_SIDE=2048;
-    private static final long MAX_SOURCE_PIXELS=16L*1024*1024, MAX_DECODE_PIXELS=2L*1024*1024;
+    private static final int MAX_DECODE_SIDE=2048;
+    private static final long MAX_DECODE_PIXELS=2L*1024*1024;
     static boolean supported() { return Build.VERSION.SDK_INT>=28; }
 
     static String mimeForName(String fileName) {
@@ -35,9 +36,9 @@ final class AndroidStillImageDecoder {
         opt.inJustDecodeBounds=true;
         BitmapFactory.decodeFile(file.getAbsolutePath(),opt);
         int w=opt.outWidth,h=opt.outHeight;
-        if(!mime.equals(opt.outMimeType) || w<=0 || h<=0 || w>MAX_SOURCE_SIDE || h>MAX_SOURCE_SIDE ||
-                (long)w*h>MAX_SOURCE_PIXELS) throw new IOException("Invalid image type or image dimensions.");
-        return new int[]{w,h};
+        if(!mime.equals(opt.outMimeType)) throw new IOException("Image MIME does not match its content.");
+        ImagePayload.Dimensions bounds=new ImagePayload.Dimensions(w,h);
+        return new int[]{bounds.width,bounds.height};
     }
 
     private static long estimate(int span,int sample) { return ((long)span+sample-1)/sample; }
