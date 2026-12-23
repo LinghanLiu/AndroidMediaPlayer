@@ -5,7 +5,7 @@
   const modes = {list:'整表循环',single:'单条循环',returnFirst:'结束回到第一条',custom:'自定义跳转'};
   const labels = {idle:'待机',loading:'加载中',preparing:'准备中',buffering:'缓冲中',ready:'就绪',playing:'播放中',paused:'已暂停',stopped:'已停止',ended:'播放结束',completed:'播放结束',error:'播放异常'};
   const own = (object,key) => Object.prototype.hasOwnProperty.call(object,key);
-  const model = {page:'',signedIn:null,epoch:0,state:null,controlItems:[],etag:null,draft:null,dirty:false,conflict:false,saving:false,loadingDraft:false,media:[],uploading:false,command:false,polling:false,scrub:false,adjust:false,drag:null};
+  const model = {page:'',signedIn:null,loginPending:false,epoch:0,state:null,controlItems:[],etag:null,draft:null,dirty:false,conflict:false,saving:false,loadingDraft:false,media:[],uploading:false,command:false,polling:false,scrub:false,adjust:false,drag:null};
   const selectedMedia=new Set();
   const kindLabel={image:'图片',video:'视频',audio:'音频'};
   const kindName=(id)=>own(kindLabel,id)?kindLabel[id]:'';
@@ -52,7 +52,7 @@
     } finally { clearTimeout(timer); }
     if (!login) value=await readJson();
     if (epoch !== model.epoch) throw new HttpError(0, '会话已变更，请重试。');
-    if (res.status === 401 && path !== '/session') lock(model.signedIn === true ? '管理会话已过期，请重新登录。' : '请登录后使用管理功能。');
+    if (res.status === 401 && path !== '/session' && !model.loginPending) lock(model.signedIn === true ? '管理会话已过期，请重新登录。' : '请登录后使用管理功能。');
     if (!res.ok) throw new HttpError(res.status, value?.error?.message || '设备返回 HTTP ' + res.status);
     return {value, etag:res.headers.get('ETag')};
   }
@@ -104,25 +104,29 @@
   loginButton.disabled = false;
   $('auth').addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (loginButton.disabled) return;
+    if (loginButton.disabled || model.loginPending || model.signedIn===true) return;
     let username = $('username').value;
     let password = $('password').value;
     $('username').value = '';
     $('password').value = '';
     if (!username || !password) return;
     loginButton.disabled = true;
-    model.epoch++; // Ignore older reads while the explicit login establishes a new session.
+    model.loginPending=true;
+    // Invalidate the startup probe and suspend anonymous reads during login.
+    const submitEpoch=++model.epoch;
     notice('authMessage','正在登录，请稍候…');
     let authenticated=false;
     try {
       const pending = request('/session','POST',{username,password});
       username = ''; password = '';
       const {value} = await pending;
+      if (submitEpoch!==model.epoch) return;
       if (value?.authenticated !== true) throw new Error('session response');
       unlock();
       authenticated=true;
       notice('authMessage','');
     } catch (error) {
+      if (submitEpoch!==model.epoch) return;
       visibility();
       const authFailure = error.status === 400 || error.status === 401 || error.status === 403;
       const message=authFailure?'用户名或密码不正确，请重试。':
@@ -132,10 +136,11 @@
         '未收到有效的登录响应，请重试。';
       notice('authMessage',message,true);
       if (authFailure) $('username').focus();
-    } finally { loginButton.disabled = false; }
+    } finally { model.loginPending=false;loginButton.disabled=false; }
     if (authenticated) await refreshPage();
   });
   $('logout').addEventListener('click', async () => {
+    if (model.loginPending || model.signedIn!==true) return;
     if ((model.dirty||model.settingsDirty) && !confirm('退出后列表草稿保留在此标签页，未应用的播放设置将丢弃。确定退出？')) return;
     try { await request('/session','DELETE'); lock('已退出管理。'); }
     catch (error) {
@@ -220,7 +225,7 @@
     if (key!==model.controlRenderKey) { model.controlRenderKey=key; renderCompact(); }
   }
   async function state() {
-    if (model.polling || model.signedIn === false) return;
+    if (model.polling || model.loginPending || model.signedIn === false) return;
     model.polling = true;
     const epoch = model.epoch;
     try {
@@ -725,6 +730,7 @@
   };
   document.addEventListener('visibilitychange',previewVisibility);
   async function refreshPage() {
+    if (model.loginPending) return;
     await state();
     if (model.signedIn!==true) return;
     if (model.page==='/') {
@@ -736,6 +742,6 @@
     }
   }
   route(false);renderState();renderMedia();renderDraft();renderSettings();void refreshPage();
-  setInterval(()=>{ if(!document.hidden&&model.page==='/'&&model.signedIn!==false) void state(); },1100);
+  setInterval(()=>{ if(!document.hidden&&model.page==='/'&&model.signedIn===true&&!model.loginPending) void state(); },1100);
   setInterval(()=>{ void preview(); },1000);
 })();

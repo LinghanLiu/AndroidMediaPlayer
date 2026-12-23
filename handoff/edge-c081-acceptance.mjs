@@ -6,14 +6,14 @@ import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-if (process.argv[2] !== '--execute-approved-c08') {
+if (process.argv[2] !== '--execute-approved-c081') {
   console.log('Dry-run: no browser, HTTP or auth requests.');
   process.exit(0);
 }
 const root=fs.realpathSync(path.dirname(fileURLToPath(import.meta.url)));
-const profile=fs.mkdtempSync(path.join(root,'edge-c08-disposable-'));
+const profile=fs.mkdtempSync(path.join(root,'edge-c081-disposable-'));
 const base='http://127.0.0.1:8083';
-const jsDigest='7893cbd2c9c575ca6e6af5e7646c41bcbfb8b797b7167de1a91800b5e38d9c66';
+const jsDigest='f1591c2da56928036d1fd5d82e55a9318240ecff178466021056cc0dc021715a';
 const edge='C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 let proc, ws;
 let next=0;
@@ -42,19 +42,19 @@ async function inspect(expression) {
 try {
   let meta=await fetch(base+'/assets/control.js',{signal:AbortSignal.timeout(3000),cache:'no-store'});
   check(meta.status===200 && createHash('sha256').update(Buffer.from(await meta.arrayBuffer())).digest('hex')===jsDigest,
-    'C08 not live or exact frozen asset SHA differs; no browser login issued');
+    'C08.1 not live or exact frozen asset SHA differs; no browser login issued');
   console.log('Frozen JS SHA matches on real box.');
   const probe=await fetch(base+'/api/v1/state',{signal:AbortSignal.timeout(3000),cache:'no-store'});
   check(probe.status===401,'Anonymous state unexpectedly not 401');
   proc=spawn(edge,[
     '--headless=new','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',
     '--disable-background-networking','--disable-component-update','--disable-sync',
-    '--no-first-run','--no-default-browser-check','--no-proxy-server','--user-data-dir='+profile,base+'/'
+    '--window-size=1294,720','--no-first-run','--no-default-browser-check','--no-proxy-server','--user-data-dir='+profile,base+'/'
   ],{windowsHide:true,stdio:'ignore'});
   let dev=null;
   await until(()=>{
     const ed=path.join(profile,'DevToolsActivePort');
-    if(fs.existsSync(ed)) dev=fs.readFileSync(ed,'utf8').split(/\r?\n/).find(x=>/^\d+$/.test(x));
+    try { if(fs.existsSync(ed)) dev=fs.readFileSync(ed,'utf8').split(/\r?\n/).find(x=>/^\d+$/.test(x)); } catch (e) { if(e.code!=='EBUSY'&&e.code!=='EACCES')throw e; }
     return dev;
   },12000,'Fresh isolated Edge debugging port unavailable');
   const pages=await (await fetch('http://127.0.0.1:'+dev+'/json/list',{signal:AbortSignal.timeout(2500)})).json();
@@ -92,10 +92,10 @@ try {
   if(process.argv.includes('--page-only')) throw new Error('Page-only probe succeeded; intentionally not sending a login POST.');
   // Fill only the built-in fixture on this newly created profile. No credential or cookie is logged.
   started=performance.now();
-  const click=await inspect(`(()=>{const a=String.fromCharCode(97,100,109,105,110);const u=document.getElementById('username'),p=document.getElementById('password'),b=document.querySelector('#auth button[type=submit]'); if(!b || b.disabled || !u || !p)return false; u.value=a;p.value=a;b.click();return true;})()`);
+  const click=await inspect(`(()=>{const a=String.fromCharCode(97,100,109,105,110);const u=document.getElementById('username'),p=document.getElementById('password'),b=document.querySelector('#auth button[type=submit]'); if(!b || b.disabled || !u || !p)return false; u.value=a;p.value=a;b.click();b.click();return true;})()`);
   check(click,'Page did not submit');
   const post=await until(()=>responses.find(r=>r.method==='POST' && r.path==='/api/v1/session'),48500,'No login response reached the actual Edge page within 48.5s');
-  console.log('Edge form POST completed: HTTP '+post.status+' after '+post.t+' seconds; exact one POST.');
+  console.log('Edge form POST completed: HTTP '+post.status+' after '+post.t+' seconds; exact one POST after rapid double-trigger.');
   check([...sent.values()].filter(r=>r.method==='POST' && r.path==='/api/v1/session').length===1,'Unexpected repeated login request');
   check(post.status===200,'Login did not succeed; no retry was issued');
   try { const b=await command('Network.getResponseBody',{requestId:post.id}); console.log('Login JSON boolean='+ (JSON.parse(b.body).authenticated===true) +', MIME='+post.mime); } catch { console.log('Login response body evidence unavailable.'); }
@@ -103,13 +103,19 @@ try {
    'Success status did not produce an authenticated page').catch(async error=>{ console.log('DOM flags '+JSON.stringify(await inspect((()=>{const v=id=>{const e=document.getElementById(id);return !!e&&!e.hidden};return {path:location.pathname,login:v('auth'),logout:v('logout'),control:v('control'),management:v('playlist'),anon:v('publicShell'),message:document.getElementById('authMessage')?.textContent}})()))); console.log('Protected responses '+JSON.stringify(responses.filter(x=>x.path==='/api/v1/state'||x.path==='/api/v1/playlist').map(x=>[x.path,x.status]))); throw error; });
   const authenticated=await until(()=>responses.find(r=>r.method==='GET' && r.path==='/api/v1/state' && r.status===200),10000,
    'Protected state HTTP 200 not observed in browser');
-  console.log('C08 real Windows Edge: signed-in UI visible; protected state HTTP '+authenticated.status+'; '+stamp()+' seconds.');
+  console.log('C08.1 real Windows Edge: signed-in UI visible; protected state HTTP '+authenticated.status+'; '+stamp()+' seconds.');
   const metrics=await inspect(`JSON.stringify({width:window.innerWidth,height:window.innerHeight,controlTop:Math.round(document.getElementById('control').getBoundingClientRect().top)})`);
   console.log('Control layout viewport '+metrics);
-  const merged=await inspect("(()=>{const a=document.querySelector('a[href=\'/playlist\']');if(!a)return false;a.click();return true})()");
+  const merged=await inspect("(()=>{const a=document.getElementById('navPlaylist');if(!a)return false;a.click();return true})()");
   check(merged,'Merged playlist/live catalog link not found');
   await until(()=>inspect("location.pathname==='/playlist'&&!document.getElementById('playlist').hidden&&!document.getElementById('mediaLibrary').hidden"),10000,
     'Merged playlist and library were not both visible after authenticated navigation');
+  const management=await until(()=>responses.find(r=>r.method==='GET' && r.path==='/api/v1/media' && r.status===200),10000,
+    'Merged media read HTTP200 not observed');
+  const queue=await until(()=>responses.find(r=>r.method==='GET' && r.path==='/api/v1/playlist' && r.status===200),10000,
+    'Merged list read HTTP200 not observed');
+  const stateDuring=responses.filter(x=>x.path==='/api/v1/state'&&x.t!==null&&Number(x.t)<Number(post.t));
+  console.log('During pending sign-in: '+stateDuring.length+' completed /state reads recorded; authenticated merged media and playlist returned '+management.status+'/'+queue.status+'.');
   console.log('Authenticated merged playlist/catalog rendered in same Edge session.');
   await inspect("document.getElementById('logout').click()");
   await until(()=>responses.some(r=>r.method==='DELETE' && r.path==='/api/v1/session' && r.status===204),10000,
@@ -117,7 +123,7 @@ try {
   await until(()=>inspect("!document.getElementById('auth').hidden&&document.getElementById('logout').hidden"),5000,
     'Logout response did not restore the anonymous UI');
   console.log('Dedicated browser logout HTTP 204, UI signed out; no user browser state touched.');
-} catch (e) { console.error('C08 Edge check stopped: '+e.message); process.exitCode=1; }
+} catch (e) { console.error('C08.1 Edge check stopped: '+e.message); process.exitCode=1; }
 finally {
   if (ws?.readyState===WebSocket.OPEN) {
     try { ws.send(JSON.stringify({id:++next,method:'Browser.close'})); await sleep(750); } catch {}
@@ -126,7 +132,7 @@ finally {
   if (proc && proc.exitCode===null && proc.signalCode===null) proc.kill();
   await sleep(600);
   const real=fs.realpathSync(profile);
-  if(path.dirname(real)===root && path.basename(real).startsWith('edge-c08-disposable-')) {
+  if(path.dirname(real)===root && path.basename(real).startsWith('edge-c081-disposable-')) {
     try {fs.rmSync(real,{recursive:true,force:false,maxRetries:5,retryDelay:200});}
     catch {console.error('Disposable browser profile still locked; no external or existing profile was removed.');}
   }
