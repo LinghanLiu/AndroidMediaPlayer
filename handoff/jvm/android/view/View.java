@@ -7,5 +7,5 @@ public interface OnLayoutChangeListener {void onLayoutChange(View v,int l,int t,
 public void addOnLayoutChangeListener(OnLayoutChangeListener f){li=f;}public int getWidth(){return x;}public int getHeight(){return y;}
 public float getScaleX(){return 1f;}public float getScaleY(){return 1f;}
 public void layoutExact(int w,int h){if(v==GONE)return;int ow=x,oh=y;x=w;y=h;if(li!=null)li.onLayoutChange(this,0,0,w,h,0,0,ow,oh);}
-public void postOnAnimation(Runnable r){}public boolean removeCallbacks(Runnable r){return true;}protected void onDraw(Canvas c){}
+public float getAlpha(){return alpha;} public void postOnAnimation(Runnable r){new android.os.Handler(null).postDelayed(r,16);} public boolean removeCallbacks(Runnable r){new android.os.Handler(null).removeCallbacks(r);return true;}protected void onDraw(Canvas c){}
 }

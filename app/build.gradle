@@ -7,8 +7,8 @@ android {
         applicationId 'io.github.linghanliu.player.v1httpc08'
         minSdk 26
         targetSdk 35
-        versionCode 24
-        versionName '1.0.0-v1-http-c19'
+        versionCode 25
+        versionName '1.0.0-v1-http-c20'
         ndk { abiFilters 'arm64-v8a' }
     }
     androidResources { noCompress += 'mp4' }
