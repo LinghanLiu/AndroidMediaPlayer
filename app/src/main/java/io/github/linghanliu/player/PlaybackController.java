@@ -174,7 +174,9 @@ public final class PlaybackController implements AutoCloseable {
                     durationMs>StillPlaybackClock.MAX_DURATION_MS) {reject(id,"Invalid still image configuration");return;}
             if(player!=null && !still)
                 android.util.Log.i("V1StillTransition","video-to-still animate="+animate+" gate="+videoStillGate());
-            if(animate && fadeMs>0 && switchEffects!=null && canKeepVideo()) {
+            // Even at 0ms, keep an already visible video until the normal next still is ready.
+            // The 0ms branch below never instantiates or draws an overlay.
+            if(animate && switchEffects!=null && canKeepVideo()) {
                 stageVideoStill(id,durationMs,fadeMs,loader);
                 return;
             }
@@ -231,7 +233,7 @@ public final class PlaybackController implements AutoCloseable {
     }
 
     // A non-destructive preflight: old playback and its native lease stay live.
-    private static final long IMAGE_STAGE_MS=3500L, FADE_HANDOFF_MARGIN_MS=350L;
+    private static final long IMAGE_STAGE_MS=3500L, FADE_HANDOFF_MARGIN_MS=350L, DIRECT_STILL_POST_MS=350L;
     private volatile VideoStill videoStill;
     private static final class VideoStill {
         final long id, gen;
@@ -240,7 +242,7 @@ public final class PlaybackController implements AutoCloseable {
         Bitmap bitmap;
         StillInput input;
         Runnable deadline;
-        boolean reveal, frozenOld, noFade, play=true;
+        boolean reveal, frozenOld, noFade, play=true, directStarted, directPosted;
         VideoStill(long id,long gen,int duration,int fadeMs,IjkMediaPlayer old) {
             this.id=id;this.gen=gen;this.duration=duration;this.fadeMs=fadeMs;this.old=old;
         }
@@ -285,8 +287,10 @@ public final class PlaybackController implements AutoCloseable {
                 if(videoStill!=job) return;
                 decoded=AndroidStillImageDecoder.decode(in.file,in.mime);
                 if(videoStill!=job) return;
-                Bitmap opaque=V1StillSurface.opaqueAgainstBlack(decoded);
-                if(opaque!=decoded) {decoded.recycle();decoded=opaque;}
+                if(job.fadeMs>0) {
+                    Bitmap opaque=V1StillSurface.opaqueAgainstBlack(decoded);
+                    if(opaque!=decoded) {decoded.recycle();decoded=opaque;}
+                }
                 StillInput owned=in; Bitmap pixels=decoded;
                 delivered=main.post(() -> acceptVideoStill(job,owned,pixels));
             } catch(IOException | RuntimeException | OutOfMemoryError bad) {
@@ -306,6 +310,11 @@ public final class PlaybackController implements AutoCloseable {
         main.removeCallbacks(job.deadline);
         job.input=input;job.bitmap=bitmap;
         android.util.Log.i("V1StillTransition","image-prepared gate="+videoStillGate()+" interrupted="+job.noFade);
+        if(job.fadeMs==0) {
+            if(!job.noFade && canKeepVideo()) beginDirectStill(job);
+            else commitVideoStill(job,false);
+            return;
+        }
         if(!job.noFade && canKeepVideo()) {
             try {if(phase==Phase.PLAYING && job.old.isPlaying()) {job.old.pause();job.frozenOld=true;}}
             catch(RuntimeException unavailable) {commitVideoStill(job,false);return;}
@@ -321,11 +330,29 @@ public final class PlaybackController implements AutoCloseable {
         };
         main.postDelayed(job.deadline,job.fadeMs+FADE_HANDOFF_MARGIN_MS);
     }
+    private void beginDirectStill(VideoStill job) {
+        job.directStarted=true;
+        job.deadline=() -> {
+            android.util.Log.i("V1StillTransition","direct-still post deadline; falling back");
+            commitVideoStill(job,false);
+        };
+        main.postDelayed(job.deadline,DIRECT_STILL_POST_MS);
+        // It is the final normal still Surface, not an overlay. The old video remains
+        // attached and running until the first normal still buffer is queued.
+        stillSurface.present(job.bitmap,() -> {
+            if(videoStill!=job || job.directPosted) return;
+            job.directPosted=true;
+            android.util.Log.i("V1StillTransition","direct-still normal Surface posted; cut now");
+            // Leave the Surface callback traversal before detaching the video Surface.
+            main.post(() -> commitVideoStill(job,false));
+        });
+    }
+
     private void commitVideoStill(VideoStill job,boolean keepOverlay) {
         if(videoStill!=job) return;
         videoStill=null;
         main.removeCallbacks(job.deadline);
-        if(!keepOverlay && switchEffects!=null) switchEffects.arm(job.id,null,false,0);
+        if(!keepOverlay && !job.directPosted && switchEffects!=null) switchEffects.arm(job.id,null,false,0);
         releaseSession(); // occurs only at alpha 1 (after a rendered-frame settle), or on fallback
         final long gen=generation;
         still=true;stillClock=new StillPlaybackClock(job.duration);stillBitmap=job.bitmap;sharedRevealBitmap=job.reveal;mediaLease=job.input;
@@ -336,10 +363,14 @@ public final class PlaybackController implements AutoCloseable {
         if(wantPlay) {phase=Phase.STARTING;refresh();}
         else {phase=Phase.PAUSED;emit(pauseId,EventType.PAUSED,null);}
         stillVisibility.accept(true);
-        stillSurface.present(stillBitmap,() -> {
-            stillPresented(gen);
-            if(keepOverlay && generation==gen && switchEffects!=null) switchEffects.stillSurfacePosted();
-        });
+        if(job.directPosted) {
+            stillPresented(gen); // existing final still buffer; do not repaint or insert a blackout
+        } else {
+            stillSurface.present(stillBitmap,() -> {
+                stillPresented(gen);
+                if(keepOverlay && generation==gen && switchEffects!=null) switchEffects.stillSurfacePosted();
+            });
+        }
         main.postDelayed(() -> {
             if(generation==gen && !stillPosted) fail(job.id,"Timed out waiting for the still image output");
         },2500L);
@@ -349,6 +380,7 @@ public final class PlaybackController implements AutoCloseable {
         if(job==null) return;
         videoStill=null;
         main.removeCallbacks(job.deadline);
+        if(job.directStarted && stillSurface!=null) stillSurface.present(null,null);
         // A View display list may reference pixels during reveal. Let Android/GC retire those.
         if(job.bitmap!=null && !job.reveal) job.bitmap.recycle();
         if(job.input!=null) job.input.close();
