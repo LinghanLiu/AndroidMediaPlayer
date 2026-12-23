@@ -12,10 +12,10 @@ public class GateProbe {
   s.videoOutputReady=ready && "video".equals(kind);s.imageOutputReady=ready && "image".equals(kind);
   Event e=new Event();e.snapshot=s;e.type=type; f.observe(e);
  }
- static void arm(long id,boolean v){f.arm(id,new V1StillSurface.PostedFrame(),v);}
+ static void arm(long id,boolean v){f.arm(id,new V1StillSurface.PostedFrame(new android.graphics.Bitmap(),1920,1080,false),v);}
  static boolean visible(){return f.plane.getVisibility()==View.VISIBLE;}
  public static void main(String[] a){
-  Context c=new Context();f=new V1Crossfade(c,new V1StillSurface(),new V1SurfacePreview(),new View(c));
+  Context c=new Context();f=new V1Crossfade(c,new V1StillSurface(c),new V1SurfacePreview(),new View(c));
   f.plane.layoutExact(1920,1080);f.setForeground(true);
   arm(10,true);evt(10,EventType.PREPARED,"video",true); Handler.advance(100);
   ok(visible()&&Log.fades==0,"onPrepared cannot start video fade");

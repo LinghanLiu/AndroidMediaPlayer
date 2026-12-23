@@ -263,6 +263,9 @@ public final class PlaybackController implements AutoCloseable {
                 in=loader.open();
                 if(videoStill!=job) return;
                 decoded=AndroidStillImageDecoder.decode(in.file,in.mime);
+                if(videoStill!=job) return;
+                Bitmap opaque=V1StillSurface.opaqueAgainstBlack(decoded);
+                if(opaque!=decoded) {decoded.recycle();decoded=opaque;}
                 StillInput owned=in; Bitmap pixels=decoded;
                 delivered=main.post(() -> acceptVideoStill(job,owned,pixels));
             } catch(IOException | RuntimeException | OutOfMemoryError bad) {
