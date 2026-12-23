@@ -789,6 +789,7 @@
     } finally { model.saving=false; renderDraft(); renderMedia(); renderSettings(); renderState(); }
   };
 
+  const validTransitionDuration=ms=>ms===0 || ms===400 || ms===1000;
   function settingsValue(value) {
     if (!own(modes,value?.repeatMode) || !value.customNext || typeof value.customNext!=='object' || Array.isArray(value.customNext)) throw new Error('settings');
     // Settings and playlist have independent versions; a fresh settings map can
@@ -801,6 +802,7 @@
     const result={repeatMode:value.repeatMode,customNext};
     if (validImageDuration(value.imageDurationMs)) result.imageDurationMs=value.imageDurationMs;
     if (own(displayModes,value.displayMode)) result.displayMode=value.displayMode;
+    if (validTransitionDuration(value.transitionDurationMs)) result.transitionDurationMs=value.transitionDurationMs;
     return result;
   }
   function renderSettings() {
@@ -810,6 +812,8 @@
     $('controlMode').disabled=locked;
     $('displayMode').value=setting?.displayMode || 'source';
     $('displayMode').disabled=locked;
+    $('transitionDuration').value=String(setting?.transitionDurationMs ?? 1000);
+    $('transitionDuration').disabled=locked;
     $('saveSettings').disabled=locked || !model.settingsDirty || model.settingsConflict || model.durationInvalid;
     const imageDuration=$('imageDuration');
     if (!model.durationInvalid) imageDuration.value=validImageDuration(setting?.imageDurationMs)?String(setting.imageDurationMs/1000):'';
@@ -866,6 +870,13 @@
     const selected=$('displayMode').value;
     if (!model.settings || $('displayMode').disabled || !own(displayModes,selected)) return;
     model.settings.displayMode=selected;
+    model.settingsDirty=true;renderSettings();
+    if (!model.settingsConflict) notice('settingsMessage','未应用的播放设置。');
+  };
+  $('transitionDuration').onchange=()=>{
+    const control=$('transitionDuration');
+    if (!model.settings || control.disabled || !['0','400','1000'].includes(control.value)) return;
+    model.settings.transitionDurationMs=Number(control.value);
     model.settingsDirty=true;renderSettings();
     if (!model.settingsConflict) notice('settingsMessage','未应用的播放设置。');
   };

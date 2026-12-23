@@ -1,5 +1,7 @@
 package amp.http;
 
+import androidmediaplayer.playlist.DevicePlayerSettingsStore;
+
 import com.google.gson.*;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
@@ -46,7 +48,7 @@ public final class Routes {
         Playlist replacePlaylist(long expectedRevision, List<Entry> entries) throws Failure;
         PlayerSettings playerSettings() throws Failure;
         PlayerSettings replacePlayerSettings(long expectedRevision, String repeatMode, Map<String,String> customNext,
-                                             Integer imageDurationMs, String displayMode) throws Failure;
+                                             Integer imageDurationMs, String displayMode, Integer transitionDurationMs) throws Failure;
         Storage storage() throws Failure;
         void deleteMedia(String id) throws Failure;
         /** Capture trigger, not a synchronous wait. Actual media generation is owned by the player. */
@@ -185,7 +187,7 @@ public final class Routes {
         public final long revision;
         public final String repeatMode, displayMode;
         public final Map<String,String> customNext;
-        public final int imageDurationMs;
+        public final int imageDurationMs,transitionDurationMs;
         public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext) {
             this(revision,repeatMode,customNext,IMAGE_DURATION_DEFAULT_MS);
         }
@@ -193,6 +195,11 @@ public final class Routes {
             this(revision,repeatMode,customNext,imageDurationMs,"source");
         }
         public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext,int imageDurationMs,String displayMode) {
+            this(revision,repeatMode,customNext,imageDurationMs,displayMode,DevicePlayerSettingsStore.DEFAULT_TRANSITION_DURATION_MS);
+        }
+        public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext,int imageDurationMs,String displayMode,int transitionDurationMs) {
+            if(!DevicePlayerSettingsStore.validTransitionDuration(transitionDurationMs)) throw new IllegalArgumentException("invalid transition duration");
+            this.transitionDurationMs=transitionDurationMs;
             if(imageDurationMs<IMAGE_DURATION_MIN_MS || imageDurationMs>IMAGE_DURATION_MAX_MS)
                 throw new IllegalArgumentException("invalid image duration");
             if(!DISPLAY_MODES.contains(displayMode)) throw new IllegalArgumentException("invalid display mode");
@@ -472,10 +479,10 @@ public final class Routes {
     private Response playerSettingsPut(Request r) throws Failure, IOException {
         long revision=match(r,"player settings");
         JsonObject input=readObject(r);
-        boolean durationProvided=input.has("imageDurationMs"), displayProvided=input.has("displayMode");
-        if(input.size()!=(2+(durationProvided?1:0)+(displayProvided?1:0))
+        boolean durationProvided=input.has("imageDurationMs"), displayProvided=input.has("displayMode"), transitionProvided=input.has("transitionDurationMs");
+        if(input.size()!=(2+(durationProvided?1:0)+(displayProvided?1:0)+(transitionProvided?1:0))
                 || !input.has("repeatMode") || !input.has("customNext"))
-            throw bad("Player settings require repeatMode and customNext; imageDurationMs and displayMode are optional.");
+            throw bad("Player settings require repeatMode and customNext; imageDurationMs, displayMode and transitionDurationMs are optional.");
         String display=null;
         if(displayProvided) {
             display=string(input,"displayMode",8);
@@ -488,6 +495,13 @@ public final class Routes {
                 throw bad("imageDurationMs must be an integer from 250 to 600000.");
             duration=(int)ms;
         }
+        Integer transition=null;
+        if(transitionProvided) {
+            long ms=integer(input,"transitionDurationMs");
+            if(!DevicePlayerSettingsStore.validTransitionDuration(ms))
+                throw bad("transitionDurationMs must be 0, 400, or 1000.");
+            transition=(int)ms;
+        }
         String mode=mode(input,"repeatMode");
         JsonElement custom=input.get("customNext");
         if(!custom.isJsonObject() || custom.getAsJsonObject().size()>MAX_ITEMS) throw bad("Invalid customNext mapping.");
@@ -498,7 +512,7 @@ public final class Routes {
                     || !validId(v.getAsString())) throw bad("Invalid customNext entry identifier.");
             next.put(e.getKey(),v.getAsString());
         }
-        return playerSettingsResponse(ports.replacePlayerSettings(revision,mode,next,duration,display));
+        return playerSettingsResponse(ports.replacePlayerSettings(revision,mode,next,duration,display,transition));
     }
     private static long match(Request r,String subject) throws Failure {
         String match=r.header("If-Match");
@@ -515,7 +529,7 @@ public final class Routes {
     }
     private Response playerSettingsResponse(PlayerSettings s) {
         Map<String,Object> payload=new LinkedHashMap<>();
-        payload.put("repeatMode",s.repeatMode);payload.put("customNext",s.customNext);payload.put("imageDurationMs",s.imageDurationMs);payload.put("displayMode",s.displayMode);
+        payload.put("repeatMode",s.repeatMode);payload.put("customNext",s.customNext);payload.put("imageDurationMs",s.imageDurationMs);payload.put("displayMode",s.displayMode);payload.put("transitionDurationMs",s.transitionDurationMs);
         return versioned(json(200,payload),s.revision);
     }
     private Response preview() throws Failure {
