@@ -45,6 +45,11 @@ public final class PlayerActivity extends Activity {
         root.setBackgroundColor(Color.BLACK);
         SurfaceView surface=new SurfaceView(this);
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
+        V1StillSurface stillSurface=new V1StillSurface(this);
+        root.addView(stillSurface,new FrameLayout.LayoutParams(-1,-1));
+        playback.setStillSurface(stillSurface,visible -> surface.setVisibility(visible?View.INVISIBLE:View.VISIBLE));
+        preview.setStillView(stillSurface);
+        stillSurface.setSurfaceChanged(preview::stillSurfaceChanged);
         blankLayer=new View(this);
         blankLayer.setBackgroundColor(Color.BLACK);
         blankLayer.setVisibility(View.GONE);
@@ -61,7 +66,7 @@ public final class PlayerActivity extends Activity {
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(0xc0000000);
         status.setPadding(16, 8, 16, 8);
-        status.setText("V1 c06 · Web control is off · Select a local sample");
+        status.setText("V1 c08 · Web control is off · Select a local sample");
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout row=new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
@@ -107,7 +112,7 @@ public final class PlayerActivity extends Activity {
                 else if(which==1) selectServerIdentity();
                 else if(which==2) new AlertDialog.Builder(this)
                     .setTitle("Windows localhost only")
-                    .setMessage("Open the normal web controls only at http://127.0.0.1:8082 via the authorized Windows loopback bridge. Nothing opens on LAN. The local listener stops when this app closes.")
+                    .setMessage("Open the normal web controls only at http://127.0.0.1:8083 via the authorized Windows loopback bridge. Nothing opens on LAN. The local listener stops when this app closes.")
                     .setPositiveButton("Start local controls",(d,w) -> {
                         status.setText("Starting Windows localhost control...");
                         lan.startLocalTest(status::setText);

@@ -23,6 +23,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private final MediaPlaylistStore store;
     private final PlaybackController playback;
     private final V1SurfacePreview preview;
+    private final AndroidStillImageValidator imageValidator;
     private final Object lock=new Object();
     private final LinkedHashMap<Long,Receipt> outcomes=new LinkedHashMap<>();
     private final Map<Long,NativeCommand> nativeCommands=new HashMap<>();
@@ -34,8 +35,8 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private boolean pendingVisit, policyRefreshPending, adHoc;
     private int consumeHistoryFrom=-1;
 
-    V1PlaybackPorts(MediaPlaylistStore store, PlaybackController playback,V1SurfacePreview preview) {
-        this.store=store; this.playback=playback; this.preview=preview;
+    V1PlaybackPorts(MediaPlaylistStore store, PlaybackController playback,V1SurfacePreview preview,AndroidStillImageValidator imageValidator) {
+        this.store=store; this.playback=playback; this.preview=preview; this.imageValidator=imageValidator;
         playback.addListener(listener);
     }
 
@@ -49,7 +50,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                     ? (targetEntry != null ? targetEntry : committedEntry) : null;
                 return new Routes.State(failureStatus == null ? p.phase.name().toLowerCase(Locale.ROOT) : "error",
                     active, p.positionMs, p.durationMs, Math.round(100f*p.volume),
-                    MediaPlaylistStore.modeName(snapshot.settings.repeatMode), ++stateSeq, snapshot.playlist.playlistVersion, p.blank);
+                    MediaPlaylistStore.modeName(snapshot.settings.repeatMode), ++stateSeq, snapshot.playlist.playlistVersion, p.blank, p.mediaKind);
             } catch(IOException e) {
                 throw new Routes.Failure(503, "unavailable", "Playlist storage is unavailable.");
             }
@@ -101,7 +102,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         });
     }
 
-    void operatorOpen(String uri) {
+    void operatorOpen(String uri,String imageMime) {
         owner.post(() -> {
             synchronized(lock) {
                 if(closed) return;
@@ -109,9 +110,13 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                 adHoc=true; pendingVisit=false; targetEntry=null; committedEntry=null;
                 history.clear(); failureStatus=null;
                 PlaybackController.LoopMode loop=PlaybackController.LoopMode.NONE;
-                try { loop=adHocLoop(store.readPlaybackConfig()); }
-                catch(IOException invalidConfig) { android.util.Log.w("V1Playback", "Temporary file plays once because player settings are unavailable."); }
-                lastPlaybackId=playback.play(uri,loop);
+                int imageDuration=StillPlaybackClock.DEFAULT_DURATION_MS;
+                try {
+                    MediaPlaylistStore.PlaybackSnapshot s=store.readPlaybackConfig();
+                    loop=adHocLoop(s);
+                    imageDuration=s.settings.imageDurationMs;
+                } catch(IOException invalidConfig) { android.util.Log.w("V1Playback", "Using default settings for the temporary file"); }
+                lastPlaybackId=imageMime==null?playback.play(uri,loop):playback.playStillUri(uri,imageMime,imageDuration);
             }
         });
     }
@@ -129,6 +134,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
 
     private void reconcileActiveLoop() {
         if(!policyRefreshPending || lastPlaybackId<=0 || playback.getState().playId!=lastPlaybackId) return;
+        if("image".equals(playback.getState().mediaKind)) {policyRefreshPending=false;return;}
         try {
             MediaPlaylistStore.PlaybackSnapshot s=store.readPlaybackConfig();
             String active=targetEntry!=null?targetEntry:committedEntry;
@@ -144,7 +150,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
 
     @Override public Routes.PreviewFrame previewFrame() {
         V1SurfacePreview.Frame frame=preview.frame();
-        return frame==null?null:new Routes.PreviewFrame(frame.jpeg,frame.capturedAtNs,frame.width,frame.height);
+        return frame==null?null:new Routes.PreviewFrame(frame.jpeg,frame.capturedAtNs,frame.width,frame.height,frame.mediaKind);
     }
     private void execute(Routes.Command c,long id) {
         synchronized(lock) {
@@ -203,8 +209,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                 }
             } catch(MediaPlaylistStore.VersionConflictException e) {
                 finish(id,false,"Playlist changed. Reload it before issuing this command.");
-            } catch(UnsupportedOperationException e) {
-                finish(id,false,"Still images can be saved but are not playable in this V1 build.");
+
             } catch(IOException | IllegalArgumentException e) {
                 finish(id,false,"Cannot resolve an available playlist entry or its media.");
             } catch(RuntimeException e) {
@@ -219,14 +224,30 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             if(receipt!=0) finish(receipt,false,"No matching current or target item in this playlist.");
             return;
         }
-        if (transition.action==PlaylistPolicy.Action.HOLD) {
-            throw new UnsupportedOperationException("Still playback not available");
+        if(transition.action==PlaylistPolicy.Action.HOLD) {
+            if(receipt!=0) finish(receipt,true,null);
+            return;
         }
         MediaPlaylistStore.Item item=item(s.playlist,transition.targetId);
         if(item==null) throw new IOException("Unresolved playlist entry");
-        for (PlaylistPolicy.Entry e:conf.entries) {
-            if (e.id.equals(item.entryId) && e.media==PlaylistPolicy.Media.STILL_IMAGE)
-                throw new UnsupportedOperationException("Still playback not available");
+        boolean image=false;
+        for(PlaylistPolicy.Entry e:conf.entries) if(e.id.equals(item.entryId)) {
+            image=e.media==PlaylistPolicy.Media.STILL_IMAGE;break;
+        }
+        if(image) {
+            cancelWork("Superseded by a new playback item.");
+            adHoc=false;targetEntry=item.entryId;pendingVisit=true;consumeHistoryFrom=transition.consumeHistoryFrom;
+            failureStatus=null;
+            lastPlaybackId=playback.playStill(s.settings.imageDurationMs,() -> {
+                MediaPlaylistStore.MediaHold held=store.holdImage(item.mediaId,imageValidator);
+                try {
+                    return new PlaybackController.StillInput(held.file,AndroidStillImageValidator.mime(held.stillFormat()),held,false);
+                } catch(IOException | RuntimeException invalid) {
+                    held.close();throw invalid;
+                }
+            });
+            if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);
+            return;
         }
         MediaPlaylistStore.MediaHold lease=store.holdMedia(item.mediaId);
         boolean submitted=false;
@@ -307,9 +328,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                 MediaPlaylistStore.PlaybackSnapshot s=store.readPlaybackConfig();
                 PlaylistPolicy.Config conf=s.policy;
                 follow(s,conf,PlaylistPolicy.naturalEnd(conf,committedEntry),0);
-            } catch(UnsupportedOperationException e) {
-                failureStatus="Still images can be saved but are not playable in this V1 build.";
-                android.util.Log.w("V1Playback", failureStatus);
+
             } catch(IOException | IllegalArgumentException e) {
                 failureStatus="Automatic transition could not resolve the next media item.";
                 android.util.Log.w("V1Playback", failureStatus);

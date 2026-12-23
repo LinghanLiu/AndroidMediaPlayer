@@ -1,0 +1,19 @@
+PASS timing waits for decoded surface
+PASS monotonic elapsed
+PASS paused time remains frozen
+PASS remaining value while paused
+PASS resume continues only remaining time
+PASS EOF exactly after remaining duration
+PASS no overrun beyond duration
+PASS held end does not reset or flash
+PASS seek within current duration
+PASS paused seek updates frozen position
+PASS seek beyond still duration rejected
+PASS backward input cannot decrease base time
+PASS resumed seek reaches EOF once
+PASS range rejects 0
+PASS range rejects 249
+PASS range rejects 600001
+PASS minimum still duration
+PASS maximum still duration
+C08 clock 18/18

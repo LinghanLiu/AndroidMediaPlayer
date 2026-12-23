@@ -6,6 +6,11 @@
   const labels = {idle:'待机',loading:'加载中',preparing:'准备中',buffering:'缓冲中',ready:'就绪',playing:'播放中',paused:'已暂停',stopped:'已停止',ended:'播放结束',completed:'播放结束',error:'播放异常'};
   const own = (object,key) => Object.prototype.hasOwnProperty.call(object,key);
   const model = {page:'',signedIn:null,epoch:0,state:null,controlItems:[],etag:null,draft:null,dirty:false,conflict:false,saving:false,loadingDraft:false,media:[],uploading:false,command:false,polling:false,scrub:false,adjust:false,drag:null};
+  const selectedMedia=new Set();
+  const kindLabel={image:'图片',video:'视频',audio:'音频'};
+  const kindName=(id)=>own(kindLabel,id)?kindLabel[id]:'';
+  const titleWithKind=(title,id)=>kindName(id)?'['+kindName(id)+'] '+title:title;
+  const validImageDuration=(value)=>Number.isInteger(value)&&value>=250&&value<=600000;
   const policy = {credentials:'same-origin',mode:'same-origin',cache:'no-store',redirect:'error'};
   const node = (tag, value) => {
     const el = document.createElement(tag);
@@ -66,10 +71,11 @@
     model.controlItems = [];
     model.controlRevision = null;
     model.media = [];
+    selectedMedia.clear();
     if (!model.dirty) { model.etag = null; model.draft = null; }
     $('file').value = '';
     const lostSettings=model.settingsDirty;
-    model.settings=null; model.settingsTag=null; model.settingsDirty=false; model.settingsConflict=false;
+    model.settings=null; model.settingsTag=null; model.settingsDirty=false; model.settingsConflict=false; model.durationInvalid=false;
     $('previewEnabled').checked=false; resetPreview(); clearStorage();
     renderSettings();
     notice('controlMessage','');
@@ -84,13 +90,13 @@
     $('auth').hidden = signedIn;
     $('control').hidden = !signedIn || model.page !== '/';
     $('playlist').hidden = !signedIn || model.page !== '/playlist';
-    $('library').hidden = !signedIn || model.page !== '/library';
     $('logout').hidden = !signedIn;
   }
   function unlock() {
     if (model.signedIn === false) model.epoch++;
     model.signedIn = true;
     visibility();
+    revealMediaAlias();
     renderDraft();
     if (model.dirty && model.conflict) orderNotice('原草稿仍在本页，未自动保存。请核对草稿，再重新读取设备列表。',true);
   }
@@ -137,30 +143,39 @@
       else fail(model.page === '/' ? 'controlMessage' : 'listMessage',error,'未能退出');
     }
   });
+  function revealMediaAlias() {
+    if (model.signedIn===true && model.page==='/playlist' &&
+        (location.pathname==='/library' || location.hash==='#mediaLibrary')) {
+      $('mediaLibrary').scrollIntoView?.({block:'start'});
+    }
+  }
   function route(load = true) {
-    model.page = ['/playlist','/library'].includes(location.pathname) ? location.pathname : '/';
-    for (const id of ['navControl','navPlaylist','navLibrary']) {
+    model.page = ['/playlist','/library'].includes(location.pathname) ? '/playlist' : '/';
+    for (const id of ['navControl','navPlaylist']) {
       const link = $(id);
       if (link.getAttribute('href') === model.page) link.setAttribute('aria-current','page');
       else link.removeAttribute('aria-current');
     }
-    const isControl = model.page === '/';
-    const title = isControl ? '设备控制' : model.page === '/playlist' ? '播放列表' : '素材库';
+    const isControl=model.page==='/';
+    const title=isControl?'设备控制':'素材与播放列表';
     $('publicTitle').textContent=title;
     $('publicDescription').textContent=isControl
       ? '播放控制、音量与画面设置。管理功能仅对已登录用户开放。'
-      : model.page === '/playlist' ? '播放顺序与条目管理。登录后才能查看或修改播放列表。' : '素材与设备容量。登录后才能查看或管理素材。';
-    document.title = title + ' · AndroidMediaPlayer';
-    visibility();
-    previewVisibility();
-    if (load && model.signedIn !== false) void refreshPage();
+      : '素材管理与播放顺序。登录后才能查看或修改设备内容。';
+    document.title=title+' · AndroidMediaPlayer';
+    visibility(); previewVisibility(); revealMediaAlias();
+    if(load&&model.signedIn!==false) void refreshPage();
   }
-  document.addEventListener('click',(e) => {
-    const link = e.target.closest('a[data-route]');
-    if (!link || e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+  document.addEventListener('click',(e)=>{
+    const link=e.target.closest('a[data-route]');
+    if (!link || e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey || e.shiftKey || e.button!==0) return;
     e.preventDefault();
-    if (link.pathname === model.page) return;
-    history.pushState(null,'',link.pathname); route(); window.scrollTo(0,0);
+    if (link.pathname===location.pathname && link.hash===location.hash) {
+      revealMediaAlias(); return;
+    }
+    history.pushState(null,'',link.pathname+link.hash);
+    if (link.pathname!=='/library' && !link.hash) window.scrollTo(0,0);
+    route();
   });
   window.addEventListener('popstate',() => route());
   window.addEventListener('beforeunload',(e) => {
@@ -177,7 +192,7 @@
     const s = model.state;
     const unavailable = model.signedIn === false || !s || model.stateStale;
     const entry = model.controlItems.find((item) => item.entryId === s?.entryId);
-    $('now').textContent = entry?.name || (s?.entryId ? '当前条目 ' + s.entryId : '暂无播放条目');
+    $('now').textContent = titleWithKind(entry?.name || (s?.entryId ? '当前条目 '+s.entryId : '暂无播放条目'),s?.mediaKind || entry?.mediaKind);
     $('status').textContent = s ? (labels[s.status] || s.status || '未知状态') : '未取得状态';
     $('blankNote').textContent = s?.blank ? '设备画面已黑屏' : '';
     $('online').textContent = unavailable ? (model.stateStale ? '连接中断 · 上次状态' : '等待设备') : '设备已连接';
@@ -292,51 +307,66 @@
       notice('storageMessage','');
     } catch (error) { clearStorage(); fail('storageMessage',error,'未能读取存储信息'); }
   }
+  function selectionUI() {
+    $('selectionCount').textContent='已选 '+selectedMedia.size+' 项';
+    $('addSelected').disabled=editorLocked() || selectedMedia.size===0;
+  }
   function renderMedia() {
-    const list=$('mediaItems'), picker=$('pickerItems');
-    list.replaceChildren(); picker.replaceChildren();
-    if (!model.media.length) {
-      list.append(node('li','暂无素材')); picker.append(node('li','暂无可选素材'));
-    }
+    const list=$('mediaItems'); list.replaceChildren();
+    if (!model.media.length) list.append(node('li','暂无素材。'));
     for (const item of model.media) {
-      const card=()=>{
-        const label=node('div');
-        const name=node('strong',item.name); name.title=item.name;
-        label.append(name,node('p',bytes(item.size))); label.lastChild.className='muted';
-        const row=node('li'); row.className='inline';
-        row.append(label); return row;
+      const row=node('li');row.className='media-row';
+      const label=node('label');label.className='media-pick';
+      const checked=node('input');checked.type='checkbox';
+      checked.checked=selectedMedia.has(item.id);
+      checked.disabled=model.signedIn!==true;
+      checked.onchange=()=>{
+        if (checked.checked) selectedMedia.add(item.id);
+        else selectedMedia.delete(item.id);
+        selectionUI();
       };
-      const add=node('button','选入列表');
-      add.disabled=!model.draft || !model.etag || model.saving || model.loadingDraft || model.signedIn!==true;
-      add.onclick=()=>{
-        if (add.disabled) return;
-        const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
-        model.draft.items.push({entryId:id,mediaId:item.id,name:item.name});
-        change(); notice('pickerMessage','已添加到草稿，保存后才会提交。');
-      };
+      const name=node('strong',titleWithKind(item.name,item.mediaKind));name.title=item.name;name.className='ellipsis';
+      label.append(checked,name);
+      const size=node('span',bytes(item.size));size.className='media-size';
       const removeButton=node('button','删除');
+      removeButton.setAttribute('aria-label','永久删除 '+item.name);
       removeButton.disabled=model.deleting || model.signedIn!==true;
       removeButton.onclick=()=>deleteMedia(item);
-      const row=card(), pickRow=card(); row.append(removeButton); pickRow.append(add);
-      list.append(row); picker.append(pickRow);
+      row.append(label,size,removeButton);list.append(row);
     }
     $('upload').disabled=model.uploading || model.signedIn!==true;
+    selectionUI();
   }
+  $('addSelected').onclick=()=>{
+    if (editorLocked() || !selectedMedia.size) return;
+    const chosen=model.media.filter(item=>selectedMedia.has(item.id));
+    for (const item of chosen) {
+      const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+      model.draft.items.push({entryId:id,mediaId:item.id,name:item.name,mediaKind:item.mediaKind});
+    }
+    selectedMedia.clear();
+    if (!chosen.length) { renderMedia();return; }
+    change();
+    notice('pickerMessage','已将 '+chosen.length+' 项添加到草稿。保存后才会更新设备。');
+  };
   async function media(message='mediaMessage') {
     try {
       const {value}=await request('/media');
       if (!Array.isArray(value?.items)) throw new Error('media');
       model.media=value.items;
+      const ids=new Set(model.media.map(m=>m.id));
+      for (const id of selectedMedia) if (!ids.has(id)) selectedMedia.delete(id);
       renderMedia(); return true;
     } catch (e) { fail(message,e,'未能刷新素材'); return false; }
   }
   async function deleteMedia(item) {
-    if (model.deleting || model.signedIn!==true || model.page!=='/library') return;
+    if (model.deleting || model.signedIn!==true || model.page!=='/playlist') return;
     if (!confirm('永久删除「'+item.name+'」？此操作不可恢复。')) return;
     model.deleting=true; renderMedia();
     try {
       await request('/media/'+encodeURIComponent(item.id),'DELETE');
       model.media=model.media.filter(m=>m.id!==item.id);
+      selectedMedia.delete(item.id);
       renderMedia();
       notice('mediaMessage','素材已删除。');
       await Promise.all([media(),storage()]);
@@ -347,7 +377,6 @@
     } finally { model.deleting=false; renderMedia(); }
   }
   $('reloadMedia').onclick=async()=>{ if ((await Promise.all([media(),storage()]))[0]) notice('mediaMessage','素材库已刷新。'); };
-  $('reloadPicker').onclick=async()=>{ if (await media('pickerMessage')) notice('pickerMessage','已刷新可选素材。'); };
   $('uploadForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const file = $('file').files[0];
@@ -377,13 +406,13 @@
       });
       $('file').value='';
       const [refreshed]=await Promise.all([media(),storage()]);
-      if (epoch===model.epoch) notice('mediaMessage',refreshed?'已上传入库。到「播放列表」选择此素材并保存，才会加入列表。':'上传已完成。素材列表未刷新，请点击「刷新素材」。',!refreshed);
+      if (epoch===model.epoch) notice('mediaMessage',refreshed?'已上传入库。勾选此素材、加入播放列表并保存，才会更新设备。':'上传已完成。素材列表未刷新，请点击「刷新素材」。',!refreshed);
     } catch (error) { fail('mediaMessage',error,'未能确认上传，请刷新素材库再决定是否重传'); }
     finally { model.uploading=false; bar.hidden=true; renderMedia(); }
   });
   function normalized(value) {
     if (!Array.isArray(value?.items)) throw new Error('playlist');
-    return {items:value.items.map(({entryId,mediaId,name})=>({entryId,mediaId,name}))};
+    return {items:value.items.map(({entryId,mediaId,name,mediaKind})=>({entryId,mediaId,name,mediaKind}))};
   }
   function orderNotice(text,error=false) { notice('listMessage',text,error); notice('controlOrderMessage',text,error); }
   function change() {
@@ -426,18 +455,20 @@
     const items=model.signedIn===true?model.draft?.items:null;
     if (!items?.length) list.append(node('li','列表为空或未读取，可从素材库选入。'));
     items?.forEach((item,index)=>{
-      const row=node('li');
-      row.append(node('strong',(index+1)+'. '+itemName(item)));
-      const buttons=node('div'); buttons.className='btn-row';
-      for (const [caption,disabled,action] of [
-        ['上移',index===0,()=>move(index,index-1)],
-        ['下移',index===items.length-1,()=>move(index,index+1)],
-        ['移除',false,()=>remove(item.entryId)]
+      const row=node('li');row.className='editor-row';
+      const name=itemName(item);
+      const position=node('span',index+1); position.className='slot';
+      const title=node('strong',titleWithKind(name,item.mediaKind)); title.className='ellipsis';title.title=name;
+      const buttons=node('div');buttons.className='editor-actions';
+      for (const [label,caption,disabled,action] of [
+        ['↑','上移',index===0,()=>move(index,index-1)],
+        ['↓','下移',index===items.length-1,()=>move(index,index+1)],
+        ['移除','移除',false,()=>remove(item.entryId)]
       ]) {
-        const button=node('button',caption); button.disabled=locked||disabled; button.onclick=action;
-        button.setAttribute('aria-label',itemName(item)+'：'+caption); buttons.append(button);
+        const button=node('button',label);button.disabled=locked||disabled;button.onclick=action;
+        button.title=caption;button.setAttribute('aria-label',name+'：'+caption);buttons.append(button);
       }
-      row.append(buttons);
+      row.append(position,title,buttons);
       dragRow(row,item,index,locked,list);
       list.append(row);
     });
@@ -460,7 +491,7 @@
       row.classList.toggle('current',current);
       const slot=node('span',current?'▶':index+1); slot.className='slot';
       if (current) slot.setAttribute('aria-label','当前播放条目');
-      const play=node('button',name); play.className='track-title'; play.title=name;
+      const play=node('button',titleWithKind(name,item.mediaKind)); play.className='track-title'; play.title=name;
       if (current) play.setAttribute('aria-current','true');
       const exists=model.controlItems.some(e=>e.entryId===item.entryId);
       play.disabled=!exists || !model.state || model.stateStale || model.command;
@@ -505,7 +536,7 @@
        !confirm('当前草稿还包含添加或移除条目的更改。保存将同步整个列表。确定保存？')) return;
     model.saving=true; renderDraft(); renderMedia();
     try {
-      const {value,etag}=await request('/playlist','PUT',normalized(model.draft),{'If-Match':model.etag});
+      const {value,etag}=await request('/playlist','PUT',{items:model.draft.items.map(({entryId,mediaId,name})=>({entryId,mediaId,name}))},{'If-Match':model.etag});
       model.draft=normalized(value);
       model.controlItems=model.draft.items.slice(); model.controlRevision=null;
       model.etag=etag&&!etag.startsWith('W/')?etag:null;
@@ -529,14 +560,19 @@
       if (typeof to!=='string') throw new Error('settings mapping');
       customNext[from]=to;
     }
-    return {repeatMode:value.repeatMode,customNext};
+    const result={repeatMode:value.repeatMode,customNext};
+    if (validImageDuration(value.imageDurationMs)) result.imageDurationMs=value.imageDurationMs;
+    return result;
   }
   function renderSettings() {
     const setting=model.signedIn===true?model.settings:null;
     const locked=!setting || !model.settingsTag || model.settingsSaving || model.settingsLoading;
     $('controlMode').value=setting?.repeatMode || '';
     $('controlMode').disabled=locked;
-    $('saveSettings').disabled=locked || !model.settingsDirty || model.settingsConflict;
+    $('saveSettings').disabled=locked || !model.settingsDirty || model.settingsConflict || model.durationInvalid;
+    const imageDuration=$('imageDuration');
+    if (!model.durationInvalid) imageDuration.value=validImageDuration(setting?.imageDurationMs)?String(setting.imageDurationMs/1000):'';
+    imageDuration.disabled=locked;
     $('reloadSettings').disabled=model.settingsSaving || model.settingsLoading || model.signedIn!==true;
     const box=$('settingsJumps');box.replaceChildren();
     box.hidden=setting?.repeatMode!=='custom';
@@ -557,7 +593,7 @@
       pick.onchange=()=>{
         if (pick.value) setting.customNext[item.entryId]=pick.value;
         else delete setting.customNext[item.entryId];
-        model.settingsDirty=true; $('saveSettings').disabled=model.settingsConflict;
+        model.settingsDirty=true; $('saveSettings').disabled=model.settingsConflict || model.durationInvalid;
         if (!model.settingsConflict) notice('settingsMessage','未应用的播放设置。');
       };
       row.append(label,pick);box.append(row);
@@ -570,7 +606,7 @@
       const {value,etag}=await request('/player-settings');
       if (!etag||etag.startsWith('W/')) throw new Error('settings etag');
       model.settings=settingsValue(value); model.settingsTag=etag;
-      model.settingsDirty=false; model.settingsConflict=false;
+      model.settingsDirty=false; model.settingsConflict=false; model.durationInvalid=false;
       if (!quiet) notice('settingsMessage','已读取设备设置。');
     } catch (e) { fail('settingsMessage',e,'未能读取播放设置'); }
     finally { model.settingsLoading=false;renderSettings(); }
@@ -585,8 +621,23 @@
     model.settingsDirty=true; renderSettings();
     if (!model.settingsConflict) notice('settingsMessage','未应用的播放设置。');
   };
+  $('imageDuration').onchange=()=>{
+    if (!model.settings||$('imageDuration').disabled) return;
+    const seconds=Number($('imageDuration').value);
+    const asMillis=seconds*1000;
+    const millis=Math.round(asMillis);
+    model.durationInvalid=!validImageDuration(millis) || Math.abs(millis-asMillis)>1e-7;
+    if (model.durationInvalid) {
+      $('saveSettings').disabled=true;
+      notice('settingsMessage','图片停留时间须为 0.25–600 秒，最多三位小数。',true);
+      return;
+    }
+    model.settings.imageDurationMs=millis;
+    model.settingsDirty=true;renderSettings();
+    if (!model.settingsConflict) notice('settingsMessage','未应用的播放设置。');
+  };
   $('saveSettings').onclick=async()=>{
-    if (!model.settings?.repeatMode || !model.settingsTag || model.settingsSaving || model.settingsConflict) return;
+    if (!model.settings?.repeatMode || !model.settingsTag || model.settingsSaving || model.settingsConflict || model.durationInvalid) return;
     model.settingsSaving=true;renderSettings();
     try {
       const {value,etag}=await request('/player-settings','PUT',settingsValue(model.settings),{'If-Match':model.settingsTag});
@@ -660,7 +711,8 @@
       const w=Number(response.headers.get('X-Preview-Width')),h=Number(response.headers.get('X-Preview-Height'));
       setPreviewImage(URL.createObjectURL(blob));
       $('previewImage').classList.remove('stale');
-      $('previewStatus').textContent='设备预览'+(Number.isInteger(w)&&Number.isInteger(h)&&w>0&&h>0?' · '+w+'×'+h:'')+' · '+age+' ms 前';
+      const kind=kindName(response.headers.get('X-Preview-Media-Kind'));
+      $('previewStatus').textContent='设备预览'+(kind?' · '+kind:'')+(Number.isInteger(w)&&Number.isInteger(h)&&w>0&&h>0?' · '+w+'×'+h:'')+' · '+age+' ms 前';
     } catch {
       if (epoch===previewEpoch&&session===model.epoch) stalePreview('暂未收到新鲜预览');
     } finally { clearTimeout(timer);previewBusy=false;previewController=null; }
@@ -678,9 +730,10 @@
     if (model.page==='/') {
       if (!model.state || model.controlRevision!==model.state.playlistRevision) await controlPlaylist();
       if (!model.settings) await loadSettings(true);
-    } else if (model.page==='/playlist') {
-      await Promise.all([media('pickerMessage'),model.draft?null:loadDraft()]);
-    } else await Promise.all([media(),storage()]);
+    } else {
+      await Promise.all([media(),storage(),model.draft?null:loadDraft()]);
+      revealMediaAlias();
+    }
   }
   route(false);renderState();renderMedia();renderDraft();renderSettings();void refreshPage();
   setInterval(()=>{ if(!document.hidden&&model.page==='/'&&model.signedIn!==false) void state(); },1100);
