@@ -19,8 +19,8 @@
 </header>
 <main class="wrap">
 <section id="publicShell" class="intro" aria-labelledby="publicTitle">
-  <div><p class="eyebrow">ANDROID MEDIA PLAYER</p><h1 id="publicTitle">播放列表</h1>
-  <p id="publicDescription">素材管理与播放顺序。管理功能仅对已登录用户开放。</p></div>
+  <div><p class="eyebrow">ANDROID MEDIA PLAYER</p><h1 id="publicTitle">设备控制</h1>
+  <p id="publicDescription">播放控制、音量与画面设置。管理功能仅对已登录用户开放。</p></div>
 </section>
 <form id="auth" class="card auth" method="post" aria-labelledby="loginTitle">
   <h2 id="loginTitle">管理登录</h2>
@@ -101,12 +101,13 @@
     <section id="mediaLibrary" class="card" aria-labelledby="mediaTitle">
       <div class="setting"><h2 id="mediaTitle">素材库</h2><button id="reloadMedia" data-icon="refresh">刷新素材</button></div>
       <form id="uploadForm">
-        <label for="file">选择设备支持的文件</label><input type="file" id="file" aria-describedby="uploadHint" required>
-        <p id="uploadHint" class="muted">静态图片：JPG、JPEG、PNG。</p>
+        <label for="file">选择素材（可多选）</label><input type="file" id="file" multiple aria-describedby="uploadHint" required>
+        <p id="uploadHint" class="muted">可混选视频和 JPG、JPEG、PNG 图片。</p>
         <div class="btn-row"><button type="submit" id="upload" data-with-icon="upload">上传入库</button></div>
       </form>
-      <progress id="uploadProgress" hidden max="100"></progress>
+      <progress id="uploadProgress" hidden max="100" aria-label="当前文件上传进度"></progress>
       <p id="mediaMessage" class="feedback" role="status" aria-live="polite"></p>
+      <ul id="uploadResults" class="upload-results" aria-label="本批上传结果" hidden></ul>
       <div id="storageSummary" class="storage-inline" aria-label="设备容量" role="group" aria-busy="false">
         <dl>
           <div><dt>盒子总容量</dt><dd id="storageTotal">–</dd></div>
