@@ -6,6 +6,8 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Bitmap;
 import android.graphics.Paint;
+import android.graphics.Color;
+import android.graphics.PorterDuff;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -29,6 +31,44 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
     private Runnable waitLimit, delayedFade, fadeStep, fadeLimit;
     private boolean fadePending, incomingVideo, videoFirstFrame, revealingStill;
     private long readyDeadline;
+    private long warmId,warmRequestedAt,warmDrawAt,warmFirstFrameAt;
+    private Runnable warmTimeout,warmRemoval;
+    private boolean warmPending;
+    private static final long WARM_WAIT_MS=350L;
+    private void warmLog(String phase) {
+        android.util.Log.i("V1PlaneWarm",phase+" attempt="+warmId+" atMs="+SystemClock.uptimeMillis());
+    }
+    @Override public void requestTransparentWarm(long id,String timing) {
+        if(closed || !foreground || plane.frame!=null || warmPending) return;
+        warmId=id;warmRequestedAt=SystemClock.uptimeMillis();warmDrawAt=warmFirstFrameAt=0;
+        final long epoch=visualEpoch;
+        warmPending=true;
+        plane.warmDraw=hardware -> {
+            if(!warmPending || visualEpoch!=epoch || warmDrawAt!=0) return;
+            warmDrawAt=SystemClock.uptimeMillis();
+            warmLog("onDraw hardware="+hardware+" sinceRequestMs="+(warmDrawAt-warmRequestedAt)+
+                " firstOrder="+(warmFirstFrameAt==0?"pending":"video-before-draw"));
+            // Do not touch visibility while Android is traversing/drawing this View.
+            warmRemoval=() -> {if(epoch==visualEpoch) finishWarm("drawn");};
+            main.postDelayed(warmRemoval,34L);
+        };
+        warmLog("requested via="+timing);
+        plane.setVisibility(View.VISIBLE);plane.invalidate();
+        warmTimeout=() -> {if(epoch==visualEpoch) finishWarm("deadline");};
+        main.postDelayed(warmTimeout,WARM_WAIT_MS);
+    }
+    private void finishWarm(String why) {
+        if(warmTimeout!=null) main.removeCallbacks(warmTimeout);
+        if(warmRemoval!=null) main.removeCallbacks(warmRemoval);
+        warmTimeout=warmRemoval=null;
+        plane.warmDraw=null;
+        if(warmPending) {
+            warmPending=false;
+            warmLog("finished reason="+why+" observedDraw="+(warmDrawAt!=0));
+            // A live crossfade must never be hidden by diagnostic cleanup.
+            if(plane.frame==null) hidePlane();
+        }
+    }
 
     V1Crossfade(Context context,V1StillSurface still,V1SurfacePreview preview,View curtain) {
         this.still=still;this.preview=preview;this.curtain=curtain;
@@ -67,6 +107,11 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
     }
 
     @Override public void onVideoFirstFrame(long id) {
+        if(warmId==id && warmFirstFrameAt==0) {
+            warmFirstFrameAt=SystemClock.uptimeMillis();
+            warmLog("video-first sinceRequestMs="+(warmFirstFrameAt-warmRequestedAt)+
+                " firstOrder="+(warmDrawAt>0?"draw-before-video":"draw-not-yet-observed"));
+        }
         if(plane.frame!=null && incomingVideo && playId==id) videoFirstFrame=true;
     }
 
@@ -146,6 +191,8 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
     }
 
     @Override public void cut() {
+        finishWarm("cancelled");
+        warmId=warmRequestedAt=warmDrawAt=warmFirstFrameAt=0;
         visualEpoch++;
         if(waitLimit!=null) main.removeCallbacks(waitLimit);
         if(delayedFade!=null) main.removeCallbacks(delayedFade);
@@ -169,6 +216,7 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
 
     static final class Plane extends View {
         V1StillSurface.PostedFrame frame;
+        java.util.function.Consumer<Boolean> warmDraw;
         int revealAlpha=-1;
         private final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
 
@@ -177,7 +225,15 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
         @Override protected void onDraw(Canvas c) {
             super.onDraw(c);
             V1StillSurface.PostedFrame f=frame;
-            if(f==null || !f.matches(getWidth(),getHeight())) return;
+            if(f==null) {
+                if(warmDraw!=null && getWidth()>0 && getHeight()>0) {
+                    // Exact neutral blend. HWUI may legitimately elide it; onDraw is not a GPU fence.
+                    c.drawColor(Color.TRANSPARENT,PorterDuff.Mode.SRC_OVER);
+                    warmDraw.accept(c.isHardwareAccelerated());
+                }
+                return;
+            }
+            if(!f.matches(getWidth(),getHeight())) return;
             if(revealAlpha>=0) f.drawReveal(c,paint,revealAlpha);
             else f.draw(c,paint);
         }
