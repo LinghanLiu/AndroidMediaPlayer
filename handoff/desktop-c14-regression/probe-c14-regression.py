@@ -16,7 +16,7 @@ with socket.socket() as sock:
 base=f'http://127.0.0.1:{port}'
 jar=http.cookiejar.CookieJar()
 op=build_opener(ProxyHandler({}),HTTPCookieProcessor(jar))
-proc=subprocess.Popen([sys.argv[1],'-Djava.awt.headless=true','-cp',sys.argv[2],'amp.http.C14HttpFixture',
+proc=subprocess.Popen([sys.argv[1],'-Djava.awt.headless=true','-cp',sys.argv[2],'amp.http.C15HttpFixture',
     str(out/'fixture-store'),str(port),str(asset_dir)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
 def req(verb,rel,code,b=None,headers=None):
     h={'Origin':base,**(headers or {})}
@@ -47,10 +47,10 @@ try:
     vol,_=req('GET',app+'/storage',200)
     e=upload('01-superlong-2790x14834.png',422)['error']
     assert e['code']=='image_dimensions_exceeded' and '2790 × 14834' in e['message'] and '8192' in e['message'] and '16777216' in e['message'] and '均超限' in e['message']
-    print('Valid 2790x14834 width/height+area oversized: 422 '+json.dumps(e,ensure_ascii=False))
+    print('Valid 2790x14834 width/height+area oversized: 422 '+json.dumps(e,ensure_ascii=True))
     e=upload('02-truncated-valid-dimensions.png',415)['error']
     assert e['code']=='invalid_image' and '无法解码' in e['message']
-    print('Under-limit truncated PNG: 415 '+json.dumps(e,ensure_ascii=False))
+    print('Under-limit truncated PNG: 415 '+json.dumps(e,ensure_ascii=True))
     item=upload('03-reduced-1500x7975.png',201)
     print('Valid reduced 1500x7975 PNG: 201 accepted by real desktop sampled decoder and store')
     e=upload('06-area-8192x2049.png',422)['error']
