@@ -29,6 +29,7 @@ public final class PlayerActivity extends Activity {
     private PlaybackController playback;
     private V1SurfacePreview preview;
     private V1Crossfade crossfade;
+    private V1SurfaceCycle surfaceCycle;
     private V1HttpHost lan;
     private TextView status;
     private View blankLayer;
@@ -46,6 +47,8 @@ public final class PlayerActivity extends Activity {
         root.setBackgroundColor(Color.BLACK);
         SurfaceView surface=new SurfaceView(this);
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
+        surfaceCycle=new V1SurfaceCycle(surface);
+        playback.setVideoSurfaceCycle(surfaceCycle);
         // Scale only the platform-composited video layer. Its Surface/producer/buffer
         // dimensions do not change when the setting is toggled. The black root backs it.
         final boolean[] fillVideo={false};
@@ -84,9 +87,9 @@ public final class PlayerActivity extends Activity {
         blankLayer.setVisibility(View.GONE);
 
         surface.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(SurfaceHolder holder) { preview.setSurfaceView(surface); playback.setSurface(holder.getSurface()); }
+            @Override public void surfaceCreated(SurfaceHolder holder) { preview.setSurfaceView(surface); playback.setSurface(holder.getSurface()); surfaceCycle.onHolderCreated(); }
             @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { preview.setSurfaceView(surface); }
-            @Override public void surfaceDestroyed(SurfaceHolder holder) { preview.setSurfaceView(null); playback.setSurface(null); }
+            @Override public void surfaceDestroyed(SurfaceHolder holder) { preview.setSurfaceView(null); playback.setSurface(null); surfaceCycle.onHolderDestroyed(); }
         });
 
         controls=new LinearLayout(this);
@@ -95,7 +98,7 @@ public final class PlayerActivity extends Activity {
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(0xc0000000);
         status.setPadding(16, 8, 16, 8);
-        status.setText("V1 C20.3-P · Web control is off · Select a local sample");
+        status.setText("V1 C20.3-S · Web control is off · Select a local sample");
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout row=new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
@@ -334,16 +337,19 @@ public final class PlayerActivity extends Activity {
         super.onResume();
         if(preview!=null) preview.setForeground(true);
         if(crossfade!=null) crossfade.setForeground(true);
+        if(surfaceCycle!=null) surfaceCycle.setForeground(true);
     }
 
     @Override protected void onPause() {
         if(crossfade!=null) crossfade.setForeground(false);
+        if(surfaceCycle!=null) surfaceCycle.setForeground(false);
         if(preview!=null) preview.setForeground(false);
         super.onPause();
     }
 
     @Override protected void onDestroy() {
         if(crossfade!=null) crossfade.close();
+        if(surfaceCycle!=null) surfaceCycle.close();
         if(preview!=null) preview.close();
         if (lan != null) lan.close();
         if (playback != null) playback.close();
