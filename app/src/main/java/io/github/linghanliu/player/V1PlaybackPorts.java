@@ -30,7 +30,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private final ArrayList<String> history=new ArrayList<>();
     private final PlaybackController.Listener listener=this::onNativeEvent;
     private boolean closed;
-    private long nextCommand, stateSeq, lastPlaybackId, committedPlayId;
+    private long nextCommand, stateSeq, lastPlaybackId;
     private final DeferredPlaybackEof eof=new DeferredPlaybackEof();
     private String committedEntry, targetEntry, failureStatus;
     private boolean pendingVisit, policyRefreshPending, adHoc, activeOnDemand;
@@ -108,7 +108,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                 if(closed) return;
                 cancelWork("Superseded by playback from a local file.");
                 eof.committed();eof.start();
-                adHoc=true; activeOnDemand=false; pendingVisit=false; targetEntry=null; committedEntry=null;committedPlayId=0;
+                adHoc=true; activeOnDemand=false; pendingVisit=false; targetEntry=null; committedEntry=null;
                 history.clear(); failureStatus=null;
                 PlaybackController.LoopMode loop=PlaybackController.LoopMode.NONE;
                 int imageDuration=StillPlaybackClock.DEFAULT_DURATION_MS;
@@ -258,12 +258,6 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         for(PlaylistPolicy.Entry e:conf.entries) if(e.id.equals(item.entryId)) { kind=e.media;break; }
         boolean image=kind==PlaylistPolicy.Media.STILL_IMAGE;
         if(image) {
-            PlaybackController.Snapshot displayed=playback.getState();
-            boolean animateStill=transition.action==PlaylistPolicy.Action.START &&
-                StillChangePolicy.allow(different,displayed.playId,committedPlayId,
-                    displayed.imageOutputReady && !displayed.blank);
-            android.util.Log.i("V1StillTransition","request-still outgoing="+displayed.mediaKind+
-                " phase="+displayed.phase+" animate="+animateStill);
             eof.start();
             cancelWork("Superseded by a new playback item.");
             adHoc=false;activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND;targetEntry=item.entryId;pendingVisit=true;consumeHistoryFrom=transition.consumeHistoryFrom;
@@ -276,7 +270,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                 } catch(IOException | RuntimeException invalid) {
                     held.close();throw invalid;
                 }
-            },animateStill);
+            },animate);
             if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);
             return;
         }
@@ -353,7 +347,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                     history.add(committedEntry);
                     if(history.size()>512) history.remove(0);
                 }
-                committedEntry=targetEntry;committedPlayId=event.snapshot.playId;
+                committedEntry=targetEntry;
                 pendingVisit=false;
             } else if(event.type==PlaybackController.EventType.ERROR && event.snapshot.phase==PlaybackController.Phase.ERROR) {
                 if(pendingVisit) {
