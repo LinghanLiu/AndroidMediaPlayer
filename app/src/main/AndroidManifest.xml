@@ -1,16 +1,27 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-feature android:name="android.software.leanback" android:required="false" />
-    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-    <application android:label="AndroidMediaPlayer V2.1 (test)" android:icon="@drawable/icon"
-        android:banner="@drawable/banner" android:allowBackup="false"
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-feature android:name="android.software.leanback" android:required="false"/>
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+    <application android:label="AndroidMediaPlayer V1 C22"
+        android:icon="@drawable/icon" android:banner="@drawable/banner"
+        android:allowBackup="false"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
-        <activity android:name=".PlayerActivity" android:exported="true"
-            android:screenOrientation="landscape" android:configChanges="keyboard|keyboardHidden|navigation|screenSize|orientation">
+        <meta-data android:name="android.content.APP_RESTRICTIONS" android:resource="@xml/web_management_restrictions"/>
+        <activity android:name=".PlayerActivity" android:exported="true" android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:configChanges="keyboard|keyboardHidden|navigation|screenSize|orientation">
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
             </intent-filter>
         </activity>
     </application>
 </manifest>
+
+
+
+
+
+

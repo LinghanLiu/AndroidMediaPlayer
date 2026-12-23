@@ -1,0 +1,293 @@
+{
+  "format_version": 1,
+  "branch": "archive/androidmediaplayer-development-20261223-public",
+  "snapshot_count": 46,
+  "distinct_trees": 46,
+  "latest_source_view": "AndroidMediaPlayer-v1-http-c221-direct-ip",
+  "snapshots": [
+    {
+      "name": "AndroidMediaPlayer-v1-http-c03",
+      "commit": "537d37c6cca4f76f7742cff6965419368b7fa076",
+      "source_files": 38,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c03-tls",
+      "commit": "3a33a6030dc0adb6c77fbb999b0847d96993d80a",
+      "source_files": 30,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c04",
+      "commit": "8856aa05c4443789622cc0f2798aac28754dd7cd",
+      "source_files": 48,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c05",
+      "commit": "d4f2910545b6d5ad33c32e8c5bd7b6377efd16e7",
+      "source_files": 53,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c06",
+      "commit": "401ba340bd80d789f2e82a6990d0270747b4f794",
+      "source_files": 48,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c07",
+      "commit": "b6379d2beb6d4f08b3740a22f891ab3aaa1b7e37",
+      "source_files": 37,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c08",
+      "commit": "db82106f6dbdb42581816813513fe8681249df91",
+      "source_files": 62,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c081",
+      "commit": "9428b88a30f1884363d8528ed5d3e1e58d34a90a",
+      "source_files": 46,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c09",
+      "commit": "d6d54f6ec01bd7a80e6d4c5eb403470d646a125d",
+      "source_files": 55,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c09d",
+      "commit": "b7f788d3402d83b060694f484a325af96588cf05",
+      "source_files": 68,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c10",
+      "commit": "dee7923c04291fa4f9f99fbac6bc2cf841a53ca4",
+      "source_files": 59,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c11",
+      "commit": "fad99946dba0425723d6d191899bca400adb0388",
+      "source_files": 74,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c12",
+      "commit": "d35e1ab18e384900cc6426eb0e4fad4186e7f372",
+      "source_files": 63,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c13",
+      "commit": "d17944872f5c11705d83bcd8edaa5b72bfc29932",
+      "source_files": 51,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c14",
+      "commit": "a3a4619e7ecb2954fc909e0253293f13eac158c8",
+      "source_files": 46,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c15",
+      "commit": "1f4f75a8d3faea914a8a63d870c0043343ffde04",
+      "source_files": 53,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c16",
+      "commit": "c169c2a8381bb13dae6ce8da216fa537c2c10a23",
+      "source_files": 58,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c17",
+      "commit": "93a4010f9dd4c0c172695e971083a529fc90443f",
+      "source_files": 61,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c171",
+      "commit": "f32f72efad39938a30b333f1a5d37a6530446167",
+      "source_files": 62,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c18",
+      "commit": "9c30a2a733ffcde4caa99fa23d3281b537a4f526",
+      "source_files": 47,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c18d",
+      "commit": "446ade5b75abae06dfa4592869a1faf323a6accc",
+      "source_files": 64,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c19",
+      "commit": "e6fc0f5e1fbf68a080269c13e53cc9ba1d793661",
+      "source_files": 63,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c20",
+      "commit": "69cd590f742382f3a869597bf15dd6effd613c46",
+      "source_files": 68,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c201",
+      "commit": "ddc1564fc98b996b177625babfcb854d4818eb97",
+      "source_files": 68,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c202",
+      "commit": "b8cd8eaf37a16a0c7b62bce32aa7222c52de50b1",
+      "source_files": 50,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c203p",
+      "commit": "5a770e78b418c65d74ef3812a65253e2a75d735f",
+      "source_files": 73,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c203s",
+      "commit": "9ef3579e8f458592444ec47b5a40a6a94c17714e",
+      "source_files": 66,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c203t",
+      "commit": "abb8d61a353a92b90f02ac2aac65873cca99a83c",
+      "source_files": 66,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c204",
+      "commit": "8db1033c3cfd64b0bf8691fb43b05097f26f6943",
+      "source_files": 74,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c20d",
+      "commit": "f1732501bec9b3041493635b308c142b2bbbd1f4",
+      "source_files": 46,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c21",
+      "commit": "54ec36b96a744e845f2ce035aca0a6f6595be378",
+      "source_files": 85,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c211",
+      "commit": "2372793dcd8475ad3a1769442cebde5cf138fcfb",
+      "source_files": 69,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c212-dev",
+      "commit": "f6b23080c75da997113d12c5a3e91d937c909f28",
+      "source_files": 53,
+      "profile": "Current device C21.2 Dev v36 (loopback-only maintenance); isolated Edge login verified on X98K."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c22",
+      "commit": "4515dc3f12baf47bb3f63c1254b1c4f715884c23",
+      "source_files": 59,
+      "profile": "C22 managed customer candidate; desktop regression only, not installed."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c22-direct-ip",
+      "commit": "22b234a3d25657452c1c38aedb030473d8cead05",
+      "source_files": 55,
+      "profile": "Earlier independent direct-IP source proposal; see build/snapshot status separately."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-c221-direct-ip",
+      "commit": "e0f20c6a53e9b5152319a2189a5250f9e61eb9fa",
+      "source_files": 53,
+      "profile": "C22.1 managed direct-IP candidate v37; desktop regression, not installed."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-demo",
+      "commit": "dfa2fd79cd67146aeca5adb512f2bc3edb3511ba",
+      "source_files": 48,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-http-session-lab",
+      "commit": "aa4bedcc3d79b40f6006bcfec0cda72ee33c08e5",
+      "source_files": 49,
+      "profile": "Session renewal isolated test workspace."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-https-ip-lab",
+      "commit": "197a7b004310b4f3b953ff23b7f7fee130aaf970",
+      "source_files": 48,
+      "profile": "Disposable live direct-IP TLS fixture, removed after test; not a customer application."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-syncgroup",
+      "commit": "8675393c51debcb2d2714f09ecf81e73c6d43982",
+      "source_files": 65,
+      "profile": "Multi-box synchronous playback prototype; not production-accepted."
+    },
+    {
+      "name": "AndroidMediaPlayer-v1-video-sync-m2",
+      "commit": "5dcaca478e3d10a9e0e1298e24b13597730df615",
+      "source_files": 60,
+      "profile": "Isolated video sync timing prototype; not true two-box acceptance."
+    },
+    {
+      "name": "AndroidMediaPlayer-v2",
+      "commit": "4e0bcb56bcbcb6df1fc76cd39457067c5ef4dac6",
+      "source_files": 35,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v2.1",
+      "commit": "b52459c9bbb3a0012babc5c25f1efb83d3a9d536",
+      "source_files": 50,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v2.3",
+      "commit": "df69f6654b9f1b229750fb5b312b7fee83f9b00b",
+      "source_files": 72,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v2.5",
+      "commit": "72a9cfff0ae4fe1a9c446e38bbade4f886f6d8f4",
+      "source_files": 50,
+      "profile": "Historical version or experiment; buildability not reverified during archival."
+    },
+    {
+      "name": "AndroidMediaPlayer-v2.6",
+      "commit": "4868b0c7ab5f79abdf92e565ddab24672cce2030",
+      "source_files": 56,
+      "profile": "GL mesh/AA experiment; not the currently installed player."
+    }
+  ],
+  "redactions": {
+    "lab_addresses": "Historic live addresses replaced with fictional examples in 192.168.77.0/24; examples are not deployment settings.",
+    "excluded_handoff_tests": [
+      "handoff/auth-fixture/C10AuthFixture.java",
+      "handoff/verify-direct-ip.py"
+    ],
+    "binary_dependencies": "Prebuilt native libraries, APKs, logs, signing files and test media are not part of this public archive."
+  }
+}

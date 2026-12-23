@@ -4,11 +4,11 @@ android {
     namespace 'io.github.linghanliu.player'
     compileSdk 36
     defaultConfig {
-        applicationId 'io.github.linghanliu.player.v26'
-        minSdk 23
+        applicationId 'io.github.linghanliu.player.v1httpc08'
+        minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName '0.2.6-x98k-bench'
+        versionCode 37
+        versionName '1.0.0-v1-http-c22.1-managed-ip'
         ndk { abiFilters 'arm64-v8a' }
     }
     androidResources { noCompress += 'mp4' }
@@ -16,11 +16,16 @@ android {
 }
 
 dependencies {
-    implementation 'androidx.graphics:graphics-core:1.0.4'
-    implementation 'androidx.annotation:annotation:1.9.1'
-    implementation 'androidx.media3:media3-exoplayer:1.11.1'
     implementation 'tv.danmaku.ijk.media:ijkplayer-java:0.8.8'
+    implementation 'com.yanzhenjie.apache:httpcore:4.4.16'
+    implementation 'com.google.code.gson:gson:2.13.2'
 
 
 }
+
+
+
+
+
+
 
