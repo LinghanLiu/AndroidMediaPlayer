@@ -26,7 +26,6 @@ import javax.net.ssl.SSLServerSocket;
 /** Factory-granted HTTPS server identity. Never prompts or changes platform/browser trust. */
 final class V1TlsCredential {
     private static final String SERVER_AUTH="1.3.6.1.5.5.7.3.1";
-    private static final int DNS_SAN=2, IP_ADDRESS_SAN=7;
 
     static final class Endpoint {
         final String host;
@@ -35,15 +34,8 @@ final class V1TlsCredential {
         String origin(int port) { return "https://"+host+":"+port; }
     }
 
-    static Endpoint openGranted(Context context,String host,String alias) throws GeneralSecurityException {
-        return openGrantedIdentity(context,canonicalHost(host),alias,DNS_SAN);
-    }
-
-    static Endpoint openGrantedPrivateIpv4(Context context,String host,String alias) throws GeneralSecurityException {
-        return openGrantedIdentity(context,canonicalPrivateIpv4(host),alias,IP_ADDRESS_SAN);
-    }
-
-    private static Endpoint openGrantedIdentity(Context context,String host,String alias,int sanType) throws GeneralSecurityException {
+    static Endpoint openGranted(Context context,String requestedHost,String alias) throws GeneralSecurityException {
+        final String host=canonicalEndpointHost(requestedHost);
         final PrivateKey key;
         final X509Certificate[] chain;
         try {
@@ -58,21 +50,13 @@ final class V1TlsCredential {
         if(key==null || key.getEncoded()!=null ||
                 !("RSA".equalsIgnoreCase(key.getAlgorithm()) || "EC".equalsIgnoreCase(key.getAlgorithm())))
             throw new GeneralSecurityException("A protected RSA or EC HTTPS identity is required.");
-        return serverIdentity(host,key,chain,sanType);
+        validateChain(chain);
+        if(!hasExactSan(chain[0],host))
+            throw new GeneralSecurityException("The saved server certificate does not match the HTTPS address.");
+        return server(host,key,chain);
     }
 
     static Endpoint server(String host,PrivateKey key,X509Certificate[] chain) throws GeneralSecurityException {
-        return serverIdentity(canonicalHost(host),key,chain,DNS_SAN);
-    }
-
-    static Endpoint serverPrivateIpv4(String host,PrivateKey key,X509Certificate[] chain) throws GeneralSecurityException {
-        return serverIdentity(canonicalPrivateIpv4(host),key,chain,IP_ADDRESS_SAN);
-    }
-
-    private static Endpoint serverIdentity(String host,PrivateKey key,X509Certificate[] chain,int sanType) throws GeneralSecurityException {
-        validateChain(chain);
-        if(!hasExactSan(chain[0],host,sanType))
-            throw new GeneralSecurityException("The saved certificate has no exact SAN for the selected HTTPS address.");
         SSLContext ssl=SSLContext.getInstance("TLS");
         ssl.init(new KeyManager[]{new SingleServerIdentity(key,chain)},null,null);
         return new Endpoint(host,new ModernServerSockets(ssl.getServerSocketFactory()));
@@ -109,6 +93,15 @@ final class V1TlsCredential {
         @Override public String chooseClientAlias(String[] types,Principal[] issuers,Socket socket) { return null; }
     }
 
+    static String canonicalEndpointHost(String requested) {
+        if(requested!=null && requested.matches("[0-9.]+")) {
+            InetAddress address=V1LanConfig.parsePrivate(requested);
+            if(address.isLoopbackAddress()) throw new IllegalArgumentException("Direct private LAN IPv4 is required.");
+            return address.getHostAddress();
+        }
+        return canonicalHost(requested);
+    }
+
     static String canonicalHost(String value) {
         if(value==null || !value.equals(value.trim()) || value.length()>253)
             throw new IllegalArgumentException("A certificate hostname is required.");
@@ -123,22 +116,20 @@ final class V1TlsCredential {
         return host;
     }
 
-    static String canonicalPrivateIpv4(String value) {
-        InetAddress address=V1LanConfig.parsePrivate(value);
-        if(address.isLoopbackAddress() || !address.getHostAddress().equals(value))
-            throw new IllegalArgumentException("An exact RFC1918 private IPv4 address is required.");
-        return address.getHostAddress();
-    }
-
-    private static boolean hasExactSan(X509Certificate cert,String host,int sanType) throws GeneralSecurityException {
+    static boolean hasExactSan(X509Certificate cert,String host) throws GeneralSecurityException {
         Collection<List<?>> alternatives=cert.getSubjectAlternativeNames();
         if(alternatives==null) return false;
+        boolean numeric=host.matches("[0-9.]+");
         for(List<?> alt : alternatives) {
-            if(alt.size()<2 || !Integer.valueOf(sanType).equals(alt.get(0)) || !(alt.get(1) instanceof String)) continue;
-            String name=(String)alt.get(1);
-            // Type-7 SAN strings are the X509Certificate API's textual form of iPAddress.
-            // Never resolve names, accept a numerical dNSName, or fall back to the CN.
-            if(sanType==IP_ADDRESS_SAN ? host.equals(name) : host.equalsIgnoreCase(name)) return true;
+            if(alt.size()<2) continue;
+            Object kind=alt.get(0), value=alt.get(1);
+            if(!numeric && Integer.valueOf(2).equals(kind) && value instanceof String &&
+                    host.equalsIgnoreCase((String)value)) return true;
+            if(numeric && Integer.valueOf(7).equals(kind)) {
+                if(value instanceof String && host.equals(value)) return true;
+                if(value instanceof byte[] && java.util.Arrays.equals((byte[])value,
+                    V1LanConfig.parsePrivate(host).getAddress())) return true;
+            }
         }
         return false;
     }

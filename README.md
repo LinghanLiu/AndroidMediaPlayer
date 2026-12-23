@@ -1,6 +1,6 @@
-# AndroidMediaPlayer C22 managed web-control candidate
+# AndroidMediaPlayer C22.1 direct LAN managed web-control candidate
 
-This separate build uses the C21.1 application ID with version code 35. Do not deploy it as a
+This separate build uses the C21.1 application ID with version code 37. Do not deploy it as a
 replacement for the box's current Windows development bridge: the customer build has no manual
 PKCS#12 picker, IP/peer/host input, or Windows loopback HTTP listener. The player and management authorization remain unchanged. Deliberate browser activity renews the
 60-minute idle timeout, with an eight-hour cap; passive status refresh does not keep it signed in. The local **Web control** dialog is independent of the playback
@@ -44,3 +44,17 @@ A root CA/production hostname, deployment DNS, factory KeyChain grant and genuin
 seed have not been verified for the current X98K. Until those are available, an unmanaged box
 correctly remains off; an APK build or isolated TLS test is not product acceptance. No device/OS
 boot-launch change is included; listener autostarts when Android starts the player app.
+
+## Direct IP mode
+
+Set the managed policy web_https_address_mode to ip (no hostname field). The app automatically
+uses the device's active approved private LAN IPv4 as the HTTPS host and advertises
+https://DEVICE_LAN_IP:8083. The already granted certificate must have an exact IPv4 subject
+alternative name for that local address. If DHCP moves the box to another address the old
+certificate must not be used: the listener remains closed until factory provisioning rotates
+the certificate or restores the approved DHCP reservation. DNS mode remains supported but
+does not affect direct IP mode.
+
+A private IP cannot rely on ordinary public CA issuance. A managed customer client must
+already trust the issuer. Do not use browser warning overrides, import a root on customers'
+behalf without approval, disable certificate verification, or switch to cleartext HTTP.
