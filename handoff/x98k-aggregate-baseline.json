@@ -1,0 +1,13 @@
+{
+  "scope": "read-only aggregate from app-owned debug sandboxes; no content, device user media names, or credentials retrieved",
+  "canonicalAppId": "io.github.linghanliu.player.v1httpc08",
+  "canonicalCurrentVersionCode": 10,
+  "canonicalUpcomingVersionCode": 11,
+  "managedRoot": "files/amp-v1-store/media",
+  "archives": [
+    {"label":"C02", "package":"io.github.linghanliu.player.v1httpdemo", "payloadCount":3, "payloadBytes":44273607, "playlistRevision":2, "settingsRevision":null},
+    {"label":"C04", "package":"io.github.linghanliu.player.v1httpc04", "payloadCount":0, "payloadBytes":0, "playlistRevision":4, "settingsRevision":2},
+    {"label":"C07", "package":"io.github.linghanliu.player.v1httpc06", "payloadCount":4, "payloadBytes":91718080, "playlistRevision":4, "settingsRevision":2},
+    {"label":"C08.1", "package":"io.github.linghanliu.player.v1httpc08", "payloadCount":0, "payloadBytes":0, "playlistRevision":2, "settingsRevision":2}
+  ]
+}
