@@ -90,7 +90,11 @@
     if (!login) value=await readJson();
     if (epoch !== model.epoch) throw new HttpError(0, '会话已变更，请重试。');
     if (res.status === 401 && path !== '/session' && !model.loginPending) lock(model.signedIn === true ? '管理会话已过期，请重新登录。' : '请登录后使用管理功能。');
-    if (!res.ok) throw new HttpError(res.status, value?.error?.message || '设备返回 HTTP ' + res.status);
+    if (!res.ok) {
+      const httpError = new HttpError(res.status, value?.error?.message || '设备返回 HTTP ' + res.status);
+      httpError.code = value?.error?.code;
+      throw httpError;
+    }
     return {value, etag:res.headers.get('ETag')};
   }
   function fail(id, error, fallback) {
@@ -133,6 +137,18 @@
     $('playlist').hidden = !signedIn || model.page !== '/playlist';
     $('logout').hidden = !signedIn;
   }
+  let lastForegroundActivity = -Infinity;
+  function renewOnForegroundActivity(event) {
+    // Passive status/preview polling and script-generated input never signal user activity.
+    if (!event.isTrusted || event.repeat || document.hidden || model.signedIn !== true || model.loginPending) return;
+    const time = performance.now();
+    if (time - lastForegroundActivity < 60000) return;
+    lastForegroundActivity = time;
+    void request('/session/activity','POST').catch(() => {});
+  }
+  for (const type of ['pointerdown','keydown','wheel'])
+    document.addEventListener(type,renewOnForegroundActivity,{passive:true});
+
   function unlock() {
     if (model.signedIn === false) model.epoch++;
     model.signedIn = true;
@@ -148,7 +164,6 @@
     if (loginButton.disabled || model.loginPending || model.signedIn===true) return;
     let username = $('username').value;
     let password = $('password').value;
-    $('username').value = '';
     $('password').value = '';
     if (!username || !password) return;
     loginButton.disabled = true;
@@ -163,15 +178,18 @@
       const {value} = await pending;
       if (submitEpoch!==model.epoch) return;
       if (value?.authenticated !== true) throw new Error('session response');
+      $('username').value = '';
       unlock();
       authenticated=true;
       notice('authMessage','');
     } catch (error) {
       if (submitEpoch!==model.epoch) return;
       visibility();
-      const authFailure = error.status === 400 || error.status === 401 || error.status === 403;
+      const authFailure = error.status === 401 && error.code === 'invalid_credentials';
       const message=authFailure?'用户名或密码不正确，请重试。':
-        error.status===503?'服务暂忙，请重试。':
+        error.status===403?'此连接无法登录，请检查设备管理页面。':
+        error.status===503?'服务暂忙，请稍候再试。':
+        error.status===400?'登录信息未能提交，请检查后重试。':
         error.kind==='timeout'?'等待登录响应超过 45 秒，请重试。':
         error.kind==='network'?'无法连接管理服务，请检查连接后重试。':
         '未收到有效的登录响应，请重试。';

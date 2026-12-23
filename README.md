@@ -1,20 +1,14 @@
-# AndroidMediaPlayer V1 C06 independent control candidate
+# C21.2 Dev, version code 36
 
-Windows checkout for `io.github.linghanliu.player.v1httpc06`, 1.0.0-v1-http-c06 (versionCode 7). Never updates C04, C05, or the production package. No package migration across Android application IDs. Valid pre-existing custom credentials within C06's own private preferences are adopted without resetting or replacing the verifier.
+Development-only forward update of C21.1, not the separate C22 customer candidate.
+Only change besides build/label metadata is the verified browser idle session patch: deliberate
+foreground use renews the existing idle timeout; passive refresh does not; cap is eight hours.
 
-## Ordinary localhost sign-in
-
-- No listener or credential initializer starts at app launch. Android Web account > Start Windows localhost control explicitly opens the normal management site on exact Android IPv4 127.0.0.1:8082. Ordinary media, playlist, settings and playback routes require the usual authenticated session. A fresh C06 local app accepts the requested built-in sign-in immediately; no setup cookie, special route, forced password change or cumulative account failure lock.
-- Use a separately authorized Windows host-local forward with **exact IPv4 127.0.0.1:8082**, preferably through a trusted USB ADB connection. Windows should verify local address equals 127.0.0.1 and should not publish that port to any interface. Android cannot distinguish a Windows-forwarded request from another process on the same Android device that can reach loopback. Treat the device and Windows host as trusted, do not publish this bridge, and close the listener/forward when finished. C04 port 8080 belongs to C04 and must not be changed by this test.
-- A real username/password remains optional on localhost: Android Web account > Set or change the local account. The 12–128-character user password uses the established PBKDF2 verifier. Saving a custom account closes the listener and invalidates old sessions; explicitly re-open localhost and use the new credentials. Fresh local default verifier is built off the UI thread and is never persisted.
-- Real LAN remains separately opt-in, HTTPS-only, exact private bind address and exact admitted peer, owner-supplied PKCS#12, trusted SAN/origin. No LAN listener for the built-in account or matching imported verifier; there is no fallback. Loss/partial/corrupt/uncertain custom credential state fails closed rather than falling back to the initial account. No automatic LAN or APK startup changes.
-- Basic volume/list policies, media storage/lease and capped PixelCopy preview inherit C04. The C06 web asset change removes incorrect login-lock language and does not add credential prefill. Real X98K C06 playback and browser acceptance are not inferred from builds or desktop tests.
-
-## Proposed physical acceptance (new user authorization required)
-
-1. Recheck immutable APK SHA/package, current foreground and listeners; snapshot authorized C04/official package and output config. Install only C06, keep C04 data and its Windows/Android port 8080 unchanged. Verify no default C06 networking.
-2. Start Windows localhost control in C06 and independently verify Android listening bind, a Windows localhost-only bridge on 8082, and same 8082 on the box's private LAN IP inaccessible. Confirm separate C04 endpoint not replaced.
-3. In a Windows browser, sign into the normal site directly on 8082 using the initial credentials. Check no first-setup page, prompt, or required change. Same session must show authorized state and accept an ordinary control; anonymous protected requests remain 401.
-4. Perform sequential wrong sign-ins then correct sign-in from the same localhost browser and show no cumulative lock; measure usual latency independently. In protocol checks label any existing bounded service overload separately from credential failures. Verify logout invalidates the session.
-5. Verify explicit LAN-start attempt fails when using the initial account without opening a LAN listener. Optionally change to an approved disposable custom password through normal native UI; no re-enable automatically, then re-open local and verify the old password fails and the custom one succeeds. Record aggregate outcomes only and never log chosen secret.
-6. End the window according to the user's foreground preference. Close only the C06 test bridge/listener if not needed and verify C04/production data and ports unchanged.
+The playback, media/playlist storage, app ID, and Windows bridge continue unchanged.
+The same Android Web account menu explicitly starts the exact localhost listener on
+127.0.0.1:8083, normally reached at http://127.0.0.1:8083/ on the existing Windows bridge.
+App update stops the old process. After install, launch the player and start the listener again
+using the existing Android menu; neither the ADB forward nor the Windows port need to be changed.
+Existing process-local sessions are not carried across process restart; normal login remains.
+No auto-start, new LAN exposure, or auth bypass. Never install over the test box from this branch
+without coordinating the device run. The C22 customer candidate is not changed by this branch.
