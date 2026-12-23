@@ -1,4 +1,0 @@
-Frozen candidate: root handoff for independent AndroidMediaPlayer-v1-http-demo only.
-Files under production/java go to application source packages; production/assets goes to app assets.
-Resolve com.yanzhenjie.apache:httpcore:4.4.16 and com.google.code.gson:gson:2.13.2 from Maven Central using the existing pinned configuration; no vendored binaries in this archive.
-Do not replace the production APK. No hardware verification implied.

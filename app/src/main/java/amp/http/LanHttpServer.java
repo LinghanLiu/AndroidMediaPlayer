@@ -31,11 +31,17 @@ public final class LanHttpServer implements Closeable {
                 || workers<2 || workers>32 || idleMs<1000 || requestDeadlineMs<idleMs)
             throw new IllegalArgumentException("Explicit bind address and bounded connection limits required");
         this.routes=Objects.requireNonNull(routes);
+        if(routes.requiresFactoryLoopback() && !"127.0.0.1".equals(address.getHostAddress()))
+            throw new IllegalArgumentException("Factory account listener must bind exactly to 127.0.0.1.");
         this.idleMs=idleMs; this.requestDeadlineMs=requestDeadlineMs;
         this.workers=new ThreadPoolExecutor(workers,workers,0,TimeUnit.MILLISECONDS,new SynchronousQueue<Runnable>());
         deadlines.setRemoveOnCancelPolicy(true);
         listener=Objects.requireNonNull(factory).createServerSocket();
         scheme=listener instanceof SSLServerSocket ? "https" : "http";
+        if(!routes.supportsScheme(scheme)) {
+            close();
+            throw new IllegalArgumentException("Password login requires a configured HTTPS server socket except for an explicit test fixture.");
+        }
         try { listener.bind(new InetSocketAddress(address,port),workers*2); }
         catch(IOException e) { close(); throw e; }
         Thread acceptor=new Thread(this::accept,"AMP-http-listener");
