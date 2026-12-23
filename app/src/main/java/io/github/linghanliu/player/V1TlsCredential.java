@@ -1,5 +1,7 @@
 package io.github.linghanliu.player;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -48,7 +50,9 @@ final class V1TlsCredential {
             if(numeric && !host.equals(binding.getHostAddress()))
                 throw new IllegalArgumentException("The HTTPS IP must match the explicitly assigned listener IP.");
             KeyStore source=KeyStore.getInstance("PKCS12");
-            source.load(new Limited(p12),password);
+            byte[] bytes=boundedRead(p12);
+            try { source.load(new ByteArrayInputStream(bytes),password); }
+            finally { Arrays.fill(bytes,(byte)0); }
             PrivateKey key=null;
             Certificate[] chain=null;
             for(Enumeration<String> ids=source.aliases();ids.hasMoreElements();) {
@@ -151,24 +155,16 @@ final class V1TlsCredential {
         // Browser trust is independent: platform/client certificates are not installed or altered here.
     }
 
-    private static final class Limited extends InputStream {
-        private final InputStream source;
-        private int accepted;
-        Limited(InputStream source) { this.source=source; }
-        @Override public int read() throws IOException {
-            int value=source.read();
-            if(value>=0 && ++accepted>MAX_BYTES) throw new IOException("PKCS#12 exceeds the 1 MiB import limit.");
-            return value;
-        }
-        @Override public int read(byte[] bytes,int offset,int count) throws IOException {
-            if(count==0) return 0;
-            int actual=source.read(bytes,offset,Math.min(count,MAX_BYTES+1-accepted));
-            if(actual>0 && (accepted+=actual)>MAX_BYTES)
-                throw new IOException("PKCS#12 exceeds the 1 MiB import limit.");
-            return actual;
-        }
+    private static byte[] boundedRead(InputStream source) throws IOException {
+        byte[] part=new byte[16384];
+        try(ByteArrayOutputStream out=new ByteArrayOutputStream()) {
+            for(int read;(read=source.read(part))!=-1;) {
+                if(out.size()+read>MAX_BYTES) throw new IOException("PKCS#12 exceeds the 1 MiB import limit.");
+                out.write(part,0,read);
+            }
+            return out.toByteArray();
+        } finally { Arrays.fill(part,(byte)0); }
     }
-
     private static final class ModernServerSockets extends ServerSocketFactory {
         private final ServerSocketFactory delegate;
         ModernServerSockets(ServerSocketFactory delegate) { this.delegate=delegate; }
@@ -202,3 +198,4 @@ final class V1TlsCredential {
         }
     }
 }
+

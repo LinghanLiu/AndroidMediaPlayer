@@ -9,6 +9,7 @@ import android.text.method.PasswordTransformationMethod;
 import java.util.Arrays;
 import android.widget.EditText;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -24,6 +25,7 @@ import android.widget.TextView;
 /** Direct SurfaceView demo and an on-device local-format test entry. */
 public final class PlayerActivity extends Activity {
     private static final int PICK_MEDIA = 1401;
+    private static final int PICK_TLS = 1402;
     private PlaybackController playback;
     private V1HttpHost lan;
     private TextView status;
@@ -111,17 +113,74 @@ public final class PlayerActivity extends Activity {
     }
 
     private void showWebManagement() {
-        String[] alternatives={"Set or change the local account", "Start disposable localhost test", "Stop the web test"};
+        String[] alternatives={"Set or change the local account", "Import server PKCS#12 for HTTPS", "Start disposable localhost test", "Stop the web listener"};
         new AlertDialog.Builder(this).setTitle("Web management")
             .setItems(alternatives,(dialog,which) -> {
                 if(which==0) showAccountSetup();
-                else if(which==1) new AlertDialog.Builder(this)
+                else if(which==1) selectServerIdentity();
+                else if(which==2) new AlertDialog.Builder(this)
                     .setTitle("Local web test only")
                     .setMessage("Bind only to 127.0.0.1:8080 and accept only the local peer. Use a disposable account. Do not use your usual credentials; live LAN needs trusted HTTPS. The test is off after the app closes.")
                     .setPositiveButton("Start local test",(d,w) -> lan.startLocalTest(status::setText))
                     .setNegativeButton("Cancel",null).show();
                 else lan.disable(status::setText);
             }).setNegativeButton("Close",null).show();
+    }
+
+    private void selectServerIdentity() {
+        Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*"); // Kiosk document providers can label .p12 as octet-stream.
+        try { startActivityForResult(intent,PICK_TLS); }
+        catch (android.content.ActivityNotFoundException absent) { status.setText("No Android document picker is installed."); }
+    }
+
+    private void showTlsSetup(Uri document) {
+        LinearLayout fields=new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(24,8,24,8);
+        TextView note=new TextView(this);
+        note.setText("Use the provisioned PKCS#12 and trust its issuing chain on the authorized client before browsing. No certificate or password is stored; re-import at the next launch.");
+        fields.addView(note);
+        EditText binding=inputField("This device's assigned private IPv4");
+        EditText peer=inputField("Exact management client IPv4");
+        EditText host=inputField("Exact certificate DNS name or IPv4 (SAN)");
+        EditText pass=maskedField("PKCS#12 passphrase");
+        fields.addView(binding);
+        fields.addView(peer);
+        fields.addView(host);
+        fields.addView(pass);
+        TextView feedback=new TextView(this);
+        feedback.setTextColor(Color.rgb(180,32,32));
+        fields.addView(feedback);
+        AlertDialog dialog=new AlertDialog.Builder(this)
+            .setTitle("Provisioned HTTPS listener")
+            .setView(fields).setPositiveButton("Start HTTPS",null)
+            .setNegativeButton("Cancel",null).create();
+        dialog.setOnDismissListener(d -> pass.getText().clear());
+        dialog.show();
+        if(dialog.getWindow()!=null) dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if(binding.length()==0 || peer.length()==0 || host.length()==0 || pass.length()==0 || pass.length()>256) {
+                feedback.setText("All four fields are required. The passphrase may have at most 256 characters.");
+                return;
+            }
+            char[] secret=readChars(pass.getText());
+            status.setText("Checking the supplied HTTPS server identity…");
+            lan.startProvisionedTls(document,binding.getText().toString(),peer.getText().toString(),
+                                     host.getText().toString(),secret,status::setText);
+            dialog.dismiss();
+        });
+    }
+
+    private EditText inputField(String label) {
+        EditText field=new EditText(this);
+        field.setHint(label);
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+        field.setSaveEnabled(false);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        return field;
     }
 
     private void showAccountSetup() {
@@ -210,6 +269,8 @@ public final class PlayerActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request == PICK_MEDIA && result == RESULT_OK && data != null && data.getData() != null)
             lan.operatorOpen(data.getData().toString(), mode);
+        if (request == PICK_TLS && result == RESULT_OK && data != null && data.getData() != null)
+            showTlsSetup(data.getData());
     }
 
     private void togglePause() {
@@ -243,6 +304,7 @@ public final class PlayerActivity extends Activity {
         super.onDestroy();
     }
 }
+
 
 
 

@@ -2,6 +2,7 @@ package io.github.linghanliu.player;
 
 import android.content.Context;
 import android.os.Handler;
+import android.net.Uri;
 import android.os.Looper;
 import androidmediaplayer.playlist.MediaPlaylistStore;
 import amp.http.LanHttpServer;
@@ -23,7 +24,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import javax.net.ServerSocketFactory;
 
-/** Activity-scoped C03 host. The first candidate explicitly enables only a disposable loopback lab. */
+/** Activity-scoped C03 host. Provisioned TLS and explicit disposable loopback are separate modes. */
 final class V1HttpHost implements AutoCloseable {
     interface Feedback { void report(String message); }
 
@@ -90,6 +91,46 @@ final class V1HttpHost implements AutoCloseable {
         });
     }
 
+    /** Use only a local system-picker grant. The password char[] and file are never persisted. */
+    void startProvisionedTls(Uri selected,String local,String peer,String host,char[] password,Feedback feedback) {
+        if(closed) { Arrays.fill(password,'\0'); return; }
+        try {
+            background.execute(() -> {
+                try {
+                    if(closed) return;
+                    if(selected==null || !"content".equals(selected.getScheme()))
+                        throw new IllegalArgumentException("Select the supplied PKCS#12 from Android's document picker.");
+                    PasswordAccount account=V1LanConfig.readAccount(context);
+                    V1LanConfig config=V1LanConfig.create(local,peer,account,true);
+                    V1TlsCredential.Endpoint identity;
+                    try(InputStream stream=context.getContentResolver().openInputStream(selected)) {
+                        if(stream==null) throw new IOException("The selected certificate file could not be read.");
+                        identity=V1TlsCredential.load(stream,password,host,config.binding);
+                    }
+                    if(closed) return;
+                    ensurePorts();
+                    String origin=identity.origin(V1LanConfig.PORT);
+                    String permitted=config.peer.getHostAddress();
+                    Routes.Config configuration=new Routes.Config(Collections.singleton(origin),
+                        permitted::equals,config.account,V1LanConfig.MAX_UPLOAD_BYTES,1,60L*60*1000);
+                    closeServer();
+                    server=new LanHttpServer(new Routes(new NotifyingPorts(ports,playerPorts),configuration),
+                        config.binding,V1LanConfig.PORT,4,10_000,300_000,identity.factory);
+                    if(closed) { closeServer(); return; }
+                    report(feedback,"Provisioned HTTPS: " + origin + " · permitted " + permitted);
+                } catch(IllegalArgumentException | IllegalStateException e) {
+                    report(feedback,e.getMessage());
+                } catch(GeneralSecurityException e) {
+                    report(feedback,"HTTPS identity rejected. Verify the PKCS#12 password, exact SAN, dates and server chain. No HTTP fallback.");
+                } catch(IOException | SecurityException e) {
+                    report(feedback,"HTTPS did not start. Check the certificate file, binding IP and port. No HTTP fallback.");
+                } finally { Arrays.fill(password,'\0'); }
+            });
+        } catch(RejectedExecutionException e) {
+            Arrays.fill(password,'\0');
+        }
+    }
+
     void disable(Feedback feedback) {
         if(closed) return;
         background.execute(() -> {
@@ -99,12 +140,7 @@ final class V1HttpHost implements AutoCloseable {
     }
     private void bootLocalTest(V1LanConfig v,Feedback feedback) throws IOException {
         if(closed) return;
-        if(playerPorts==null) {
-            MediaPlaylistStore store=new MediaPlaylistStore(new File(context.getFilesDir(),"amp-v1-store"),
-                    V1LanConfig.MAX_UPLOAD_BYTES,V1LanConfig.STORAGE_QUOTA_BYTES);
-            playerPorts=new V1PlaybackPorts(store,playback);
-            ports=new StorePlayerPorts(store,playerPorts,this::asset);
-        }
+        ensurePorts();
         if(v.tls || !v.binding.isLoopbackAddress() || !v.peer.isLoopbackAddress())
             throw new IllegalArgumentException("This candidate only supports the disposable local lab.");
         String permitted=v.peer.getHostAddress();
@@ -115,6 +151,15 @@ final class V1HttpHost implements AutoCloseable {
                 v.binding,V1LanConfig.PORT,4,10_000,300_000,ServerSocketFactory.getDefault());
         if(closed) { closeServer(); return; }
         report(feedback,"Disposable local web test: " + v.origin + " · localhost only");
+    }
+
+    private void ensurePorts() throws IOException {
+        if(playerPorts==null) {
+            MediaPlaylistStore store=new MediaPlaylistStore(new File(context.getFilesDir(),"amp-v1-store"),
+                    V1LanConfig.MAX_UPLOAD_BYTES,V1LanConfig.STORAGE_QUOTA_BYTES);
+            playerPorts=new V1PlaybackPorts(store,playback);
+            ports=new StorePlayerPorts(store,playerPorts,this::asset);
+        }
     }
 
     private StorePlayerPorts ports;
@@ -176,5 +221,6 @@ final class V1HttpHost implements AutoCloseable {
         @Override public Routes.Response asset(String path) { return d.asset(path); }
     }
 }
+
 
 
