@@ -30,6 +30,27 @@ final class V1StillSurface extends SurfaceView implements SurfaceHolder.Callback
         return expected!=null && expected==bitmap && retainedForTransition;
     }
 
+    /** Incoming fade only. Decode bounds already limit this one-time source-sized allocation. */
+    static Bitmap opaqueAgainstBlack(Bitmap source) {
+        if(!source.hasAlpha()) return source;
+        Bitmap opaque=null;
+        try {
+            Bitmap.Config cfg=source.getConfig()==Bitmap.Config.RGBA_F16
+                    ? Bitmap.Config.RGBA_F16 : Bitmap.Config.ARGB_8888;
+            android.graphics.ColorSpace space=source.getColorSpace();
+            opaque=space==null ? Bitmap.createBitmap(source.getWidth(),source.getHeight(),cfg) :
+                Bitmap.createBitmap(source.getWidth(),source.getHeight(),cfg,false,space);
+            Canvas c=new Canvas(opaque);
+            c.drawColor(Color.BLACK);
+            c.drawBitmap(source,null,new RectF(0,0,source.getWidth(),source.getHeight()),null);
+            opaque.setHasAlpha(false);
+            return opaque;
+        } catch(RuntimeException | OutOfMemoryError failure) {
+            if(opaque!=null) opaque.recycle();
+            return source; // keep normal rendering available; caller skips blending alpha sources
+        }
+    }
+
     static final class PostedFrame {
         final Bitmap bitmap;
         final int width,height;
@@ -44,6 +65,19 @@ final class V1StillSurface extends SurfaceView implements SurfaceHolder.Callback
         void draw(Canvas canvas,Paint paint) {
             canvas.drawColor(Color.BLACK);
             canvas.drawBitmap(bitmap,null,destination,paint);
+        }
+        void drawReveal(Canvas c,Paint paint,int alpha) {
+            if(alpha<=0 || bitmap.hasAlpha()) return;
+            // Integer placement, disjoint regions: every output pixel is blended exactly once.
+            paint.setColor(Color.BLACK);
+            paint.setAlpha(alpha);
+            float l=destination.left,t=destination.top,r=destination.right,b=destination.bottom;
+            if(t>0) c.drawRect(0,0,width,t,paint);
+            if(b<height) c.drawRect(0,b,width,height,paint);
+            if(l>0) c.drawRect(0,t,l,b,paint);
+            if(r<width) c.drawRect(r,t,width,b,paint);
+            c.drawBitmap(bitmap,null,destination,paint);
+            paint.setAlpha(255);
         }
     }
     private Runnable framePosted, surfaceChanged;

@@ -75,18 +75,21 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
     }
 
     @Override public boolean revealStill(Bitmap image,boolean fill,Runnable opaque) {
-        if(closed || !foreground || plane.getWidth()<=0 || plane.getHeight()<=0) return false;
+        if(closed || !foreground || image.hasAlpha() ||
+                plane.getWidth()<=0 || plane.getHeight()<=0) return false;
         cut();
         revealingStill=true;
         plane.frame=new V1StillSurface.PostedFrame(image,plane.getWidth(),plane.getHeight(),fill);
-        plane.setAlpha(0f);
+        plane.revealAlpha=0;
+        plane.setAlpha(1f);
         plane.setVisibility(View.VISIBLE);plane.invalidate();
         preview.setTransitionActive(true);
         final long epoch=visualEpoch, began=SystemClock.uptimeMillis();
         fadeStep=() -> {
             if(epoch!=visualEpoch || !foreground) return;
             float alpha=Math.min(1f,(SystemClock.uptimeMillis()-began)/(float)FADE_MS);
-            plane.setAlpha(alpha);
+            plane.revealAlpha=Math.round(alpha*255f);
+            plane.invalidate();
             if(alpha<1f) plane.postOnAnimation(fadeStep);
             else {
                 // Leave alpha=1 through the normal still Surface handoff.
@@ -152,7 +155,7 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
         fadePending=incomingVideo=videoFirstFrame=revealingStill=false;
         readyDeadline=0;
         boolean hadFrame=plane.frame!=null;
-        plane.frame=null;
+        plane.frame=null;plane.revealAlpha=-1;
         hidePlane();
         plane.setAlpha(1f);
         plane.invalidate();
@@ -166,6 +169,7 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
 
     static final class Plane extends View {
         V1StillSurface.PostedFrame frame;
+        int revealAlpha=-1;
         private final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
 
         Plane(Context context) {super(context);}
@@ -173,7 +177,9 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
         @Override protected void onDraw(Canvas c) {
             super.onDraw(c);
             V1StillSurface.PostedFrame f=frame;
-            if(f!=null && f.matches(getWidth(),getHeight())) f.draw(c,paint);
+            if(f==null || !f.matches(getWidth(),getHeight())) return;
+            if(revealAlpha>=0) f.drawReveal(c,paint,revealAlpha);
+            else f.draw(c,paint);
         }
     }
 }
