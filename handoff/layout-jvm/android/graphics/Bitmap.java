@@ -1,1 +1,0 @@
-package android.graphics; public class Bitmap {public enum Config{ARGB_8888} int n; boolean rec;private Bitmap(int w,int h){n=w*h*4;} public static Bitmap createBitmap(int w,int h,Config c){return new Bitmap(w,h);} public int getAllocationByteCount(){return n;}public void recycle(){if(rec) throw new AssertionError("double recycle");rec=true;} }
