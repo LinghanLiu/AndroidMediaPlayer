@@ -15,18 +15,26 @@ import java.util.Objects;
 /** Installer policy contains references and scope, never passwords or private keys. */
 final class V1LanTlsSettings {
     static final String HOST="web_https_hostname";
+    static final String PRIVATE_IPV4="web_https_use_private_ipv4";
     static final String KEY="web_https_key_alias";
     static final String PEER="web_https_control_peer";
     static final String SUBNET="web_https_control_subnet";
     static final String INITIAL_USER="web_initial_admin_username";
     static final String INITIAL_VERIFIER="web_initial_admin_verifier";
     final String host,alias;
+    final boolean privateIpv4;
     final Scope scope;
     final String initialUser,initialVerifier;
 
     V1LanTlsSettings(String host,String alias,String peer,String subnet,String initialUser,String initialVerifier) {
-        this.host=V1TlsCredential.canonicalHost(host);
-        if(this.host.matches("[0-9.]+")) throw new IllegalArgumentException("A trusted DNS hostname is required.");
+        this(host,false,alias,peer,subnet,initialUser,initialVerifier);
+    }
+
+    V1LanTlsSettings(String host,boolean privateIpv4,String alias,String peer,String subnet,String initialUser,String initialVerifier) {
+        this.privateIpv4=privateIpv4;
+        if(privateIpv4 && host!=null && !host.isEmpty())
+            throw new IllegalArgumentException("Choose one managed HTTPS endpoint identity mode.");
+        this.host=privateIpv4 ? null : V1TlsCredential.canonicalHost(host);
         if(alias==null || !alias.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,79}"))
             throw new IllegalArgumentException("The granted HTTPS key alias is invalid.");
         this.alias=alias;
@@ -39,8 +47,12 @@ final class V1LanTlsSettings {
         RestrictionsManager restrictions=context.getSystemService(RestrictionsManager.class);
         if(restrictions==null) return null;
         Bundle state=restrictions.getApplicationRestrictions();
-        if(state==null || !state.containsKey(HOST) && !state.containsKey(KEY) && !state.containsKey(PEER) && !state.containsKey(SUBNET)) return null;
-        return new V1LanTlsSettings(state.getString(HOST),state.getString(KEY),state.getString(PEER),state.getString(SUBNET),
+        if(state==null || !state.containsKey(HOST) && !state.containsKey(PRIVATE_IPV4) &&
+                !state.containsKey(KEY) && !state.containsKey(PEER) && !state.containsKey(SUBNET)) return null;
+        Object mode=state.get(PRIVATE_IPV4);
+        if(state.containsKey(PRIVATE_IPV4) && !(mode instanceof Boolean))
+            throw new IllegalArgumentException("The managed private-IPv4 flag must be boolean.");
+        return new V1LanTlsSettings(state.getString(HOST),Boolean.TRUE.equals(mode),state.getString(KEY),state.getString(PEER),state.getString(SUBNET),
             state.getString(INITIAL_USER),state.getString(INITIAL_VERIFIER));
     }
 
@@ -78,11 +90,16 @@ final class V1LanTlsSettings {
         return true;
     }
     boolean sameAs(V1LanTlsSettings other) {
-        return other!=null && host.equals(other.host) && alias.equals(other.alias) && scope.identity.equals(other.scope.identity) &&
+        return other!=null && privateIpv4==other.privateIpv4 && Objects.equals(host,other.host) &&
+            alias.equals(other.alias) && scope.identity.equals(other.scope.identity) &&
             Objects.equals(initialUser,other.initialUser) && Objects.equals(initialVerifier,other.initialVerifier);
     }
 
-    String bindingKey(String bind) { return host+"|"+alias+"|"+scope.identity+"|"+bind; }
+    String identityFor(String bind) { return privateIpv4 ? V1TlsCredential.canonicalPrivateIpv4(bind) : host; }
+
+    String bindingKey(String bind) {
+        return (privateIpv4 ? "ip|" : "dns|")+identityFor(bind)+"|"+alias+"|"+scope.identity+"|"+bind;
+    }
 
     static final class Scope {
         final String identity;

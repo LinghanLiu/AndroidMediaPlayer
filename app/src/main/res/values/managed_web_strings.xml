@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="managed_web_private_ip">Use assigned private IPv4 with a matching HTTPS certificate (equipment provisioning)</string>
     <string name="managed_web_host">HTTPS hostname (equipment provisioning)</string>
     <string name="managed_web_key">Granted HTTPS key alias (equipment provisioning)</string>
     <string name="managed_web_subnet">Explicit authorized LAN subnet (equipment provisioning)</string>

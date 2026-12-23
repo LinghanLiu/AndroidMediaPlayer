@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+    <restriction android:key="web_https_use_private_ipv4" android:restrictionType="bool" android:title="@string/managed_web_private_ip" />
     <restriction android:key="web_https_hostname" android:restrictionType="string" android:title="@string/managed_web_host" />
     <restriction android:key="web_https_key_alias" android:restrictionType="string" android:title="@string/managed_web_key" />
     <restriction android:key="web_https_control_subnet" android:restrictionType="string" android:title="@string/managed_web_subnet" />

@@ -216,7 +216,10 @@ final class V1HttpHost implements AutoCloseable {
             InetAddress address=V1LanConfig.parsePrivate(bind);
             if(address.isLoopbackAddress() || NetworkInterface.getByInetAddress(address)==null)
                 throw new IOException("The selected private LAN address changed.");
-            V1TlsCredential.Endpoint identity=V1TlsCredential.openGranted(context,policy.host,policy.alias);
+            String expectedIdentity=policy.identityFor(bind);
+            V1TlsCredential.Endpoint identity=policy.privateIpv4
+                ? V1TlsCredential.openGrantedPrivateIpv4(context,expectedIdentity,policy.alias)
+                : V1TlsCredential.openGranted(context,expectedIdentity,policy.alias);
             if(closed || version!=refreshVersion.get()) return;
             // Require the current intended link and usable protected identity before changing a fresh account.
             V1LanTlsSettings current=V1LanTlsSettings.read(context);
