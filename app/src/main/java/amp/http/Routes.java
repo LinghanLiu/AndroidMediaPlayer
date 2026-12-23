@@ -494,7 +494,7 @@ public final class Routes {
     private static JsonObject readObject(Request r) throws Failure, IOException {
         return readObject(r,JSON_LIMIT);
     }
-    private static JsonObject readObject(Request r,int limit) throws Failure, IOException {
+    static JsonObject readObject(Request r,int limit) throws Failure, IOException {
         requireType(r,"application/json");
         if(r.contentLength>limit) throw fail(413,"body_too_large","JSON exceeds the body limit.");
         ByteArrayOutputStream out=new ByteArrayOutputStream();
@@ -563,17 +563,17 @@ public final class Routes {
         if(!s.matches("[0-9]{1,19}")) throw bad("Expected a nonnegative integer.");
         try { return Long.parseLong(s); } catch(NumberFormatException e){ throw bad("Number is out of range."); }
     }
-    private static Response method(String allow) {
+    static Response method(String allow) {
         Response r=error(405,"method_not_allowed","Method is not allowed for this route.");
         r.headers.put("Allow",allow); return r;
     }
     private static Failure bad(String message) { return fail(400,"invalid_request",message); }
     private static Failure fail(int s,String c,String m) { return new Failure(s,c,m); }
-    private static Response error(int status,String code,String msg) {
+    static Response error(int status,String code,String msg) {
         Map<String,String> e=new LinkedHashMap<>(); e.put("code",code); e.put("message",msg);
         return json(status,Collections.singletonMap("error",e));
     }
-    private static Response json(int status,Object o) {
+    static Response json(int status,Object o) {
         return new Response(status,"application/json; charset=utf-8",JSON.toJson(o).getBytes(StandardCharsets.UTF_8));
     }
     private static Set<String> set(String... values){ return Collections.unmodifiableSet(new HashSet<>(Arrays.asList(values))); }
