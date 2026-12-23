@@ -1,0 +1,22 @@
+{
+  "red-image.png": {
+    "bytes": 4355,
+    "sha256": "c9d98e76a96df78e24d5da3a6c7becc2d8aaa0e78a961b78ca615881123ef53e"
+  },
+  "blue-image.png": {
+    "bytes": 4356,
+    "sha256": "33ab401abefc990c473c928b8ff9d632f132888a8575cd55403ee7a60d27a65f"
+  },
+  "red-wide-image.png": {
+    "bytes": 2373,
+    "sha256": "82eb0fec8a94d44f3d93144f51750cbc743530bdad5caaee1d59505479cebd8b"
+  },
+  "red-hevc.mp4": {
+    "bytes": 157541,
+    "sha256": "7118b8ecc82168f496d01dc2768d56c8dd6522b72adaeb788530c6d03b1b8b3f"
+  },
+  "blue-hevc.mp4": {
+    "bytes": 157744,
+    "sha256": "258eab527db4a2b84ed050fbe451805ec357fe027dd493e53dfef3ca52bbfd02"
+  }
+}

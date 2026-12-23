@@ -82,6 +82,71 @@ public final class PlaybackController implements AutoCloseable {
     private boolean initStarted, pendingLoaded, pendingVerified, continuousArmed;
     private volatile long generation;
     private V1StillSurface stillSurface;
+    private static final long SWITCH_CAPTURE_WAIT_MS=120L;
+    interface SwitchEffects {
+        void capture(Snapshot source, java.util.function.Consumer<V1Crossfade.Frame> complete);
+        void arm(long nextId,V1Crossfade.Frame frame);
+        void cut();
+    }
+    private static final class PendingReplace {
+        final long targetId, sourceGeneration;
+        final Runnable start,discard;
+        Runnable timeout;
+        PendingReplace(long targetId,long sourceGeneration,Runnable start,Runnable discard) {
+            this.targetId=targetId;this.sourceGeneration=sourceGeneration;this.start=start;this.discard=discard;
+        }
+    }
+    private SwitchEffects switchEffects;
+    private PendingReplace pendingReplace;
+
+    void setSwitchEffects(SwitchEffects next) { switchEffects=next; }
+
+    private void replace(long id,boolean animate,Runnable start,Runnable discard) {
+        cancelReplace();
+        Snapshot before=current;
+        // Only use this source's actual retained visual; audio/blank/empty never supplies a picture.
+        if(!animate || switchEffects==null || before.blank ||
+                (before.phase!=Phase.PLAYING && before.phase!=Phase.PAUSED && before.phase!=Phase.COMPLETED) ||
+                (!before.videoOutputReady && !before.imageOutputReady)) {
+            if(switchEffects!=null) switchEffects.cut();
+            start.run();return;
+        }
+        PendingReplace job=new PendingReplace(id,generation,start,discard);
+        pendingReplace=job;
+        job.timeout=() -> finishReplace(job,null);
+        main.postDelayed(job.timeout,SWITCH_CAPTURE_WAIT_MS);
+        try { switchEffects.capture(before,frame -> finishReplace(job,frame)); }
+        catch(RuntimeException | LinkageError failed) { finishReplace(job,null); }
+    }
+
+    private void finishReplace(PendingReplace job,V1Crossfade.Frame frame) {
+        if(closed || job!=pendingReplace) {
+            if(frame!=null) frame.recycle();
+            return;
+        }
+        pendingReplace=null;
+        main.removeCallbacks(job.timeout);
+        if(frame!=null && (job.sourceGeneration!=generation || blank ||
+                (!current.videoOutputReady && !current.imageOutputReady))) {
+            frame.recycle();frame=null;
+        }
+        if(switchEffects!=null) switchEffects.arm(job.targetId,frame);
+        else if(frame!=null) frame.recycle();
+        job.start.run(); // Existing release occurs before opening any replacement decoder.
+    }
+
+    private void finishReplaceImmediately() {
+        if(pendingReplace!=null) finishReplace(pendingReplace,null);
+    }
+
+    private void cancelReplace() {
+        PendingReplace job=pendingReplace;
+        pendingReplace=null;
+        if(job!=null) {
+            main.removeCallbacks(job.timeout);
+            job.discard.run();
+        }
+    }
     private SurfaceViewGeometryListener videoGeometryListener;
     private boolean fillWindow;
     private int videoWidth,videoHeight,videoSarNum,videoSarDen,codedWidth,codedHeight;
@@ -131,11 +196,13 @@ public final class PlaybackController implements AutoCloseable {
         if(view!=null) view.setFillWindow(fillWindow);
     }
 
-    long playStill(int durationMs,StillLoader loader) {
+    long playStill(int durationMs,StillLoader loader) {return playStill(durationMs,loader,true);}
+    long playStill(int durationMs,StillLoader loader,boolean animate) {
         return submit(id -> {
             if(!AndroidStillImageDecoder.supported()) {reject(id,"Still images require Android 9 or later.");return;}
             if(stillSurface==null || loader==null || durationMs<StillPlaybackClock.MIN_DURATION_MS ||
                     durationMs>StillPlaybackClock.MAX_DURATION_MS) {reject(id,"Invalid still image configuration");return;}
+            replace(id,animate,() -> {
             releaseSession();
             still=true; stillClock=new StillPlaybackClock(durationMs);
             playId=startId=id; source=""; requested=effective=LoopMode.NONE;
@@ -148,6 +215,7 @@ public final class PlaybackController implements AutoCloseable {
                     fail(id,"Timed out waiting for the still image output");
             },60_000L);
             stillIo.execute(() -> decodeStill(loader,gen,id));
+            },() -> { });
         });
     }
 
@@ -274,7 +342,8 @@ public final class PlaybackController implements AutoCloseable {
     public long play(String pathOrUri, LoopMode mode) { return playOwned(pathOrUri,mode,null); }
 
     /** Takes ownership at queue insertion. Only native release, cancellation or rejection releases it. */
-    public long playOwned(String pathOrUri,LoopMode mode,AutoCloseable lease) {
+    public long playOwned(String pathOrUri,LoopMode mode,AutoCloseable lease) {return playOwned(pathOrUri,mode,lease,true);}
+    public long playOwned(String pathOrUri,LoopMode mode,AutoCloseable lease,boolean animate) {
         return submit(id -> {
             if (pathOrUri == null || pathOrUri.trim().isEmpty() || mode == null) {
                 closeLease(lease); reject(id, "A local path or URI and loop mode are required"); return;
@@ -284,6 +353,7 @@ public final class PlaybackController implements AutoCloseable {
             if (scheme != null && !"content".equalsIgnoreCase(scheme) && !"file".equalsIgnoreCase(scheme)) {
                 closeLease(lease); reject(id, "Only local paths, file:// or content:// sources are supported"); return;
             }
+            replace(id,animate && !pathOrUri.equals(source),() -> {
             releaseSession();
             mediaLease=lease;
             long gen = generation;
@@ -297,11 +367,13 @@ public final class PlaybackController implements AutoCloseable {
                     fail(playId, "Timed out waiting for preparation or first output");
             }, 60_000L);
             io.execute(() -> stageAndPrepare(uri, scheme, pathOrUri, gen, id));
+            },() -> closeLease(lease));
         }, () -> closeLease(lease));
     }
 
     public long pause() {
         return submit(id -> {
+            finishReplaceImmediately();
             if (!(phase == Phase.PREPARING || phase == Phase.PREPARED || phase == Phase.STARTING || phase == Phase.PLAYING)) {
                 reject(id, "Playback cannot be paused in " + phase); return;
             }
@@ -324,6 +396,7 @@ public final class PlaybackController implements AutoCloseable {
 
     public long resume() {
         return submit(id -> {
+            finishReplaceImmediately();
             if (!(phase == Phase.PREPARING || phase == Phase.PAUSED || phase == Phase.PREPARED)) {
                 reject(id, "Playback cannot resume in " + phase); return;
             }
@@ -335,6 +408,8 @@ public final class PlaybackController implements AutoCloseable {
 
     public long stop() {
         return submit(id -> {
+            cancelReplace();
+            if(switchEffects!=null) switchEffects.cut();
             emit(id, EventType.ACCEPTED, null);
             releaseSession(); phase=Phase.STOPPED; position=duration=0; decoder=error="";
             emit(id, EventType.STOPPED, null);
@@ -343,6 +418,8 @@ public final class PlaybackController implements AutoCloseable {
 
     public long seek(long positionMs) {
         return submit(id -> {
+            finishReplaceImmediately();
+            if(switchEffects!=null) switchEffects.cut();
             if(still && stillClock!=null) {
                 if(!(phase==Phase.PLAYING || phase==Phase.PAUSED || phase==Phase.PREPARED || phase==Phase.STARTING) ||
                         !stillClock.seek(positionMs,SystemClock.uptimeMillis())) {reject(id,"Seek unavailable or outside the image duration");return;}
@@ -400,6 +477,10 @@ public final class PlaybackController implements AutoCloseable {
 
     public long setBlank(boolean next) {
         return submit(id -> {
+            if(next) {
+                finishReplaceImmediately();
+                if(switchEffects!=null) switchEffects.cut();
+            }
             emit(id, EventType.ACCEPTED, null);
             blank=next;
             emit(id, EventType.BLANK_CHANGED, null);
@@ -657,6 +738,7 @@ public final class PlaybackController implements AutoCloseable {
     }
 
     private void emitFailureAfterRelease(long id, String detail) {
+        if(switchEffects!=null) switchEffects.cut();
         releaseSession();
         phase=Phase.ERROR;
         error=detail;
@@ -709,6 +791,8 @@ public final class PlaybackController implements AutoCloseable {
         incoming.post(() -> {
             if (closed) return;
             closed=true;
+            cancelReplace();
+            if(switchEffects!=null) switchEffects.cut();
             releaseSession();
             phase=Phase.STOPPED;
             refresh();

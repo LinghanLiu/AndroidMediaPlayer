@@ -35,7 +35,7 @@ final class V1SurfacePreview implements AutoCloseable {
     private boolean fillVideo;
     private double videoRatio;
     private volatile long epoch;
-    private volatile boolean foreground,closed;
+    private volatile boolean foreground,closed,transitionActive;
     private long lastStartNs;
     private boolean startedBefore;
     private boolean inFlight;
@@ -84,6 +84,12 @@ final class V1SurfacePreview implements AutoCloseable {
         if(!closed) invalidate();
     }
 
+    void setTransitionActive(boolean next) {
+        if(closed || transitionActive==next) return;
+        transitionActive=next;
+        invalidate();
+    }
+
     void setForeground(boolean next) {
         if(Looper.myLooper()!=Looper.getMainLooper()) { main.post(() -> setForeground(next)); return; }
         if(closed || foreground==next) return;
@@ -92,7 +98,7 @@ final class V1SurfacePreview implements AutoCloseable {
     }
 
     void request() {
-        if(closed || !foreground || !requestQueued.compareAndSet(false,true)) return;
+        if(closed || !foreground || transitionActive || !requestQueued.compareAndSet(false,true)) return;
         main.post(() -> {
             requestQueued.set(false);
             captureIfEligible();
@@ -102,7 +108,7 @@ final class V1SurfacePreview implements AutoCloseable {
     Frame frame() {
         Frame candidate=latest;
         PlaybackController.Snapshot p=playback.getState();
-        if(candidate==null || closed || !foreground || !eligible(p) || surfaceFor(p)==null ||
+        if(candidate==null || closed || !foreground || transitionActive || !eligible(p) || surfaceFor(p)==null ||
             candidate.epoch!=epoch || candidate.playId!=p.playId ||
             !java.util.Objects.equals(candidate.mediaKind,p.mediaKind)) return null;
         long age=System.nanoTime()-candidate.capturedAtNs;
@@ -139,7 +145,7 @@ final class V1SurfacePreview implements AutoCloseable {
         PlaybackController.Snapshot p=playback.getState();
         SurfaceView v=surfaceFor(p);
         observe(p);
-        if(closed || !foreground || inFlight || !eligible(p) || v==null || !v.isShown()) return;
+        if(closed || !foreground || transitionActive || inFlight || !eligible(p) || v==null || !v.isShown()) return;
         if(v==stillView && !stillView.geometryReady()) return;
         Surface surface=v.getHolder().getSurface();
         if(surface==null || !surface.isValid()) return;
@@ -215,7 +221,7 @@ final class V1SurfacePreview implements AutoCloseable {
 
     private boolean isCurrent(long requestedEpoch,long playId) {
         PlaybackController.Snapshot p=playback.getState();
-        return !closed && foreground && epoch==requestedEpoch && playId==p.playId && eligible(p);
+        return !closed && foreground && !transitionActive && epoch==requestedEpoch && playId==p.playId && eligible(p);
     }
 
     private void finish(long requestedEpoch,long playId,Frame frame) {
