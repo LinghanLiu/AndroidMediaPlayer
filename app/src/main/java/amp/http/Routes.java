@@ -17,7 +17,7 @@ public final class Routes {
     public static final String BASE = "/api/v1";
     private static final String COOKIE = "AMP_WEB_SESSION";
     private static final Set<String> ACTIONS = set("play","pause","resume","stop","next","previous","seek","volume","mode","blank","unblank");
-    private static final Set<String> MODES = set("list","single","returnFirst","custom");
+    private static final Set<String> MODES = set("list","single","returnFirst","custom","onDemand");
     private static final int IMAGE_DURATION_MIN_MS = 250, IMAGE_DURATION_MAX_MS = 600_000, IMAGE_DURATION_DEFAULT_MS = 5_000;
     private static final int JSON_LIMIT = 256 * 1024, MAX_ITEMS = 10000;
     private final Ports ports;

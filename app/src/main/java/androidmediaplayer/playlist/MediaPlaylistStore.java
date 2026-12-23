@@ -466,6 +466,7 @@ public final class MediaPlaylistStore {
             case SINGLE: return "single";
             case RETURN_FIRST: return "returnFirst";
             case CUSTOM: return "custom";
+            case ON_DEMAND: return "onDemand";
             default: throw new AssertionError(mode);
         }
     }
@@ -475,6 +476,7 @@ public final class MediaPlaylistStore {
         if ("single".equals(mode)) return PlaylistPolicy.Mode.SINGLE;
         if ("returnFirst".equals(mode)) return PlaylistPolicy.Mode.RETURN_FIRST;
         if ("custom".equals(mode)) return PlaylistPolicy.Mode.CUSTOM;
+        if ("onDemand".equals(mode)) return PlaylistPolicy.Mode.ON_DEMAND;
         throw new IllegalArgumentException("Invalid mode");
     }
 

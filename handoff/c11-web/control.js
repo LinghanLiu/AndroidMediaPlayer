@@ -2,7 +2,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const api = '/api/v1';
-  const modes = {list:'整表循环',single:'单条循环',returnFirst:'结束回到第一条',custom:'自定义跳转'};
+  const modes = {list:'列表循环',single:'单曲循环',returnFirst:'返回待机',custom:'自定义跳转',onDemand:'点播模式'};
   const labels = {idle:'待机',loading:'加载中',preparing:'准备中',buffering:'缓冲中',ready:'就绪',playing:'播放中',paused:'已暂停',stopped:'已停止',ended:'播放结束',completed:'播放结束',error:'播放异常'};
   const own = (object,key) => Object.prototype.hasOwnProperty.call(object,key);
   const model = {page:'',signedIn:null,loginPending:false,epoch:0,state:null,controlItems:[],etag:null,draft:null,dirty:false,conflict:false,saving:false,loadingDraft:false,media:[],uploading:false,command:false,polling:false,scrub:false,adjust:false,drag:null};
@@ -26,7 +26,9 @@
     up:'M12 19V5m-6 6 6-6 6 6',down:'M12 5v14m-6-6 6 6 6-6',
     logout:'M10 17l5-5-5-5m5 5H3m9-8h7a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-7',
     refresh:'M20 8V4l-3 3m3 1a8 8 0 1 0 0 8',
-    upload:'M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4'
+    upload:'M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4',
+    save:'M4 4h13l3 3v13H4zM8 4v6h8V4M8 20v-6h8v6',
+    edit:'M5 19l4-.8 10-10-3.2-3.2-10 10zM13.8 7.05l3.2 3.2M4 20h16'
   };
   function icon(name) {
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -44,7 +46,7 @@
       button.dataset.renderedIcon=name;button.replaceChildren(icon(name));
     }
   }
-  for (const button of document.querySelectorAll('button[data-icon]')) useIcon(button,button.dataset.icon,button.textContent.trim());
+  for (const button of document.querySelectorAll('[data-icon]')) useIcon(button,button.dataset.icon,button.textContent.trim());
   for (const button of document.querySelectorAll('button[data-with-icon]')) {
     const label=button.textContent.trim();
     button.setAttribute('aria-label',label);button.title=label;button.classList.add('icon-with-text');
@@ -195,7 +197,7 @@
       else link.removeAttribute('aria-current');
     }
     const isControl=model.page==='/';
-    const title=isControl?'设备控制':'素材与播放列表';
+    const title=isControl?'设备控制':'播放列表';
     $('publicTitle').textContent=title;
     $('publicDescription').textContent=isControl
       ? '播放控制、音量与画面设置。管理功能仅对已登录用户开放。'
@@ -534,6 +536,7 @@
     const locked=editorLocked();
     $('controlDirty').textContent=editorBadge();
     $('saveControlOrder').disabled=locked || !model.dirty || model.conflict;
+    $('saveControlOrder').setAttribute('aria-busy',String(!!model.saving));
     $('reloadControlOrder').disabled=model.saving || model.loadingDraft || model.signedIn!==true;
     if (!items.length) list.append(node('li','暂无播放条目。'));
     for (const [index,item] of items.entries()) {

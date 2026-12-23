@@ -32,7 +32,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private boolean closed;
     private long nextCommand, stateSeq, lastPlaybackId;
     private String committedEntry, targetEntry, failureStatus;
-    private boolean pendingVisit, policyRefreshPending, adHoc;
+    private boolean pendingVisit, policyRefreshPending, adHoc, activeOnDemand;
     private int consumeHistoryFrom=-1;
 
     V1PlaybackPorts(MediaPlaylistStore store, PlaybackController playback,V1SurfacePreview preview,AndroidStillImageValidator imageValidator) {
@@ -95,9 +95,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         owner.post(() -> {
             synchronized(lock) {
                 if(closed) return;
-                cancelWork("Superseded by the local Stop control.");
-                pendingVisit=false; targetEntry=null; failureStatus=null;
-                playback.stop();
+                stopActive(0,"Superseded by the local Stop control.");
             }
         });
     }
@@ -107,7 +105,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             synchronized(lock) {
                 if(closed) return;
                 cancelWork("Superseded by playback from a local file.");
-                adHoc=true; pendingVisit=false; targetEntry=null; committedEntry=null;
+                adHoc=true; activeOnDemand=false; pendingVisit=false; targetEntry=null; committedEntry=null;
                 history.clear(); failureStatus=null;
                 PlaybackController.LoopMode loop=PlaybackController.LoopMode.NONE;
                 int imageDuration=StillPlaybackClock.DEFAULT_DURATION_MS;
@@ -134,12 +132,13 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
 
     private void reconcileActiveLoop() {
         if(!policyRefreshPending || lastPlaybackId<=0 || playback.getState().playId!=lastPlaybackId) return;
-        if("image".equals(playback.getState().mediaKind)) {policyRefreshPending=false;return;}
         try {
             MediaPlaylistStore.PlaybackSnapshot s=store.readPlaybackConfig();
+            activeOnDemand=!adHoc && s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND;
+            policyRefreshPending=false;
+            if("image".equals(playback.getState().mediaKind)) return;
             String active=targetEntry!=null?targetEntry:committedEntry;
             PlaybackController.LoopMode mode=adHoc ? adHocLoop(s) : loopFor(s,active);
-            policyRefreshPending=false;
             if(mode!=playback.getState().requestedLoop) playback.setLoopMode(mode);
         } catch(IOException e) {
             android.util.Log.w("V1Playback", "Could not reconcile a player configuration update");
@@ -189,11 +188,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                     case "resume":
                         track(playback.resume(),id,PlaybackController.EventType.PLAYING); break;
                     case "stop":
-                        cancelWork("Superseded by Stop.");
-                        failureStatus=null;
-                        pendingVisit=false;
-                        targetEntry=null;
-                        track(playback.stop(),id,PlaybackController.EventType.STOPPED); break;
+                        stopActive(id,"Superseded by Stop."); break;
                     case "seek":
                         track(playback.seek(c.positionMs),id,PlaybackController.EventType.SEEKED); break;
                     case "volume":
@@ -218,8 +213,23 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         }
     }
 
+    /** Must hold lock on the owner. All explicit and natural Stop paths use the same actual release. */
+    private void stopActive(long receipt,String detail) {
+        cancelWork(detail);
+        pendingVisit=false;
+        targetEntry=null;
+        failureStatus=null;
+        activeOnDemand=false;
+        long nativeStop=playback.stop();
+        if(receipt!=0) track(nativeStop,receipt,PlaybackController.EventType.STOPPED);
+    }
+
     private void follow(MediaPlaylistStore.PlaybackSnapshot s, PlaylistPolicy.Config conf,
                         PlaylistPolicy.Transition transition,long receipt) throws IOException {
+        if(transition.action==PlaylistPolicy.Action.STOP) {
+            stopActive(receipt,"Superseded by on-demand completion.");
+            return;
+        }
         if (transition.action==PlaylistPolicy.Action.NONE) {
             if(receipt!=0) finish(receipt,false,"No matching current or target item in this playlist.");
             return;
@@ -236,7 +246,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         }
         if(image) {
             cancelWork("Superseded by a new playback item.");
-            adHoc=false;targetEntry=item.entryId;pendingVisit=true;consumeHistoryFrom=transition.consumeHistoryFrom;
+            adHoc=false;activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND;targetEntry=item.entryId;pendingVisit=true;consumeHistoryFrom=transition.consumeHistoryFrom;
             failureStatus=null;
             lastPlaybackId=playback.playStill(s.settings.imageDurationMs,() -> {
                 MediaPlaylistStore.MediaHold held=store.holdImage(item.mediaId,imageValidator);
@@ -253,7 +263,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         boolean submitted=false;
         try {
             cancelWork("Superseded by a new playback item.");
-            adHoc=false; targetEntry=item.entryId; pendingVisit=true; consumeHistoryFrom=transition.consumeHistoryFrom;
+            adHoc=false; activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND; targetEntry=item.entryId; pendingVisit=true; consumeHistoryFrom=transition.consumeHistoryFrom;
             failureStatus=null;
             lastPlaybackId=playback.playOwned(lease.file.getAbsolutePath(),loopFor(s,item.entryId),lease);
             submitted=true;
@@ -327,9 +337,20 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             try {
                 MediaPlaylistStore.PlaybackSnapshot s=store.readPlaybackConfig();
                 PlaylistPolicy.Config conf=s.policy;
-                follow(s,conf,PlaylistPolicy.naturalEnd(conf,committedEntry),0);
+                PlaylistPolicy.Transition next=PlaylistPolicy.naturalEnd(conf,committedEntry);
+                // A committed entry may have been removed while its real source was leased.
+                // The valid playback ID above establishes that this EOF is still current.
+                if(s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND && next.action==PlaylistPolicy.Action.NONE) {
+                    stopActive(0,"Superseded by on-demand completion.");
+                    return;
+                }
+                follow(s,conf,next,0);
 
             } catch(IOException | IllegalArgumentException e) {
+                if(activeOnDemand) {
+                    stopActive(0,"Superseded by on-demand completion.");
+                    return;
+                }
                 failureStatus="Automatic transition could not resolve the next media item.";
                 android.util.Log.w("V1Playback", failureStatus);
             }

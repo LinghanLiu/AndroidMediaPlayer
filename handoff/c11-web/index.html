@@ -13,7 +13,7 @@
   <div class="wrap bar-inner">
     <a class="brand" href="/" data-route><span aria-hidden="true">▶</span> AndroidMediaPlayer</a>
     <nav aria-label="页面">
-      <a href="/" data-route id="navControl">设备控制</a><a href="/playlist" data-route id="navPlaylist">素材与播放列表</a>
+      <a href="/" data-route id="navControl">设备控制</a><a href="/playlist" data-route id="navPlaylist">播放列表</a>
     <button id="logout" type="button" data-icon="logout" hidden>退出登录</button></nav>
   </div>
 </header>
@@ -37,10 +37,10 @@
   <div class="intro"><div><h1>设备控制</h1></div><span id="online" class="badge">连接中</span></div>
   <div class="dashboard">
   <div class="card" id="controlQueue">
-    <div class="setting"><h2>当前播放列表</h2><span id="controlDirty" class="badge">未读取</span></div>
+    <div class="setting"><h2>当前播放列表</h2><span id="controlDirty" class="badge" role="status" aria-live="polite">未读取</span></div>
     <label for="controlSearch" class="sr">搜索播放条目</label><input id="controlSearch" type="search" placeholder="搜索播放条目">
     <ol id="controlItems" class="items compact-items"></ol>
-    <div class="btn-row"><button id="saveControlOrder" class="primary">保存顺序</button><button id="reloadControlOrder" data-icon="refresh">读取设备列表</button><a class="button" href="/playlist" data-route>管理素材与列表</a></div>
+    <div class="btn-row"><button id="saveControlOrder" class="primary" type="button" data-icon="save" aria-label="保存顺序" title="保存顺序" disabled>保存顺序</button><button id="reloadControlOrder" data-icon="refresh">读取设备列表</button><a id="editControlPlaylist" class="button" href="/playlist" data-route data-icon="edit" aria-label="编辑播放列表" title="编辑播放列表">编辑播放列表</a></div>
     <p id="controlOrderMessage" class="feedback" role="status"></p>
   </div>
   <div class="dashboard-right">
@@ -89,7 +89,7 @@
   </div></div>
 </section>
 <section id="playlist" hidden>
-  <div class="intro"><div><h1>素材与播放列表</h1></div><a class="button" href="/" data-route>返回控制</a></div>
+  <div class="intro"><div><h1>播放列表</h1></div><a class="button" href="/" data-route>返回控制</a></div>
   <div class="management">
     <section id="mediaLibrary" class="card" aria-labelledby="mediaTitle">
       <div class="setting"><h2 id="mediaTitle">素材库</h2><button id="reloadMedia" data-icon="refresh">刷新素材</button></div>

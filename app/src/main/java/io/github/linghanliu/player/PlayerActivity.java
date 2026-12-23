@@ -50,6 +50,12 @@ public final class PlayerActivity extends Activity {
         playback.setStillSurface(stillSurface,visible -> surface.setVisibility(visible?View.INVISIBLE:View.VISIBLE));
         preview.setStillView(stillSurface);
         stillSurface.setSurfaceChanged(preview::stillSurfaceChanged);
+        // SurfaceView may retain the last hardware frame after native release.
+        // This noninteractive ordinary View blacks playback only, with controls above it.
+        View stoppedCurtain=new View(this);
+        stoppedCurtain.setBackgroundColor(Color.BLACK);
+        stoppedCurtain.setVisibility(View.GONE);
+        root.addView(stoppedCurtain,new FrameLayout.LayoutParams(-1,-1));
         blankLayer=new View(this);
         blankLayer.setBackgroundColor(Color.BLACK);
         blankLayer.setVisibility(View.GONE);
@@ -66,7 +72,7 @@ public final class PlayerActivity extends Activity {
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(0xc0000000);
         status.setPadding(16, 8, 16, 8);
-        status.setText("V1 C10 · Web control is off · Select a local sample");
+        status.setText("V1 C11 · Web control is off · Select a local sample");
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout row=new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
@@ -93,6 +99,13 @@ public final class PlayerActivity extends Activity {
 
         playback.addListener(event -> {
             blankLayer.setVisibility(event.snapshot.blank ? View.VISIBLE : View.GONE);
+            if(event.type==PlaybackController.EventType.STOPPED) {
+                stoppedCurtain.setVisibility(View.VISIBLE);
+            } else if(event.snapshot.phase==PlaybackController.Phase.PLAYING &&
+                      (event.snapshot.videoOutputReady || event.snapshot.imageOutputReady)) {
+                // Never reveal a still-cached screen during preparation or an audio-only run.
+                stoppedCurtain.setVisibility(View.GONE);
+            }
             if (event.type == PlaybackController.EventType.ACCEPTED) return;
             String loopStatus=event.snapshot.requestedLoop == PlaybackController.LoopMode.CONTINUOUS
                 && event.snapshot.effectiveLoop == PlaybackController.LoopMode.STANDARD
