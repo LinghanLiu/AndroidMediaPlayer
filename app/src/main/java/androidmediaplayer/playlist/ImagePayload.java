@@ -38,6 +38,24 @@ public final class ImagePayload {
 
     private ImagePayload() {}
 
+    /** Input staged in our private store only; returns canonical bytes, never edits another file. */
+    static long canonicalizeStagedJpeg(File payload,long receivedBytes) throws IOException {
+        if(receivedBytes<4) return receivedBytes; // Existing strict inspect handles undersized formats.
+        if(payload.length()!=receivedBytes) throw new IOException("Staged file size changed");
+        final boolean jpeg;
+        try(RandomAccessFile probe=new RandomAccessFile(payload,"r")) {
+            jpeg=probe.readUnsignedShort()==0xffd8;
+        }
+        if(!jpeg) return receivedBytes;
+        long canonical=JpegFraming.singleImageEnd(payload,receivedBytes);
+        if(canonical==receivedBytes) return canonical;
+        try(RandomAccessFile out=new RandomAccessFile(payload,"rw")) {
+            out.setLength(canonical);
+            out.getFD().sync();
+        }
+        return canonical;
+    }
+
     static Format inspect(File file) throws IOException {
         long size = file.length();
         if (size < 4 || size > MAX_BYTES) throw new IOException("Unsupported image size");

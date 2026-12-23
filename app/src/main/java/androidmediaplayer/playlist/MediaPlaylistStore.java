@@ -39,6 +39,8 @@ public final class MediaPlaylistStore {
         public final String displayName;
         public final PlaylistPolicy.Media media;
         public final long sizeBytes;
+        /** Bytes received for this import only; existing records use their persisted size. */
+        public final transient long receivedBytes;
         public final String sha256;
         /** Non-null only for a still image validated by the configured trusted decoder. */
         public final ImagePayload.Format stillFormat;
@@ -46,7 +48,13 @@ public final class MediaPlaylistStore {
 
         private MediaRecord(String mediaId, String displayName, PlaylistPolicy.Media media, long sizeBytes, String sha256,
                             ImagePayload.Format stillFormat, int width, int height) {
+            this(mediaId,displayName,media,sizeBytes,sha256,stillFormat,width,height,sizeBytes);
+        }
+
+        private MediaRecord(String mediaId, String displayName, PlaylistPolicy.Media media, long sizeBytes, String sha256,
+                            ImagePayload.Format stillFormat, int width, int height,long receivedBytes) {
             this.mediaId = mediaId;
+            this.receivedBytes = receivedBytes;
             this.displayName = displayName;
             this.media = media;
             this.sizeBytes = sizeBytes;
@@ -256,11 +264,20 @@ public final class MediaPlaylistStore {
                     if (count == 0) throw new UploadException(UploadException.Reason.EMPTY);
                     out.getFD().sync();
                 }
+                long sourceBytes=count;
                 ImagePayload.Format format = null;
                 int width = 0, height = 0;
                 if (decoder != null) {
                     try {
                         File payload = new File(stage, "payload");
+                        count=ImagePayload.canonicalizeStagedJpeg(payload,sourceBytes);
+                        if(count!=sourceBytes) {
+                            hash=digest();
+                            try(InputStream canonical=new FileInputStream(payload)) {
+                                byte[] buffer=new byte[64*1024];
+                                for(int n;(n=canonical.read(buffer))!=-1;) hash.update(buffer,0,n);
+                            }
+                        }
                         format = ImagePayload.inspect(payload);
                         ImagePayload.Dimensions dimensions = decoder.decode(payload, format);
                         if (dimensions == null) throw new IOException("No decoded image");
@@ -272,7 +289,7 @@ public final class MediaPlaylistStore {
                         throw new UploadException(UploadException.Reason.INVALID_IMAGE, invalidImage);
                     }
                 }
-                MediaRecord record = new MediaRecord(id, displayName, media, count, hex(hash.digest()), format, width, height);
+                MediaRecord record = new MediaRecord(id, displayName, media, count, hex(hash.digest()), format, width, height, sourceBytes);
                 writeFrame(new File(stage, "record"), encodeMedia(record));
                 synchronized (LOCK) { publish(stage, committed); }
                 return record;

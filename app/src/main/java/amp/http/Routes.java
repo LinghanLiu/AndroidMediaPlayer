@@ -165,9 +165,13 @@ public final class Routes {
     public static final class Media {
         public final String id, name, mediaKind;
         public final long size;
+        // Verifies full wire consumption without advertising it as managed disk usage.
+        private final transient long receivedUploadBytes;
         public Media(String id, String name, long size) {this(id,name,size,null);}
-        public Media(String id, String name, long size, String mediaKind) {
+        public Media(String id, String name, long size, String mediaKind) {this(id,name,size,mediaKind,size);}
+        Media(String id, String name, long size, String mediaKind, long receivedUploadBytes) {
             this.id=id;this.name=name;this.size=size;this.mediaKind=checkedMediaKind(mediaKind);
+            this.receivedUploadBytes=receivedUploadBytes;
         }
     }
     public static final class Playlist {
@@ -413,7 +417,9 @@ public final class Routes {
         try {
             ExactInput body=new ExactInput(r.body,r.contentLength);
             Media item=ports.upload(filename,r.contentLength,body);
-            if (!body.complete || item==null || item.size!=r.contentLength)
+            if (!body.complete || item==null || item.receivedUploadBytes!=r.contentLength ||
+                    item.size<=0 || item.size>r.contentLength ||
+                    (item.size!=r.contentLength && !"image".equals(item.mediaKind)))
                 throw fail(500,"upload_incomplete","The media store did not complete the upload.");
             return json(201,item);
         } finally { uploads.release(); }

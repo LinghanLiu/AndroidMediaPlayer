@@ -160,7 +160,7 @@ public final class StorePlayerPorts implements Routes.Ports {
         return output;
     }
     private static Routes.Media dto(MediaPlaylistStore.MediaRecord r) {
-        return new Routes.Media(r.mediaId,r.displayName,r.sizeBytes,mediaKind(r.media));
+        return new Routes.Media(r.mediaId,r.displayName,r.sizeBytes,mediaKind(r.media),r.receivedBytes);
     }
     private static String mediaKind(PlaylistPolicy.Media media) {
         switch(media){

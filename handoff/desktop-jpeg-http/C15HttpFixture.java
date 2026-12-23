@@ -14,7 +14,7 @@ import javax.imageio.stream.ImageInputStream;
 import javax.net.ServerSocketFactory;
 
 /** Desktop-only exact portable API with safe real workstation image decoder; Android decoder is not substituted in the APK. */
-public final class C14HttpFixture {
+public final class C15HttpFixture {
     static int decodes=0;
     public static void main(String[] args) throws Exception {
         File storeDir=new File(args[0]);
