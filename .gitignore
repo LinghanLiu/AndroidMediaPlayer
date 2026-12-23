@@ -1,6 +1,12 @@
+.tools/
 .gradle/
-**/build/
-local.properties
 .idea/
+build/
+local.properties
 *.iml
-handoff/
+*.jks
+*.keystore
+
+# Local benchmark output
+/test-results/local/
+/tools/__pycache__/

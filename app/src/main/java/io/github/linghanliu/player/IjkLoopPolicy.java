@@ -7,7 +7,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
 final class IjkLoopPolicy {
-    private static final String VERIFIED_ASSET_SHA256 = "e2ffc954e0311e31afac731b8b4a2abdfcfd9ea5c42b6ab952064fc0f08687d2";
+    private static final String VERIFIED_ASSET_SHA256 = "b87bfaa0280482cf640194d22d3ca8bf57572953c42defcc593816e9ca584e26";
     static final int VERIFIED_CYCLE_MS = 12000;
 
     // Run on the file I/O executor, never on the playback UI thread.
