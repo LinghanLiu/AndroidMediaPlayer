@@ -1,0 +1,7 @@
+# X98K 1080p NV12 GLES upload comparison
+
+Experimental only. The video input is the same SHA-pinned HEVC 4K60 720-frame asset as the V2.3 probe. The release app is not rebuilt or replaced. Build the ARM64 JNI library using the same NDK r27d, MPP, FFmpeg 9.1 minimal libraries and static RGA SDK pins as ../mpp_rga_test. The CMake invocation is identical, except this directory is the source. Supply the resulting libamp_mpp_probe.so and the matching librockchip_mpp.so to android/app/src/main/jniLibs/arm64-v8a before the debug Gradle build.
+
+Phase 2 is MPP and synchronous RGA, writing NV12 to a 1920x1088-stride buffer displayed conceptually as 1920x1080. Phase 4 uses the same scale output with CPU read synchronization, two glTexSubImage2D uploads, a BT.709 limited-range YUV shader and glFinish to an actual 1920x1080 EGL pbuffer on GLES2. The six timed-check frames each read 24 pixels and require all RGB channels within 5 of the CPU formula. Validation verifies the configured conversion against the RGA pixels; it does not assert source color metadata or HDMI appearance. There is no app-level whole-frame memcpy, but GLES uploads from a CPU-mapped address are **not zero-copy**.
+
+The test does not display frames, use a warp mesh, apply MSAA, or measure VSYNC. Its intentionally synchronous throughput is a diagnostic, not an upper bound for a pipelined implementation. Run from Android's ordinary unprivileged probe package. The runner checks the X98K identity and restores the official launcher.
