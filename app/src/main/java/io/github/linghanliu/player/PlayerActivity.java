@@ -25,12 +25,13 @@ import android.widget.TextView;
 /** Direct SurfaceView demo and an on-device local-format test entry. */
 public final class PlayerActivity extends Activity {
     private static final int PICK_MEDIA = 1401;
-    private static final int PICK_TLS = 1402;
     private PlaybackController playback;
     private V1SurfacePreview preview;
     private V1Crossfade crossfade;
     private V1HttpHost lan;
     private TextView status;
+    private AlertDialog webControlDialog;
+    private String webActionMessage="";
     private View blankLayer;
     private LinearLayout controls;
 
@@ -97,7 +98,7 @@ public final class PlayerActivity extends Activity {
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(0xc0000000);
         status.setPadding(16, 8, 16, 8);
-        status.setText("V1 C21.2 Dev · Web control is off · Select a local sample");
+        status.setText("V1 C22 · Select a local sample");
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout row=new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
@@ -112,7 +113,7 @@ public final class PlayerActivity extends Activity {
         button("Pause / resume", row, this::togglePause);
         button("Stop", row, lan::operatorStop);
         button("Blank", row, () -> playback.setBlank(!playback.getState().blank));
-        button("Web account", row, this::showWebManagement);
+        button("Web control", row, this::showWebManagement);
         controls.addView(row, new LinearLayout.LayoutParams(-1, -2));
         FrameLayout.LayoutParams placement=new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
         root.addView(controls, placement);
@@ -121,6 +122,7 @@ public final class PlayerActivity extends Activity {
         blankLayer.setOnClickListener(v -> playback.setBlank(false));
         setContentView(root);
         choose.requestFocus();
+        lan.observe(message -> updateWebControlDialog());
 
         playback.addListener(event -> {
             blankLayer.setVisibility(event.snapshot.blank ? View.VISIBLE : View.GONE);
@@ -144,77 +146,20 @@ public final class PlayerActivity extends Activity {
     }
 
     private void showWebManagement() {
-        String[] alternatives={"Set or change the local account", "Import server PKCS#12 for HTTPS", "Start Windows localhost control", "Stop the web listener"};
-        new AlertDialog.Builder(this).setTitle("Web management")
-            .setItems(alternatives,(dialog,which) -> {
-                if(which==0) showAccountSetup();
-                else if(which==1) selectServerIdentity();
-                else if(which==2) new AlertDialog.Builder(this)
-                    .setTitle("Windows localhost only")
-                    .setMessage("Open the normal web controls only at http://127.0.0.1:8083 via the authorized Windows loopback bridge. Nothing opens on LAN. The local listener stops when this app closes.")
-                    .setPositiveButton("Start local controls",(d,w) -> {
-                        status.setText("Starting Windows localhost control...");
-                        lan.startLocalTest(status::setText);
-                    })
-                    .setNegativeButton("Cancel",null).show();
-                else lan.disable(status::setText);
-            }).setNegativeButton("Close",null).show();
+        webControlDialog=new AlertDialog.Builder(this).setTitle("Web control")
+            .setMessage(webControlMessage())
+            .setPositiveButton("Set or change administrator account",(dialog,which) -> showAccountSetup())
+            .setNegativeButton("Close",null).create();
+        AlertDialog showing=webControlDialog;
+        showing.setOnDismissListener(d -> { if(webControlDialog==showing) webControlDialog=null; });
+        showing.show();
     }
 
-    private void selectServerIdentity() {
-        Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("*/*"); // Kiosk document providers can label .p12 as octet-stream.
-        try { startActivityForResult(intent,PICK_TLS); }
-        catch (android.content.ActivityNotFoundException absent) { status.setText("No Android document picker is installed."); }
+    private String webControlMessage() {
+        return webActionMessage.isEmpty()?lan.managementStatus():lan.managementStatus()+"\n\n"+webActionMessage;
     }
-
-    private void showTlsSetup(Uri document) {
-        LinearLayout fields=new LinearLayout(this);
-        fields.setOrientation(LinearLayout.VERTICAL);
-        fields.setPadding(24,8,24,8);
-        TextView note=new TextView(this);
-        note.setText("Use the provisioned PKCS#12 and trust its issuing chain on the authorized client before browsing. No certificate or password is stored; re-import at the next launch.");
-        fields.addView(note);
-        EditText binding=inputField("This device's assigned private IPv4");
-        EditText peer=inputField("Exact management client IPv4");
-        EditText host=inputField("Exact certificate DNS name or IPv4 (SAN)");
-        EditText pass=maskedField("PKCS#12 passphrase");
-        fields.addView(binding);
-        fields.addView(peer);
-        fields.addView(host);
-        fields.addView(pass);
-        TextView feedback=new TextView(this);
-        feedback.setTextColor(Color.rgb(180,32,32));
-        fields.addView(feedback);
-        AlertDialog dialog=new AlertDialog.Builder(this)
-            .setTitle("Provisioned HTTPS listener")
-            .setView(fields).setPositiveButton("Start HTTPS",null)
-            .setNegativeButton("Cancel",null).create();
-        dialog.setOnDismissListener(d -> pass.getText().clear());
-        dialog.show();
-        if(dialog.getWindow()!=null) dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            if(binding.length()==0 || peer.length()==0 || host.length()==0 || pass.length()==0 || pass.length()>256) {
-                feedback.setText("All four fields are required. The passphrase may have at most 256 characters.");
-                return;
-            }
-            char[] secret=readChars(pass.getText());
-            status.setText("Checking the supplied HTTPS server identity…");
-            lan.startProvisionedTls(document,binding.getText().toString(),peer.getText().toString(),
-                                     host.getText().toString(),secret,status::setText);
-            dialog.dismiss();
-        });
-    }
-
-    private EditText inputField(String label) {
-        EditText field=new EditText(this);
-        field.setHint(label);
-        field.setSingleLine(true);
-        field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
-        field.setSaveEnabled(false);
-        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        return field;
+    private void updateWebControlDialog() {
+        if(webControlDialog!=null && webControlDialog.isShowing()) webControlDialog.setMessage(webControlMessage());
     }
 
     private void showAccountSetup() {
@@ -222,7 +167,7 @@ public final class PlayerActivity extends Activity {
         fields.setOrientation(LinearLayout.VERTICAL);
         fields.setPadding(24,8,24,8);
         TextView note=new TextView(this);
-        note.setText("Choose a username and a unique password of 12–128 characters. Saving a custom account is optional for localhost and required for HTTPS LAN. It closes the active web listener and sessions; it does not start networking.");
+        note.setText("Choose a username and a unique password of 12–128 characters. Saving replaces the current web login and ends old sessions. A configured box reopens web control automatically.");
         fields.addView(note);
 
         EditText username=new EditText(this);
@@ -264,10 +209,11 @@ public final class PlayerActivity extends Activity {
                     feedback.setText("The passwords do not match.");
                     return;
                 }
-                status.setText("Saving the management account…");
                 transfer=true;
-                lan.provision(name,proposed,status::setText);
+                webActionMessage="Saving the management account…";
+                lan.provision(name,proposed,message -> { webActionMessage=message; updateWebControlDialog(); });
                 dialog.dismiss();
+                showWebManagement();
             } finally {
                 Arrays.fill(repeat,'\0');
                 if(!transfer) Arrays.fill(proposed,'\0');
@@ -303,8 +249,6 @@ public final class PlayerActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request == PICK_MEDIA && result == RESULT_OK && data != null && data.getData() != null)
             lan.operatorOpen(data.getData().toString());
-        if (request == PICK_TLS && result == RESULT_OK && data != null && data.getData() != null)
-            showTlsSetup(data.getData());
     }
 
     private void togglePause() {
@@ -345,6 +289,7 @@ public final class PlayerActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if(webControlDialog!=null) webControlDialog.dismiss();
         if(crossfade!=null) crossfade.close();
         if(preview!=null) preview.close();
         if (lan != null) lan.close();

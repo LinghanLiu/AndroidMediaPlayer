@@ -1,14 +1,46 @@
-# C21.2 Dev, version code 36
+# AndroidMediaPlayer C22 managed web-control candidate
 
-Development-only forward update of C21.1, not the separate C22 customer candidate.
-Only change besides build/label metadata is the verified browser idle session patch: deliberate
-foreground use renews the existing idle timeout; passive refresh does not; cap is eight hours.
+This separate build uses the C21.1 application ID with version code 35. Do not deploy it as a
+replacement for the box's current Windows development bridge: the customer build has no manual
+PKCS#12 picker, IP/peer/host input, or Windows loopback HTTP listener. The player and management authorization remain unchanged. Deliberate browser activity renews the
+60-minute idle timeout, with an eight-hour cap; passive status refresh does not keep it signed in. The local **Web control** dialog is independent of the playback
+status overlay and displays the management URL whenever the endpoint is running. The optional
+local administrator-account change closes old sessions and automatically reopens the authorized
+HTTPS listener.
 
-The playback, media/playlist storage, app ID, and Windows bridge continue unchanged.
-The same Android Web account menu explicitly starts the exact localhost listener on
-127.0.0.1:8083, normally reached at http://127.0.0.1:8083/ on the existing Windows bridge.
-App update stops the old process. After install, launch the player and start the listener again
-using the existing Android menu; neither the ADB forward nor the Windows port need to be changed.
-Existing process-local sessions are not carried across process restart; normal login remains.
-No auto-start, new LAN exposure, or auth bypass. Never install over the test box from this branch
-without coordinating the device run. The C22 customer candidate is not changed by this branch.
+## One-time provisioning (equipment supplier only, not customer interaction)
+
+Before handoff a managed device policy controller must:
+
+1. Issue a unique device hostname whose DNS resolves to the box's assigned private LAN address
+   (e.g. through the deployment's DNS/DHCP system), and provide a corresponding server identity
+   whose certificate chain is already trusted by the customer browser. Nothing asks the user to
+   install a trust anchor or click through errors.
+2. Create or install the HTTPS server identity via Android KeyChain and grant the player package
+   permission to use the private key. Android 12+ DevicePolicyManager.grantKeyPairToApp is one
+   supported interface when a device owner is deployed. Grant source and RK3528 provider support
+   must be verified before release. The player does not choose, install or export a key.
+3. Set the application's managed restrictions web_https_hostname and web_https_key_alias, plus
+   exactly one of web_https_control_peer (keep the previous exact management-PC IPv4) or
+   web_https_control_subnet (a separately approved canonical CIDR for the trusted physical LAN,
+   e.g. 192.168.20.0/24). Neither scope is inferred as an access grant from DHCP, and configuring
+   both is rejected. Subnet mode never reaches farther than the selected link's actual prefix.
+   Do not silently broaden a prior scope. No certificate, key bytes or import password goes in the restrictions.
+4. For a never-provisioned box set web_initial_admin_username and web_initial_admin_verifier
+   to the unique device credentials; hand those credentials to the customer in the normal
+   product handoff. Use the same PasswordAccount.newRecord generator for the verifier; do not
+   place plaintext credentials or a shared account into policy. The installer may remove the
+   seed policy once enrollment is complete. Existing/rotated accounts are not overwritten, and
+   a corrupted account is never silently reset.
+
+The box uses current Android Ethernet/Wi-Fi link information to pick a private address on the
+allowed management peer's subnet. It never listens on all interfaces, guesses between
+ambiguous addresses, accepts a missing/invalid identity, or falls back to HTTP. If connection
+properties change, it closes the stale listener and re-evaluates. On a configured box start the
+app and use the URL shown in its local Web control menu; the browser receives only the normal
+login page. There is no paired token, browser-side certificate prompt, or separate login per action.
+
+A root CA/production hostname, deployment DNS, factory KeyChain grant and genuine device credential
+seed have not been verified for the current X98K. Until those are available, an unmanaged box
+correctly remains off; an APK build or isolated TLS test is not product acceptance. No device/OS
+boot-launch change is included; listener autostarts when Android starts the player app.
