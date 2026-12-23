@@ -108,7 +108,7 @@
       visibility();
       const authFailure = error.status === 400 || error.status === 401 || error.status === 403;
       notice('authMessage', authFailure ? '用户名或密码不正确，请重试。' :
-        error.status === 429 ? '登录尝试过多，请稍后再试。' : '暂时无法登录，请检查连接后重试。', true);
+        error.status === 503 ? '服务暂忙，请重试。' : '暂时无法登录，请检查连接后重试。', true);
       if (authFailure) $('username').focus();
     } finally { loginButton.disabled = false; }
   });

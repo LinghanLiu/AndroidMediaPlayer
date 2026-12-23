@@ -27,7 +27,6 @@ public final class Routes {
     private final Semaphore loginWorker = new Semaphore(1);
     private final SecureRandom random = new SecureRandom();
     private final Map<String, Long> sessions = new LinkedHashMap<>();
-    private long nextFailedLogin = Long.MIN_VALUE;
 
     public Routes(Ports ports, Config cfg) {
         this.ports = Objects.requireNonNull(ports);
@@ -89,10 +88,18 @@ public final class Routes {
             this.origins = Collections.unmodifiableSet(new HashSet<>(origins));
             this.permittedPeer = Objects.requireNonNull(permittedPeer);
             this.account = Objects.requireNonNull(account,"account must be provisioned on the box");
+            if(account.isLocalFactory()){
+                String origin=origins.iterator().next();
+                if(origins.size()!=1 || !"127.0.0.1".equals(cleartextTestPeer) ||
+                        !origin.matches("http://127\\.0\\.0\\.1:[1-9][0-9]{0,4}") ||
+                        Integer.parseInt(origin.substring(origin.lastIndexOf(':')+1))>65535)
+                    throw new IllegalArgumentException("Factory login is only available on an explicitly opened 127.0.0.1 origin.");
+            }
             this.cleartextTestPeer=cleartextTestPeer;
             this.maxUploadBytes=maxUploadBytes;this.concurrentUploads=concurrentUploads;this.sessionTtlMs=sessionTtlMs;
         }
     }
+    boolean requiresFactoryLoopback(){return cfg.account.isLocalFactory();}
     boolean supportsScheme(String scheme){
         return "https".equals(scheme) ? cfg.cleartextTestPeer==null : "http".equals(scheme) && cfg.cleartextTestPeer!=null;
     }
@@ -203,7 +210,6 @@ public final class Routes {
         try { return route(req); }
         catch (Failure e) {
             Response r = error(e.status,e.code,e.getMessage());
-            if(e.status==429 && e.code.startsWith("login_")) r.headers.put("Retry-After","1");
             return r;
         }
         catch (UploadLimit e) { return error(413,"upload_too_large","Upload exceeds the body limit."); }
@@ -307,23 +313,17 @@ public final class Routes {
         String id;
         try {
             // Run one costly derivation at a time without holding the session lock.
-            if(!loginWorker.tryAcquire())throw fail(429,"login_busy","Retry sign-in shortly.");
+            if(!loginWorker.tryAcquire())throw fail(503,"auth_busy","Sign-in is temporarily busy.");
             try {
-                synchronized(this) {
-                    if(millis()<nextFailedLogin)throw fail(429,"login_throttled","Retry sign-in shortly.");
-                }
                 boolean valid;
                 try{valid=cfg.account.verify(username,password);}
                 catch(GeneralSecurityException e){throw fail(503,"auth_unavailable","Sign-in is temporarily unavailable.");}
                 synchronized(this) {
                     long now=millis();
-                    if(!valid){
-                        nextFailedLogin=now+1000;
-                        throw fail(401,"invalid_credentials","Username or password is incorrect.");
-                    }
+                    if(!valid)throw fail(401,"invalid_credentials","Username or password is incorrect.");
                     purge(now);
                     sessions.remove(cookie(r));
-                    if(sessions.size()>=32)throw fail(429,"session_limit","Too many active browser sessions.");
+                    if(sessions.size()>=32)throw fail(503,"session_capacity","Too many active browser sessions.");
                     byte[] bytes=new byte[32]; random.nextBytes(bytes);
                     StringBuilder hex=new StringBuilder(64);
                     for(byte b:bytes){hex.append(Character.forDigit((b >> 4)&15,16));hex.append(Character.forDigit(b&15,16));}
@@ -494,7 +494,7 @@ public final class Routes {
     private static JsonObject readObject(Request r) throws Failure, IOException {
         return readObject(r,JSON_LIMIT);
     }
-    static JsonObject readObject(Request r,int limit) throws Failure, IOException {
+    private static JsonObject readObject(Request r,int limit) throws Failure, IOException {
         requireType(r,"application/json");
         if(r.contentLength>limit) throw fail(413,"body_too_large","JSON exceeds the body limit.");
         ByteArrayOutputStream out=new ByteArrayOutputStream();
@@ -563,17 +563,17 @@ public final class Routes {
         if(!s.matches("[0-9]{1,19}")) throw bad("Expected a nonnegative integer.");
         try { return Long.parseLong(s); } catch(NumberFormatException e){ throw bad("Number is out of range."); }
     }
-    static Response method(String allow) {
+    private static Response method(String allow) {
         Response r=error(405,"method_not_allowed","Method is not allowed for this route.");
         r.headers.put("Allow",allow); return r;
     }
     private static Failure bad(String message) { return fail(400,"invalid_request",message); }
     private static Failure fail(int s,String c,String m) { return new Failure(s,c,m); }
-    static Response error(int status,String code,String msg) {
+    private static Response error(int status,String code,String msg) {
         Map<String,String> e=new LinkedHashMap<>(); e.put("code",code); e.put("message",msg);
         return json(status,Collections.singletonMap("error",e));
     }
-    static Response json(int status,Object o) {
+    private static Response json(int status,Object o) {
         return new Response(status,"application/json; charset=utf-8",JSON.toJson(o).getBytes(StandardCharsets.UTF_8));
     }
     private static Set<String> set(String... values){ return Collections.unmodifiableSet(new HashSet<>(Arrays.asList(values))); }
