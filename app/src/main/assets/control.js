@@ -8,6 +8,7 @@
   const own = (object,key) => Object.prototype.hasOwnProperty.call(object,key);
   const model = {page:'',signedIn:null,loginPending:false,epoch:0,state:null,controlItems:[],etag:null,draft:null,dirty:false,conflict:false,saving:false,loadingDraft:false,media:[],uploading:false,command:false,polling:false,scrub:false,adjust:false,drag:null};
   const selectedMedia=new Set();
+  let uploadResults=[],activeUpload=null;
   const kindLabel={image:'图片',video:'视频',audio:'音频'};
   const kindName=(id)=>own(kindLabel,id)?kindLabel[id]:'';
   const titleWithKind=(title,id)=>kindName(id)?'['+kindName(id)+'] '+title:title;
@@ -110,6 +111,8 @@
     selectedMedia.clear();
     if (!model.dirty) { model.etag = null; model.draft = null; }
     $('file').value = '';
+    if (activeUpload) activeUpload.abort();
+    uploadResults=[];renderUploadResults();$('uploadProgress').hidden=true;
     const lostSettings=model.settingsDirty;
     model.settings=null; model.settingsTag=null; model.settingsDirty=false; model.settingsConflict=false; model.durationInvalid=false;
     $('previewEnabled').checked=false; resetPreview(); clearStorage();
@@ -385,11 +388,14 @@
       const size=node('span',bytes(item.size));size.className='media-size';
       const removeButton=node('button','删除');removeButton.className='danger';
       removeButton.setAttribute('aria-label','永久删除 '+item.name);
-      removeButton.disabled=model.deleting || model.signedIn!==true;
+      removeButton.disabled=model.deleting || model.uploading || model.signedIn!==true;
       removeButton.onclick=()=>deleteMedia(item);
       row.append(label,size,removeButton);list.append(row);
     }
     $('upload').disabled=model.uploading || model.signedIn!==true;
+    $('file').disabled=model.uploading || model.signedIn!==true;
+    $('reloadMedia').disabled=model.uploading || model.signedIn!==true;
+    $('uploadForm').setAttribute('aria-busy',String(!!model.uploading));
     selectionUI();
   }
   $('addSelected').onclick=()=>{
@@ -415,7 +421,7 @@
     } catch (e) { fail(message,e,'未能刷新素材'); return false; }
   }
   async function deleteMedia(item) {
-    if (model.deleting || model.signedIn!==true || model.page!=='/playlist') return;
+    if (model.deleting || model.uploading || model.signedIn!==true || model.page!=='/playlist') return;
     if (!confirm('永久删除「'+item.name+'」？此操作不可恢复。')) return;
     model.deleting=true; renderMedia();
     try {
@@ -432,39 +438,95 @@
     } finally { model.deleting=false; renderMedia(); }
   }
   $('reloadMedia').onclick=async()=>{ if ((await Promise.all([media(),storage()]))[0]) notice('mediaMessage',''); };
-  $('uploadForm').addEventListener('submit', async (e) => {
+  function renderUploadResults() {
+    const list=$('uploadResults');list.replaceChildren();
+    list.hidden=!uploadResults.length;
+    for(const item of uploadResults){
+      const row=node('li'); row.className='upload-'+item.phase;
+      const name=node('span',item.name);name.className='upload-result-name';name.title=item.name;
+      const status=node('span',item.message);status.className='upload-result-status';
+      row.append(name,status);list.append(row);
+    }
+  }
+  function sendUpload(file,bar,epoch) {
+    return new Promise((resolve,reject)=>{
+      const xhr=new XMLHttpRequest();
+      xhr.open('POST',api+'/media/uploads');
+      xhr.setRequestHeader('Content-Type','application/octet-stream');
+      xhr.setRequestHeader('X-Filename',encodeURIComponent(file.name));
+      const settle=(fn,value)=>{if(activeUpload===xhr) activeUpload=null;fn(value);};
+      xhr.upload.onprogress=event=>{if(epoch===model.epoch&&event.lengthComputable&&event.total) bar.value=100*event.loaded/event.total;};
+      xhr.onerror=()=>settle(reject,new Error('network'));
+      xhr.ontimeout=()=>settle(reject,new Error('timeout'));
+      xhr.onabort=()=>settle(reject,new Error('aborted'));
+      xhr.onload=()=>{
+        if(epoch!==model.epoch) return settle(reject,new HttpError(0,'会话已变更。'));
+        if(xhr.status===401) {
+          if(activeUpload===xhr) activeUpload=null;
+          lock('管理会话已过期，请重新登录。');
+          return reject(new HttpError(401,'会话已过期。'));
+        }
+        if(xhr.status>=200&&xhr.status<300) return settle(resolve);
+        let detail;
+        try{detail=JSON.parse(xhr.responseText)?.error?.message;}catch{/* non-JSON response */}
+        settle(reject,new HttpError(xhr.status,typeof detail==='string'?detail.slice(0,200):'HTTP '+xhr.status));
+      };
+      activeUpload=xhr;
+      try{xhr.send(file);}catch(error){settle(reject,error);}
+    });
+  }
+  $('uploadForm').addEventListener('submit',async(e)=>{
     e.preventDefault();
-    const file = $('file').files[0];
-    if (!file || model.uploading || model.signedIn === false) return;
-    model.uploading=true; renderMedia();
+    if(model.uploading || model.signedIn!==true) return;
+    const files=Array.from($('file').files || []);
+    if(!files.length) return;
+    model.uploading=true;
     const epoch=model.epoch;
-    const bar=$('uploadProgress'); bar.hidden=false; bar.removeAttribute('value');
-    notice('mediaMessage','正在上传到设备素材库…');
-    try {
-      await new Promise((resolve,reject) => {
-        const xhr=new XMLHttpRequest();
-        xhr.open('POST',api+'/media/uploads');
-        xhr.setRequestHeader('Content-Type','application/octet-stream');
-        xhr.setRequestHeader('X-Filename',encodeURIComponent(file.name));
-        xhr.upload.onprogress=(event) => { if (event.lengthComputable && event.total) bar.value=100*event.loaded/event.total; };
-        xhr.onerror=()=>reject(new Error('network'));
-        xhr.ontimeout=()=>reject(new Error('timeout'));
-        xhr.onload=()=> {
-          if (epoch !== model.epoch) return reject(new HttpError(0,'会话已变更。'));
-          if (xhr.status === 401) { lock('管理会话已过期，请重新登录。'); return reject(new HttpError(401,'登录已过期')); }
-          if (xhr.status>=200 && xhr.status<300) return resolve();
-          let detail;
-          try { detail=JSON.parse(xhr.responseText)?.error?.message; } catch { /* non-JSON response */ }
-          reject(new HttpError(xhr.status,detail || 'HTTP '+xhr.status));
-        };
-        xhr.send(file);
-      });
-      $('file').value='';
-      const [refreshed]=await Promise.all([media(),storage()]);
-      if (epoch===model.epoch) notice('mediaMessage',refreshed?'已入库，未加入列表。':'上传已完成。素材列表未刷新，请点击「刷新素材」。',!refreshed);
-    } catch (error) { fail('mediaMessage',error,'未能确认上传，请刷新素材库再决定是否重传'); }
-    finally { model.uploading=false; bar.hidden=true; renderMedia(); }
+    // Hold the selected File objects, but clear the input so a completed item
+    // cannot be resent by clicking Submit again.
+    $('file').value='';
+    uploadResults=files.map(file=>({name:file.name,phase:'pending',message:'等待上传'}));
+    const bar=$('uploadProgress');
+    renderMedia();renderUploadResults();
+    let succeeded=0,failed=0,unknown=0;
+    try{
+      for(const [index,file] of files.entries()){
+        if(epoch!==model.epoch||model.signedIn!==true) return;
+        bar.hidden=false;bar.removeAttribute('value');
+        const result=uploadResults[index];
+        result.phase='running';result.message='上传中';
+        notice('mediaMessage','正在上传 '+(index+1)+' / '+files.length+'…');
+        renderUploadResults();
+        try{
+          await sendUpload(file,bar,epoch);
+          if(epoch!==model.epoch) return;
+          succeeded++;result.phase='ok';result.message='已入库';
+        }catch(error){
+          if(epoch!==model.epoch || error.status===401) return;
+          if(error instanceof HttpError && error.status>0){
+            failed++;result.phase='failed';result.message='失败：'+error.message;
+          }else{
+            unknown++;result.phase='failed';result.message='未确认，请核对素材库';
+          }
+        }
+        renderUploadResults();
+      }
+      bar.hidden=true;
+      let refreshed=true;
+      if(succeeded||unknown) [refreshed]=await Promise.all([media(),storage()]);
+      if(epoch!==model.epoch) return;
+      const summary=['已入库 '+succeeded+' 项'];
+      if(failed) summary.push('失败 '+failed+' 项');
+      if(unknown) summary.push('未确认 '+unknown+' 项');
+      let message=summary.join('，')+'。';
+      if(unknown) message+='请核对素材库后再重选。';
+      if(!refreshed) message+='素材列表未刷新，请手动刷新。';
+      notice('mediaMessage',message,!!(failed||unknown||!refreshed));
+    }finally{
+      model.uploading=false;bar.hidden=true;activeUpload=null;renderMedia();
+    }
   });
+
   function normalized(value) {
     if (!Array.isArray(value?.items)) throw new Error('playlist');
     return {items:value.items.map(({entryId,mediaId,name,mediaKind})=>({entryId,mediaId,name,mediaKind}))};

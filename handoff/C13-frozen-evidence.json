@@ -1,0 +1,28 @@
+{
+  "apk_metadata": "D:\\Unity\\Project\\AndroidMediaPlayer-v1-http-c13\\build\\integration\\AndroidMediaPlayer-V1-c13-multiselect-f82a9f12f708.apk",
+  "apk_sha256": "f82a9f12f70879645d4733ee5ae8993143fc3683ac66b9310b508bd094c5a321",
+  "apk_bytes": 5758298,
+  "compared_prior_sha256": "97bcedbe2044f1d2eede6af16b3128c4c430d9f6cbd32e39d1e7e6a8af5e4ca7",
+  "changed_members": {
+    "AndroidManifest.xml": "a4a188767a189fd4927c5e8bd77a4b95f9e60af8a48bd9ed207fb5b7271b474f",
+    "assets/control.css": "a019c8b2ca225c9d1952b91105b7872c94965db7796423233ff70cf5e4caebe7",
+    "assets/control.js": "bcbeb62a85dbdcf3d5243a858d19ad449146c3b2ec4fddb767b6688980a5bb70",
+    "assets/index.html": "be0f297aae5e7d63cdddef618fa64b82bb016980b8d2017468808d5eda41e028",
+    "assets/library.html": "f48b4521fcc7f254e024ff5177404f6742260bd36be0dbf27ff2dc9080c869d5",
+    "assets/playlist.html": "f48b4521fcc7f254e024ff5177404f6742260bd36be0dbf27ff2dc9080c869d5"
+  },
+  "unchanged_dex": [
+    "classes.dex",
+    "classes2.dex",
+    "classes3.dex",
+    "classes4.dex",
+    "classes5.dex"
+  ],
+  "unchanged_libraries": [
+    "lib/arm64-v8a/libamp_password_native.so",
+    "lib/arm64-v8a/libijkffmpeg.so",
+    "lib/arm64-v8a/libijkplayer.so",
+    "lib/arm64-v8a/libijksdl.so"
+  ],
+  "installed": false
+}

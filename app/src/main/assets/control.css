@@ -149,3 +149,11 @@ button[aria-disabled=true]:not(:disabled){opacity:.58;cursor:not-allowed}
 .storage-inline dd{margin:0;color:var(--text);font-variant-numeric:tabular-nums}
 .storage-inline .feedback:not(:empty){margin-top:4px}
 .control-strip>.display-option{flex:1 1 10rem}
+
+/* C13: show each result without growing the rest of the combined editor. */
+.upload-results{list-style:none;margin:6px 0 0;padding:0 2px 0 0;max-height:8.5rem;overflow:auto;font-size:.84rem}
+.upload-results li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:6px;padding:3px 0;border-bottom:1px solid var(--line)}
+.upload-result-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.upload-result-status{color:var(--muted);overflow-wrap:anywhere}
+.upload-ok .upload-result-status{color:var(--cyan)}
+.upload-failed .upload-result-status{color:var(--error)}

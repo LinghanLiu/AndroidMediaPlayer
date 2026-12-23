@@ -5,13 +5,15 @@ const path=require('node:path');
 const os=require('node:os');
 const http=require('node:http');
 const {spawn}=require('node:child_process');
-const root=path.resolve(__dirname,'../handoff/c12-web');
+const root=path.resolve(__dirname,'../handoff/c13-web');
 const edge=path.join(process.env['ProgramFiles(x86)'],'Microsoft','Edge','Application','msedge.exe');
 const media=[{id:'a',name:'Fixture still '+('LONG-'.repeat(40))+'.png',size:123,mediaKind:'image'}, {id:'b',name:'Fixture video.mp4',size:456,mediaKind:'video'}];
 let playlist=[{entryId:'video',mediaId:'b',name:media[1].name,mediaKind:'video'}],revision=1;
 let lastAction=null, settingsRevision=1;
 let playerSettings={repeatMode:'returnFirst',customNext:{video:'video'},imageDurationMs:5000};
 const settingsSaves=[];let failStorage=false;
+const synthetic=path.join(__dirname,'synthetic');
+const uploads=[];let activeUploads=0,peakUploads=0,mediaReads=0,storageReads=0;
 const maps={'/':'index.html','/playlist':'playlist.html','/library':'playlist.html','/assets/control.css':'control.css','/assets/control.js':'control.js'};
 const harness=String.raw`
 (async()=>{
@@ -146,8 +148,8 @@ const server=http.createServer(async(req,res)=>{
     const etag='"fixture-'+revision+'"';
     switch(pathname){
       case '/api/v1/state':return json(res,200,{status:'stopped',stateSeq:1,playlistRevision:revision,volume:60,blank:false,repeatMode:'list'});
-      case '/api/v1/media':return json(res,200,{items:media});
-      case '/api/v1/storage':return failStorage?json(res,503,{}):json(res,200,{availableBytes:1024,totalBytes:2048,mediaUsedBytes:240,mediaQuotaBytes:960});
+      case '/api/v1/media':mediaReads++;return json(res,200,{items:media});
+      case '/api/v1/storage':storageReads++;return failStorage?json(res,503,{}):json(res,200,{availableBytes:1024,totalBytes:2048,mediaUsedBytes:240,mediaQuotaBytes:960});
       case '/api/v1/player-settings': {
         const tag='"settings-'+settingsRevision+'"';
         if(req.method==='GET')return json(res,200,playerSettings,{ETag:tag});
@@ -155,6 +157,21 @@ const server=http.createServer(async(req,res)=>{
         playerSettings=JSON.parse(body);settingsRevision++;
         settingsSaves.push(JSON.parse(body));
         return json(res,200,playerSettings,{ETag:'"settings-'+settingsRevision+'"'});
+      }
+      case '/api/v1/media/uploads':{
+        const name=decodeURIComponent(req.headers['x-filename']||'');
+        assert.ok(/^[A-F] (?:still|motion|rejected|single)\.(?:png|mp4)$/.test(name),name);
+        assert.equal(req.method,'POST');
+        assert.equal(req.headers['content-type'],'application/octet-stream');
+        assert.deepEqual(body,fs.readFileSync(path.join(synthetic,name)));
+        activeUploads++;peakUploads=Math.max(activeUploads,peakUploads);
+        uploads.push(name);
+        try {
+          await new Promise(resolve=>setTimeout(resolve,230));
+          if(name==='D rejected.png')return json(res,413,{error:{message:'文件超过大小限制'}});
+          media.push({id:'new-'+name[0],name,size:body.length,mediaKind:name.endsWith('.png')?'image':'video'});
+          return json(res,201,{});
+        }finally{activeUploads--;}
       }
       case '/api/v1/playlist':
         if(req.method==='GET')return json(res,200,{items:playlist},{ETag:etag});
@@ -192,7 +209,7 @@ async function run(url,width){
     try{fs.rmSync(profile,{recursive:true,force:true});}catch{}
   }
 }
-async function runKeyboard(url) {
+async function runKeyboard(url, uploadOnly=false) {
   const base=path.resolve(os.tmpdir());
   const profile=fs.mkdtempSync(path.join(base,'amp-c09-edge-'));
   assert.equal(path.dirname(path.resolve(profile)),base);
@@ -238,6 +255,50 @@ async function runKeyboard(url) {
     await tabTo('#username');await cdp('Input.insertText',{text:'fixture-user'});
     await tabTo('#password');await cdp('Input.insertText',{text:'fixture-only-pass'});
     await tabTo('#auth button');await key('Enter','Enter',13);
+    if(uploadOnly){
+      await wait(()=>dom("document.getElementById('auth').hidden&&!document.getElementById('playlist').hidden&&document.querySelectorAll('#mediaItems .media-row').length===2&&document.querySelectorAll('#listItems .editor-row').length>=1&&document.getElementById('storageSummary').getAttribute('aria-busy')==='false'"),'upload management unavailable');
+      assert.equal(await dom("document.getElementById('file').multiple"),true);
+      assert.equal(await dom("document.documentElement.scrollWidth<=innerWidth"),true);
+      const oldRev=revision;
+      const oldCount=playlist.length;
+      await tabTo('#mediaItems input[type=checkbox]');await key(' ','Space',32);
+      await tabTo('#addSelected');await key('Enter','Enter',13);
+      assert.equal(await dom("document.getElementById('dirty').textContent"),'未保存');
+      assert.equal(await dom("document.querySelectorAll('#listItems .editor-row').length"),oldCount+1);
+      const startReads=[mediaReads,storageReads];
+      async function batch(names,success,failed){
+        const beforeCount=uploads.length;
+        const {root:doc}=await cdp('DOM.getDocument',{depth:1});
+        const {nodeId}=await cdp('DOM.querySelector',{nodeId:doc.nodeId,selector:'#file'});
+        await tabTo('#file');
+        await cdp('DOM.setFileInputFiles',{nodeId,files:names.map(name=>path.join(synthetic,name))});
+        assert.deepEqual(await dom("Array.from(document.getElementById('file').files,x=>x.name)"),names);
+        await tabTo('#upload');await key('Enter','Enter',13);
+        await wait(()=>dom("document.getElementById('uploadForm').getAttribute('aria-busy')==='true'"),'batch did not start');
+        assert.equal(await dom("document.getElementById('upload').disabled&&document.getElementById('file').disabled"),true);
+        // A duplicated submit event during pending work must not queue a second batch.
+        await dom("document.getElementById('uploadForm').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));true");
+        await wait(()=>dom("document.getElementById('uploadForm').getAttribute('aria-busy')==='false'&&document.getElementById('mediaMessage').textContent.includes('已入库')"),'batch failed to finish');
+        assert.deepEqual(uploads.slice(beforeCount),names);
+        const result=await dom("({s:document.querySelectorAll('#uploadResults .upload-ok').length,f:document.querySelectorAll('#uploadResults .upload-failed').length,items:document.getElementById('file').files.length,text:document.getElementById('uploadResults').textContent})");
+        assert.equal(result.s,success);assert.equal(result.f,failed);assert.equal(result.items,0);
+        assert.ok(names.every(name=>result.text.includes(name)));
+        if(failed) assert.ok(result.text.includes('文件超过大小限制'));
+      }
+      await batch(['A still.png','B motion.mp4'],2,0);
+      await batch(['C still.png','D rejected.png','E motion.mp4'],2,1);
+      await batch(['F single.png'],1,0);
+      assert.equal(peakUploads,1);
+      assert.deepEqual([mediaReads,storageReads],[startReads[0]+3,startReads[1]+3]);
+      assert.equal(revision,oldRev);assert.equal(playlist.length,oldCount);
+      assert.equal(await dom("document.getElementById('dirty').textContent"),'未保存');
+      assert.equal(await dom("document.querySelectorAll('#listItems .editor-row').length"),oldCount+1);
+      await tabTo('#save');await key('Enter','Enter',13);
+      await wait(()=>playlist.length===oldCount+1,'preexisting draft no longer saves');
+      assert.equal(revision,oldRev+1);
+      console.log('uploads|390|actual file chooser set files; 2 success; 2+1 partial; 1 success; sequential peak 1; exactly 1 refresh per batch; draft retained and original ETag saved');
+      return;
+    }
     try { await wait(()=>dom("document.getElementById('auth').hidden&&!!document.querySelector('#controlItems .track-title')"),'keyboard login did not unlock'); }
     catch(e){ throw Error(e.message+': '+JSON.stringify(await dom("({auth:document.getElementById('auth').hidden,text:document.getElementById('authMessage').textContent,focus:document.activeElement?.tagName,width:innerWidth})"))); }
     await tabTo('#controlItems .track-title');
@@ -285,6 +346,7 @@ async function runKeyboard(url) {
   playlist=playlist.slice(0,1);revision++;
   failStorage=true;await run(base+'/library',540);failStorage=false;assert.equal(playlist.length,2);
   await runKeyboard(base+'/');
-  console.log('PASS C12 UI installed headless Edge: aspect controls and visible storage; fresh test profiles; same-origin HTTP mock only.');
+  await runKeyboard(base+'/playlist',true);
+  console.log('PASS C13 UI installed headless Edge: mixed batch upload; fresh test profiles; same-origin HTTP mock only.');
  }finally{server.close();}
 })().catch(e=>{console.error(e.message);process.exitCode=1;});
