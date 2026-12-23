@@ -8,6 +8,7 @@ public interface VideoFrameSource extends AutoCloseable {
     int texture();
     boolean latch(float[] matrix);
     long timestampNs();
+    default void afterDraw() {}
     default void drainWithCurrentContext() {}
     @Override void close();
 }

@@ -15,14 +15,19 @@ import org.json.JSONObject;
 public final class PlayerPerformanceMonitor implements AutoCloseable {
     public static final int NOTICE=0, ACQUIRE_ATTEMPT=1, ACQUIRE_OK=2, EGL_CREATE=3, EGL_DESTROY=4,
         DRAW=5, ACQUIRE_NS=6, IMPORT_NS=7, FINISH_NS=8, VERTEX_NS=9, SUBMIT_NS=10, UPDATE_NS=11,
-        FENCE_POLL_NS=12, FENCE_FALLBACK=13, RING_FULL=14, FENCE_FALLBACK_NS=15, TEXTURE_CACHE_HIT=16, PRODUCER_FENCE_PENDING=17;
+        FENCE_POLL_NS=12, FENCE_FALLBACK=13, RING_FULL=14, FENCE_FALLBACK_NS=15, TEXTURE_CACHE_HIT=16, PRODUCER_FENCE_PENDING=17, RELEASE_FENCE_NS=18, RELEASE_FD=19, INPUT_FAILURE=20, VIDEO_DRAW_CPU_NS=21;
     private static final String[] LABELS={"frame_notifications","image_acquire_attempts","frames_latched",
         "egl_images_created","egl_images_destroyed","gl_draws","image_acquire","image_import","gl_finish",
         "vertex_update","gl_cpu_submit","surface_texture_update","fence_poll","fence_fallbacks","ring_full_waits",
-        "fence_fallback","texture_cache_hits","producer_fence_pending"};
+        "fence_fallback","texture_cache_hits","producer_fence_pending","release_fence_cpu",
+        "release_fence_fds","input_failures","video_draw_cpu"};
     public final boolean enabled;
     private final AtomicLongArray counts=new AtomicLongArray(LABELS.length);
     private final AtomicLongArray nanos=new AtomicLongArray(LABELS.length);
+    private static final long[] HIST_NS={250_000,500_000,1_000_000,2_000_000,3_000_000,4_000_000,6_000_000,
+        8_000_000,10_000_000,12_000_000,14_000_000,16_667_000,20_000_000,25_000_000,33_333_000,
+        50_000_000,80_000_000,120_000_000,200_000_000,Long.MAX_VALUE};
+    private final AtomicLongArray histogram=new AtomicLongArray(LABELS.length*HIST_NS.length);
     private final AtomicLongArray maxima=new AtomicLongArray(LABELS.length);
     private final long[] oldCounts=new long[LABELS.length], oldNanos=new long[LABELS.length];
     private final PowerManager power;
@@ -49,10 +54,14 @@ public final class PlayerPerformanceMonitor implements AutoCloseable {
     public long begin(){return enabled?System.nanoTime():0;}
     public void event(int i){if(enabled)counts.incrementAndGet(i);}
     public void timed(int i,long start){
-        if(enabled && start!=0){
-            long elapsed=System.nanoTime()-start; nanos.addAndGet(i,elapsed); counts.incrementAndGet(i);
-            long m=maxima.get(i);while(elapsed>m&&!maxima.compareAndSet(i,m,elapsed))m=maxima.get(i);
-        }
+        if(enabled && start!=0)duration(i,System.nanoTime()-start);
+    }
+    public void duration(int i,long elapsed){
+        if(!enabled||elapsed<=0)return;
+        nanos.addAndGet(i,elapsed);counts.incrementAndGet(i);
+        long m=maxima.get(i);while(elapsed>m&&!maxima.compareAndSet(i,m,elapsed))m=maxima.get(i);
+        int b=0;while(elapsed>HIST_NS[b])b++;
+        histogram.incrementAndGet(i*HIST_NS.length+b);
     }
     public void latched(long timestamp){if(enabled){pts=timestamp;event(ACQUIRE_OK);}}
     public void input(String name){if(enabled)input=name;}
@@ -108,15 +117,30 @@ public final class PlayerPerformanceMonitor implements AutoCloseable {
                 long c=counts.get(i), n=nanos.get(i), max=maxima.getAndSet(i,0);
                 long diff=c-oldCounts[i], delta=n-oldNanos[i];
                 oldCounts[i]=c;oldNanos[i]=n;
-                if(i<=DRAW||i==FENCE_FALLBACK||i==RING_FULL||i>=TEXTURE_CACHE_HIT) {
+                if(i<=DRAW||i==FENCE_FALLBACK||i==RING_FULL||i==TEXTURE_CACHE_HIT||i==PRODUCER_FENCE_PENDING||i==RELEASE_FD||i==INPUT_FAILURE) {
                     row.put(LABELS[i],diff);
-                    if(i==DRAW||i==ACQUIRE_OK) row.put(LABELS[i]+"_per_sec",diff*1e9/dt);
-                } else if(diff>0){row.put(LABELS[i]+"_avg_ms",delta/1e6/diff);row.put(LABELS[i]+"_max_ms",max/1e6);}
+                    if(i==DRAW||i==ACQUIRE_OK||i==EGL_CREATE||i==RELEASE_FD) row.put(LABELS[i]+"_per_sec",diff*1e9/dt);
+                } else {
+                    if(diff>0){row.put(LABELS[i]+"_avg_ms",delta/1e6/diff);row.put(LABELS[i]+"_max_ms",max/1e6);}
+                    int[] buckets=new int[HIST_NS.length];int samples=0;
+                    for(int b=0;b<buckets.length;b++){
+                        buckets[b]=(int)histogram.getAndSet(i*HIST_NS.length+b,0); samples+=buckets[b];
+                    }
+                    if(samples>0){
+                        row.put(LABELS[i]+"_p50_bucket_upper_ms",quantile(buckets,samples,.5));
+                        row.put(LABELS[i]+"_p95_bucket_upper_ms",quantile(buckets,samples,.95));
+                    }
+                }
             }
             String line=row.toString();Log.i("PlayerPerformance",line);report.append(line);
         } catch (JSONException|RuntimeException e){Log.w("PlayerPerformance","sample unavailable",e);}
         lastNs=now;lastCpu=cpu;if(!closed)handler.postDelayed(this,1000);
     }};
+    private static Object quantile(int[] buckets,int n,double p){
+        int kth=(int)Math.ceil(n*p),cum=0;
+        for(int i=0;i<buckets.length;i++){cum+=buckets[i]; if(cum>=kth)return HIST_NS[i]==Long.MAX_VALUE?">200":HIST_NS[i]/1e6;}
+        return "unavailable";
+    }
     @Override public void close(){
         if(!enabled||closed)return;
         closed=true; handler.removeCallbacksAndMessages(null);thread.quitSafely();

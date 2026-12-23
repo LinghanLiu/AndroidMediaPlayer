@@ -35,6 +35,17 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
             "precision mediump float; uniform samplerExternalOES uTexture; " +
             "varying vec2 vUv; varying float vBrightness; " +
             "void main(){ vec4 c=texture2D(uTexture,vUv); gl_FragColor=vec4(c.rgb*vBrightness,1.0); }";
+    // Four subpixel samples in source UV space of each output pixel. Keep all
+    // mesh, brightness and geometry AA processing in the existing video draw.
+    private static final String VIDEO_FRAGMENT_FILTER =
+            "#extension GL_OES_EGL_image_external : require\n" +
+            "#extension GL_OES_standard_derivatives : require\n" +
+            "precision highp float; uniform samplerExternalOES uTexture; " +
+            "varying highp vec2 vUv; varying mediump float vBrightness; " +
+            "void main(){ vec2 x=.25*dFdx(vUv); vec2 y=.25*dFdy(vUv); " +
+            "vec3 c=texture2D(uTexture,vUv-x-y).rgb+texture2D(uTexture,vUv+x-y).rgb+ " +
+            "texture2D(uTexture,vUv-x+y).rgb+texture2D(uTexture,vUv+x+y).rgb; " +
+            "gl_FragColor=vec4(.25*c*vBrightness,1.0); }";
     private static final String LINE_VERTEX =
             "attribute vec2 aPosition; uniform float uPointSize; " +
             "void main(){ gl_Position=vec4(aPosition,0.0,1.0); gl_PointSize=uPointSize; }";
@@ -52,14 +63,16 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private int videoProgram, lineProgram, textureId;
     private final AtomicBoolean frameAvailable = new AtomicBoolean();
     private VideoFrameSource input;
-    private final boolean useImageReader, useFences, textureCache;
+    private final boolean useImageReader, useFences, textureCache, nativeRelease, filterRequested, edgeAA;
     private final String requestedScale;
     private final int consumerWidth,consumerHeight;
     private boolean hasVideoFrame;
     private final float[] textureMatrix = new float[16];
     private int bufferColumns=-1, bufferRows=-1;
     private FloatBuffer vertexData,lineData,handlesData;
-    private static final int VERTEX_STRIDE=5*Float.BYTES;
+    private static final int VERTEX_STRIDE=6*Float.BYTES;
+    private int coverageHandle;
+    private int[] perimeter;
     private int vbo,ibo,positionHandle,uvHandle,brightnessHandle,samplerHandle,matrixHandle;
     private WarpGrid uploadedGrid;
     private final boolean bypass;
@@ -76,6 +89,11 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
         this.listener = listener;
         this.metrics = metrics;
         this.useFences=useFences;this.textureCache=textureCache;
+        nativeRelease="NATIVE_IMAGE_READER".equalsIgnoreCase(requestedInput)
+                ||"NATIVE_IMAGE_READER_ANALYTIC_AA".equalsIgnoreCase(requestedInput);
+        edgeAA=!bypass && ("IMAGE_READER_ANALYTIC_AA".equalsIgnoreCase(requestedInput)
+                ||"NATIVE_IMAGE_READER_ANALYTIC_AA".equalsIgnoreCase(requestedInput));
+        filterRequested="IMAGE_READER_ADAPTIVE_FILTER".equalsIgnoreCase(requestedInput);
         this.bypass=bypass; flatGrid=bypass?new WarpGrid(displayWidth,displayHeight,2,2):null;
         String candidate=scale==null?"NONE":scale.toUpperCase(java.util.Locale.ROOT);
         if(!candidate.equals("NONE")&&!candidate.equals("MEDIACODEC_IMAGEREADER")
@@ -100,7 +118,7 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if(!candidate.equals("NONE")&&Build.VERSION.SDK_INT<29)
             android.util.Log.w("Downscale","Requested mode requires API 29; using original input");
         setEGLContextClientVersion(2);
-        setEGLConfigChooser(new AntialiasConfigChooser(msaa==0||msaa==2?msaa:4));
+        setEGLConfigChooser(new AntialiasConfigChooser(edgeAA?0:(msaa==0||msaa==2?msaa:4)));
         setPreserveEGLContextOnPause(true);
         setRenderer(this);
         setRenderMode(RENDERMODE_WHEN_DIRTY);
@@ -120,10 +138,32 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (metrics.enabled) { int[] v=new int[2]; GLES20.glGetIntegerv(0x80A9,v,0); GLES20.glGetIntegerv(0x80A8,v,1); metrics.egl(v[0],v[1]); }
         lineProgram = link(LINE_VERTEX, LINE_FRAGMENT);
         int[] names = new int[1];
-        videoProgram = link(VIDEO_VERTEX, VIDEO_FRAGMENT);
+        videoProgram=0;
+        if(filterRequested){
+            String ex=GLES20.glGetString(GLES20.GL_EXTENSIONS);
+            int[] range=new int[2],prec=new int[1];
+            GLES20.glGetShaderPrecisionFormat(GLES20.GL_FRAGMENT_SHADER,GLES20.GL_HIGH_FLOAT,range,0,prec,0);
+            if(ex!=null&&(" "+ex+" ").contains(" GL_OES_standard_derivatives ")&&prec[0]>=16){
+                try { videoProgram=link(VIDEO_VERTEX.replace("varying vec2 vUv","varying highp vec2 vUv")
+                     .replace("varying float vBrightness","varying mediump float vBrightness"),VIDEO_FRAGMENT_FILTER); }
+                catch(RuntimeException e){android.util.Log.w("AmpNativeReader","Filter shader unavailable",e);}
+            }
+            android.util.Log.i("AmpNativeReader","filter_active="+(videoProgram!=0)+" fragment_highp_bits="+prec[0]);
+        }
+        if(videoProgram==0 && edgeAA) {
+            String vert=VIDEO_VERTEX.replace("attribute vec2 aPosition;",
+                "attribute float aCoverage; varying mediump float vCoverage; attribute vec2 aPosition;")
+                .replace("void main(){","void main(){ vCoverage=aCoverage;");
+            String frag=VIDEO_FRAGMENT.replace("varying vec2 vUv;","varying mediump float vCoverage; varying vec2 vUv;")
+                .replace("c.rgb*vBrightness","c.rgb*(vBrightness*vCoverage)");
+            videoProgram=link(vert,frag);
+            android.util.Log.i("AmpNativeReader","edge_aa=shader_fringe");
+        }
+        if(videoProgram==0)videoProgram=link(VIDEO_VERTEX, VIDEO_FRAGMENT);
         positionHandle=GLES20.glGetAttribLocation(videoProgram,"aPosition");
         uvHandle=GLES20.glGetAttribLocation(videoProgram,"aUv");
         brightnessHandle=GLES20.glGetAttribLocation(videoProgram,"aBrightness");
+        coverageHandle=GLES20.glGetAttribLocation(videoProgram,"aCoverage");
         samplerHandle=GLES20.glGetUniformLocation(videoProgram,"uTexture");
         matrixHandle=GLES20.glGetUniformLocation(videoProgram,"uTextureMatrix");
         int[] buffers=new int[2]; GLES20.glGenBuffers(2,buffers,0);vbo=buffers[0];ibo=buffers[1];
@@ -136,9 +176,22 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
         VideoFrameSource previous=input;
         frameAvailable.set(false);
-        if (useImageReader && Build.VERSION.SDK_INT >= 29) input=new HardwareBufferVideoInput(textureId,this::onVideoFrame,
-                ()->postDelayed(this::retryVideoFrame,4),useFences,textureCache,consumerWidth,consumerHeight,requestedScale,metrics);
-        else input=new SurfaceTextureVideoInput(textureId,consumerWidth,consumerHeight,this::onVideoFrame,metrics);
+        input=null;
+        if(nativeRelease&&useImageReader&&Build.VERSION.SDK_INT>=33) {
+            try { input=new NativeFenceVideoInput(textureId,consumerWidth,consumerHeight,textureCache,this::onVideoFrame,
+                  ()->postDelayed(this::retryVideoFrame,4),metrics); }
+            catch(LinkageError|RuntimeException e){android.util.Log.w("AmpNativeReader","Native init failed; Java reader retained",e);}
+        }
+        if(input==null){
+            if (useImageReader && Build.VERSION.SDK_INT >= 29) input=new HardwareBufferVideoInput(textureId,this::onVideoFrame,
+                    ()->postDelayed(this::retryVideoFrame,4),useFences,textureCache,consumerWidth,consumerHeight,requestedScale,metrics);
+            else input=new SurfaceTextureVideoInput(textureId,consumerWidth,consumerHeight,this::onVideoFrame,metrics);
+        }
+        if(metrics.enabled) {
+            String ext=GLES20.glGetString(GLES20.GL_EXTENSIONS);
+            android.util.Log.i("AmpNativeReader","renderer="+GLES20.glGetString(GLES20.GL_RENDERER)
+                   +" timer_query="+(ext!=null&&(" "+ext+" ").contains(" GL_EXT_disjoint_timer_query ")));
+        }
         listener.onSurfaceReady(input.surface(),()->{if(previous!=null)previous.close();});
         hasVideoFrame = false;
         GLES20.glClearColor(0f, 0f, 0f, 1f);
@@ -180,22 +233,43 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
             long meshStart=metrics.begin();
             ensureBuffers(current);
             vertexData.clear();
-            for (WarpGrid.Point p:current.points) {
-                vertexData.put(2f*p.x/displayWidth-1f).put(1f-2f*p.y/displayHeight)
-                          .put(p.u).put(p.v).put(p.brightness);
+            for (WarpGrid.Point p:current.points) vertex(p,p.x,p.y,1f);
+            if(edgeAA) for(int i=0;i<perimeter.length;i++){
+                WarpGrid.Point p=current.points[perimeter[i]];
+                WarpGrid.Point a=current.points[perimeter[(i+perimeter.length-1)%perimeter.length]];
+                WarpGrid.Point b=current.points[perimeter[(i+1)%perimeter.length]];
+                float ax=p.x-a.x,ay=p.y-a.y,bx=b.x-p.x,by=b.y-p.y;
+                double al=Math.hypot(ax,ay),bl=Math.hypot(bx,by);
+                float dx=0,dy=0;
+                if(al>.01 && bl>.01){
+                    float nx1=(float)(ay/al),ny1=(float)(-ax/al),nx2=(float)(by/bl),ny2=(float)(-bx/bl);
+                    // Outward one-pixel miter; clamp tiny/acute concavities.
+                    float den=Math.max(.40f,1+nx1*nx2+ny1*ny2);
+                    dx=(nx1+nx2)/den;dy=(ny1+ny2)/den;
+                }
+                vertex(p,p.x+dx,p.y+dy,0f);
             }
             vertexData.flip();
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER,vbo);
-            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER,current.points.length*VERTEX_STRIDE,vertexData,GLES20.GL_STATIC_DRAW);
+            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER,vertexData.remaining()*Float.BYTES,vertexData,GLES20.GL_STATIC_DRAW);
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER,0);
             uploadedGrid=current;
             metrics.timed(VERTEX_NS,meshStart);
         }
-        if (hasVideoFrame) drawVideoMesh();
+        if (hasVideoFrame) {
+            long t=metrics.begin();
+            drawVideoMesh();
+            metrics.timed(VIDEO_DRAW_CPU_NS,t);
+            input.afterDraw();
+        }
         if(gridVisible&&!bypass) drawGrid(current);
         metrics.event(DRAW); metrics.timed(SUBMIT_NS,drawStart);
     }
 
+    private void vertex(WarpGrid.Point p,float x,float y,float a) {
+        vertexData.put(2f*x/displayWidth-1f).put(1f-2f*y/displayHeight)
+                  .put(p.u).put(p.v).put(p.brightness).put(a);
+    }
     private void drawVideoMesh() {
         int program = videoProgram;
         GLES20.glUseProgram(program);
@@ -211,7 +285,12 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
         GLES20.glVertexAttribPointer(uvHandle,2,GLES20.GL_FLOAT,false,VERTEX_STRIDE,2*Float.BYTES);
         GLES20.glEnableVertexAttribArray(brightnessHandle);
         GLES20.glVertexAttribPointer(brightnessHandle,1,GLES20.GL_FLOAT,false,VERTEX_STRIDE,4*Float.BYTES);
+        if(coverageHandle>=0){
+            GLES20.glEnableVertexAttribArray(coverageHandle);
+            GLES20.glVertexAttribPointer(coverageHandle,1,GLES20.GL_FLOAT,false,VERTEX_STRIDE,5*Float.BYTES);
+        }
         GLES20.glDrawElements(GLES20.GL_TRIANGLES,triangleCount,GLES20.GL_UNSIGNED_SHORT,0);
+        if(coverageHandle>=0)GLES20.glDisableVertexAttribArray(coverageHandle);
         GLES20.glDisableVertexAttribArray(positionHandle);
         GLES20.glDisableVertexAttribArray(uvHandle);
         GLES20.glDisableVertexAttribArray(brightnessHandle);
@@ -265,16 +344,29 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if(bufferColumns==g.columns && bufferRows==g.rows)return;
         bufferColumns=g.columns; bufferRows=g.rows;
         int count=g.points.length;
-        vertexData=allocateFloats(count*5);
+        if(edgeAA) {
+            perimeter=new int[2*(g.columns+g.rows)];
+            int i=0;
+            for(int x=0;x<g.columns;x++)perimeter[i++]=g.index(x,0);
+            for(int y=0;y<g.rows;y++)perimeter[i++]=g.index(g.columns,y);
+            for(int x=g.columns;x>0;x--)perimeter[i++]=g.index(x,g.rows);
+            for(int y=g.rows;y>0;y--)perimeter[i++]=g.index(0,y);
+        }
+        vertexData=allocateFloats(6*(count+(edgeAA?perimeter.length:0)));
         lineVertexCount=(g.columns*(g.rows+1)+g.rows*(g.columns+1))*2;
         lineData=allocateFloats(lineVertexCount*2); handlesData=allocateFloats(count*2);
-        triangleCount=bypass?6:g.columns*g.rows*6;
+        triangleCount=(bypass?6:g.columns*g.rows*6)+(edgeAA?perimeter.length*6:0);
         triangleData=ByteBuffer.allocateDirect(triangleCount*2).order(ByteOrder.nativeOrder()).asShortBuffer();
         if(bypass) triangleData.put((short)0).put((short)6).put((short)2).put((short)2).put((short)6).put((short)8);
         else
         for (int y = 0; y < g.rows; y++) for (int x = 0; x < g.columns; x++) {
             int a = y*(g.columns+1)+x, b=a+1, c=a+g.columns+1, d=c+1;
             triangleData.put((short)a).put((short)c).put((short)b).put((short)b).put((short)c).put((short)d);
+        }
+        if(edgeAA)for(int i=0;i<perimeter.length;i++){
+            int k=(i+1)%perimeter.length;short a=(short)perimeter[i],b=(short)perimeter[k];
+            short f=(short)(count+i),h=(short)(count+k);
+            triangleData.put(a).put(f).put(b).put(b).put(f).put(h);
         }
         triangleData.flip();
         GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER,ibo);
