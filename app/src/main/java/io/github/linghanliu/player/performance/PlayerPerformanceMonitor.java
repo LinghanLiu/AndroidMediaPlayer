@@ -15,12 +15,12 @@ import org.json.JSONObject;
 public final class PlayerPerformanceMonitor implements AutoCloseable {
     public static final int NOTICE=0, ACQUIRE_ATTEMPT=1, ACQUIRE_OK=2, EGL_CREATE=3, EGL_DESTROY=4,
         DRAW=5, ACQUIRE_NS=6, IMPORT_NS=7, FINISH_NS=8, VERTEX_NS=9, SUBMIT_NS=10, UPDATE_NS=11,
-        FENCE_POLL_NS=12, FENCE_FALLBACK=13, RING_FULL=14, FENCE_FALLBACK_NS=15, TEXTURE_CACHE_HIT=16, PRODUCER_FENCE_PENDING=17, RELEASE_FENCE_NS=18, RELEASE_FD=19, INPUT_FAILURE=20, VIDEO_DRAW_CPU_NS=21;
+        FENCE_POLL_NS=12, FENCE_FALLBACK=13, RING_FULL=14, FENCE_FALLBACK_NS=15, TEXTURE_CACHE_HIT=16, PRODUCER_FENCE_PENDING=17, RELEASE_FENCE_NS=18, RELEASE_FD=19, INPUT_FAILURE=20, VIDEO_DRAW_CPU_NS=21, DRAW_NEW_PTS=22, DRAW_REPEAT_PTS=23, SOURCE_PTS_GAP=24;
     private static final String[] LABELS={"frame_notifications","image_acquire_attempts","frames_latched",
         "egl_images_created","egl_images_destroyed","gl_draws","image_acquire","image_import","gl_finish",
         "vertex_update","gl_cpu_submit","surface_texture_update","fence_poll","fence_fallbacks","ring_full_waits",
         "fence_fallback","texture_cache_hits","producer_fence_pending","release_fence_cpu",
-        "release_fence_fds","input_failures","video_draw_cpu"};
+        "release_fence_fds","input_failures","video_draw_cpu","video_draw_new_pts","video_draw_repeat_pts","source_pts_gap_frames"};
     public final boolean enabled;
     private final AtomicLongArray counts=new AtomicLongArray(LABELS.length);
     private final AtomicLongArray nanos=new AtomicLongArray(LABELS.length);
@@ -36,6 +36,19 @@ public final class PlayerPerformanceMonitor implements AutoCloseable {
     private PerformanceReport report;
     private volatile boolean closed;
     private volatile long pts;
+    private long lastDrawPts=Long.MIN_VALUE;
+    public void videoDrawPts(long timestamp, double sourceFps){
+        if(!enabled||timestamp<=0)return;
+        if(timestamp==lastDrawPts){event(DRAW_REPEAT_PTS);return;}
+        if(sourceFps>0&&lastDrawPts>0&&timestamp>lastDrawPts){
+            double steps=(timestamp-lastDrawPts)*sourceFps/1e9;
+            long rounded=Math.round(steps);
+            // Constant-rate test fixture only. Do not turn loop discontinuities into dropped frames.
+            if(rounded>1&&rounded<60&&Math.abs(steps-rounded)<.24)counts.addAndGet(SOURCE_PTS_GAP,rounded-1);
+        }
+        lastDrawPts=timestamp;
+        event(DRAW_NEW_PTS);
+    }
     private volatile int ownedImages=-1;
     private volatile int eglSamples=-1, eglSampleBuffers=-1;
     private volatile String input="unavailable", sync="unavailable", format="unavailable",
@@ -117,7 +130,7 @@ public final class PlayerPerformanceMonitor implements AutoCloseable {
                 long c=counts.get(i), n=nanos.get(i), max=maxima.getAndSet(i,0);
                 long diff=c-oldCounts[i], delta=n-oldNanos[i];
                 oldCounts[i]=c;oldNanos[i]=n;
-                if(i<=DRAW||i==FENCE_FALLBACK||i==RING_FULL||i==TEXTURE_CACHE_HIT||i==PRODUCER_FENCE_PENDING||i==RELEASE_FD||i==INPUT_FAILURE) {
+                if(i<=DRAW||i==FENCE_FALLBACK||i==RING_FULL||i==TEXTURE_CACHE_HIT||i==PRODUCER_FENCE_PENDING||i==RELEASE_FD||i==INPUT_FAILURE||i>=DRAW_NEW_PTS) {
                     row.put(LABELS[i],diff);
                     if(i==DRAW||i==ACQUIRE_OK||i==EGL_CREATE||i==RELEASE_FD) row.put(LABELS[i]+"_per_sec",diff*1e9/dt);
                 } else {
@@ -129,6 +142,7 @@ public final class PlayerPerformanceMonitor implements AutoCloseable {
                     if(samples>0){
                         row.put(LABELS[i]+"_p50_bucket_upper_ms",quantile(buckets,samples,.5));
                         row.put(LABELS[i]+"_p95_bucket_upper_ms",quantile(buckets,samples,.95));
+                        if(i==IMPORT_NS||i==SUBMIT_NS) row.put(LABELS[i]+"_p99_bucket_upper_ms",quantile(buckets,samples,.99));
                     }
                 }
             }

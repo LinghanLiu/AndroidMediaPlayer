@@ -76,18 +76,48 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private int vbo,ibo,positionHandle,uvHandle,brightnessHandle,samplerHandle,matrixHandle;
     private WarpGrid uploadedGrid;
     private final boolean bypass;
+    private final String p0;
+    private final ByteBuffer diagnosticPixel=ByteBuffer.allocateDirect(4);
+    private int mrtFramebuffer, mrtColor, staticTexture, destinationWidth, destinationHeight, p0Batches;
+    private boolean staticRgba(){return "T02".equals(p0)||"T03".equals(p0);}
+    private boolean heldImage(){return "T04".equals(p0);}
+    private boolean texturePattern(){return "ST_CANVAS".equals(p0);}
+    private final android.os.Handler patternHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable patternLoop;
+    private void startPattern(android.view.Surface s){
+        patternLoop=new Runnable(){
+            int n;
+            public void run(){
+                if(!s.isValid()||!isAttachedToWindow())return;
+                try{
+                    android.graphics.Canvas c=s.lockCanvas(null);
+                    try{
+                        c.drawColor((n&1)==0?0xff204080:0xff702010);
+                        android.graphics.Paint paint=new android.graphics.Paint();
+                        paint.setColor((n&1)==0?0xff30dd40:0xff30aaf0);
+                        c.drawRect(c.getWidth()/4f,c.getHeight()/4f,c.getWidth()*3/4f,c.getHeight()*3/4f,paint);
+                        n++;
+                    }finally{s.unlockCanvasAndPost(c);}
+                }catch(RuntimeException e){android.util.Log.w("AmpP0","Synthetic producer failure",e);return;}
+                patternHandler.postDelayed(this,370);
+            }
+        };
+        patternHandler.post(patternLoop);
+    }
+    private boolean offscreen(){return staticRgba()||heldImage()||"T08".equals(p0)||"T09".equals(p0);}
+    private boolean isolated(){return staticRgba()||heldImage();}
     private final WarpGrid flatGrid;
     private java.nio.ShortBuffer triangleData;
     private int triangleCount, lineVertexCount;
 
     WarpGLView(Context context, int displayWidth, int displayHeight, WarpGrid grid,
-               PlayerPerformanceMonitor metrics, String requestedInput, String scale, boolean allowUnqualifiedSurface, boolean useFences, boolean textureCache, int msaa, boolean bypass, SurfaceListener listener) {
+               PlayerPerformanceMonitor metrics, String requestedInput, String scale, boolean allowUnqualifiedSurface, boolean useFences, boolean textureCache, int msaa, boolean bypass, String p0, SurfaceListener listener) {
         super(context);
         this.displayWidth = displayWidth;
         this.displayHeight = displayHeight;
         this.grid = grid.copy();
         this.listener = listener;
-        this.metrics = metrics;
+        this.metrics = metrics; this.p0=p0;
         this.useFences=useFences;this.textureCache=textureCache;
         nativeRelease="NATIVE_IMAGE_READER".equalsIgnoreCase(requestedInput)
                 ||"NATIVE_IMAGE_READER_ANALYTIC_AA".equalsIgnoreCase(requestedInput);
@@ -104,8 +134,8 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
         boolean blockedSurface=Rk3528VideoInput.isRequired()&&!allowUnqualifiedSurface
                 && (candidate.equals("MEDIACODEC_SURFACE")||"SURFACE_TEXTURE".equalsIgnoreCase(requestedInput));
         boolean sizeRequest=candidate.startsWith("MEDIACODEC_")&&Build.VERSION.SDK_INT>=29&&!blockedSurface;
-        consumerWidth=sizeRequest?1920:3840;
-        consumerHeight=sizeRequest?1080:2160;
+        consumerWidth="ST_CANVAS".equals(p0)?1920:(sizeRequest?1920:3840);
+        consumerHeight="ST_CANVAS".equals(p0)?1080:(sizeRequest?1080:2160);
         useImageReader=blockedSurface || Build.VERSION.SDK_INT>=29 && !candidate.equals("MEDIACODEC_SURFACE")
                 && (candidate.equals("MEDIACODEC_IMAGEREADER")||candidate.equals("RGA")
                 ||(!"SURFACE_TEXTURE".equalsIgnoreCase(requestedInput)
@@ -159,7 +189,20 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
             videoProgram=link(vert,frag);
             android.util.Log.i("AmpNativeReader","edge_aa=shader_fringe");
         }
+        if("T05".equals(p0) || "SOLID".equals(p0)) {
+            if(videoProgram!=0)GLES20.glDeleteProgram(videoProgram);
+            String basic=VIDEO_FRAGMENT.replace("c.rgb*vBrightness","c.rgb");
+            if("SOLID".equals(p0))basic="precision mediump float; void main(){ gl_FragColor=vec4(.25,.5,.75,1.0); }";
+            videoProgram=link(VIDEO_VERTEX,basic);
+        }
         if(videoProgram==0)videoProgram=link(VIDEO_VERTEX, VIDEO_FRAGMENT);
+        if(staticRgba()){
+            // RGBA analog of the same mesh, brightness, linear filtering and edge fringe.
+            GLES20.glDeleteProgram(videoProgram);
+            String v=VIDEO_VERTEX.replace("attribute vec2 aPosition;","attribute float aCoverage; varying mediump float vCoverage; attribute vec2 aPosition;").replace("void main(){","void main(){ vCoverage=aCoverage;");
+            String f=VIDEO_FRAGMENT.substring(VIDEO_FRAGMENT.indexOf('\n')+1).replace("samplerExternalOES","sampler2D").replace("varying vec2 vUv;","varying mediump float vCoverage; varying vec2 vUv;").replace("c.rgb*vBrightness","c.rgb*(vBrightness*vCoverage)");
+            videoProgram=link(v,f);
+        }
         positionHandle=GLES20.glGetAttribLocation(videoProgram,"aPosition");
         uvHandle=GLES20.glGetAttribLocation(videoProgram,"aUv");
         brightnessHandle=GLES20.glGetAttribLocation(videoProgram,"aBrightness");
@@ -177,12 +220,13 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
         VideoFrameSource previous=input;
         frameAvailable.set(false);
         input=null;
-        if(nativeRelease&&useImageReader&&Build.VERSION.SDK_INT>=33) {
+        p0Batches=0; mrtFramebuffer=0; mrtColor=0; staticTexture=0;
+        if(!staticRgba()&&nativeRelease&&useImageReader&&Build.VERSION.SDK_INT>=33) {
             try { input=new NativeFenceVideoInput(textureId,consumerWidth,consumerHeight,textureCache,this::onVideoFrame,
                   ()->postDelayed(this::retryVideoFrame,4),metrics); }
             catch(LinkageError|RuntimeException e){android.util.Log.w("AmpNativeReader","Native init failed; Java reader retained",e);}
         }
-        if(input==null){
+        if(input==null&&!staticRgba()){
             if (useImageReader && Build.VERSION.SDK_INT >= 29) input=new HardwareBufferVideoInput(textureId,this::onVideoFrame,
                     ()->postDelayed(this::retryVideoFrame,4),useFences,textureCache,consumerWidth,consumerHeight,requestedScale,metrics);
             else input=new SurfaceTextureVideoInput(textureId,consumerWidth,consumerHeight,this::onVideoFrame,metrics);
@@ -192,7 +236,23 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
             android.util.Log.i("AmpNativeReader","renderer="+GLES20.glGetString(GLES20.GL_RENDERER)
                    +" timer_query="+(ext!=null&&(" "+ext+" ").contains(" GL_EXT_disjoint_timer_query ")));
         }
-        listener.onSurfaceReady(input.surface(),()->{if(previous!=null)previous.close();});
+        if(staticRgba()){
+            if(previous!=null)previous.close();
+            setupStatic("T02".equals(p0)?1920:3840,"T02".equals(p0)?1080:2160);
+        }else if(texturePattern()){
+            if(previous!=null)previous.close();
+            startPattern(input.surface());
+        }else listener.onSurfaceReady(input.surface(),()->{if(previous!=null)previous.close();});
+        if(metrics.enabled&&p0!=null){
+            android.opengl.EGLDisplay d=android.opengl.EGL14.eglGetCurrentDisplay();
+            android.opengl.EGLSurface surf=android.opengl.EGL14.eglGetCurrentSurface(android.opengl.EGL14.EGL_DRAW);
+            int[] v=new int[1]; android.opengl.EGL14.eglQuerySurface(d,surf,android.opengl.EGL14.EGL_WIDTH,v,0); int windowW=v[0];
+            android.opengl.EGL14.eglQuerySurface(d,surf,android.opengl.EGL14.EGL_HEIGHT,v,0);
+            int[] max=new int[1]; GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE,max,0);
+            android.util.Log.i("AmpP0","GL_VENDOR="+GLES20.glGetString(GLES20.GL_VENDOR)+" GL_VERSION="+GLES20.glGetString(GLES20.GL_VERSION)+" maxTexture="+max[0]+" EGL_VERSION="+android.opengl.EGL14.eglQueryString(d,android.opengl.EGL14.EGL_VERSION)+" window="+windowW+"x"+v[0]);
+            android.util.Log.i("AmpP0","GL_EXTENSIONS="+GLES20.glGetString(GLES20.GL_EXTENSIONS));
+            android.util.Log.i("AmpP0","EGL_EXTENSIONS="+android.opengl.EGL14.eglQueryString(d,android.opengl.EGL14.EGL_EXTENSIONS));
+        }
         hasVideoFrame = false;
         GLES20.glClearColor(0f, 0f, 0f, 1f);
     }
@@ -215,11 +275,13 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     @Override protected void onDetachedFromWindow() {
+        if(patternLoop!=null)patternHandler.removeCallbacks(patternLoop);
         super.onDetachedFromWindow(); // Wait for the GL thread to stop using the input.
         releaseInput();
     }
 
     @Override public void onSurfaceChanged(GL10 gl, int width, int height) {
+        destinationWidth=width; destinationHeight=height;
         GLES20.glViewport(0, 0, width, height);
         requestRender();
     }
@@ -227,7 +289,9 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
     @Override public void onDrawFrame(GL10 gl) {
         long drawStart=metrics.begin();
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-        if (frameAvailable.getAndSet(false) && input!=null) hasVideoFrame=input.latch(textureMatrix);
+        if (frameAvailable.getAndSet(false) && input!=null && (!heldImage()||!hasVideoFrame)) hasVideoFrame=input.latch(textureMatrix);
+        if(staticRgba()) android.opengl.Matrix.setIdentityM(textureMatrix,0);
+        if(heldImage()&&hasVideoFrame&&p0Batches>=5)return;
         WarpGrid current = bypass?flatGrid:grid;
         if(current!=uploadedGrid) {
             long meshStart=metrics.begin();
@@ -256,16 +320,80 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
             uploadedGrid=current;
             metrics.timed(VERTEX_NS,meshStart);
         }
-        if (hasVideoFrame) {
+        if (hasVideoFrame||staticRgba()) {
+            if(offscreen()) beginOffscreen();
             long t=metrics.begin();
-            drawVideoMesh();
+            if(isolated()){
+                // All commands in this timed batch complete on GPU. This is service throughput, not presentation.
+                final int n=16;
+                long start=System.nanoTime();
+                for(int j=0;j<n;j++){
+                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                    drawVideoMesh();
+                    // Drain each draw to avoid the driver eliding opaque draws superseded by later clears.
+                    GLES20.glFinish();
+                }
+                double elapsed=(System.nanoTime()-start)/1e6;
+                if(p0Batches==0) verifyFbo();
+                android.util.Log.i("AmpP0","batch mode="+p0+" number="+p0Batches+" n="+n+" elapsedMs="+elapsed+" fps="+(n*1000.0/elapsed));
+                if(++p0Batches<5)requestRender();
+            }else {
+                drawVideoMesh();
+                // Diagnostics only. A tiny read forces a sampled target to materialize and adds a blocking wait.
+                if(offscreen())GLES20.glReadPixels(640,360,1,1,GLES20.GL_RGBA,GLES20.GL_UNSIGNED_BYTE,diagnosticPixel);
+            }
             metrics.timed(VIDEO_DRAW_CPU_NS,t);
-            input.afterDraw();
+            if(input!=null){
+                if(!isolated())metrics.videoDrawPts(input.timestampNs(),nativeRelease?60:0);
+                input.afterDraw();
+            }
+            if(offscreen()){
+                if(!isolated()&&p0Batches++==0)verifyFbo();
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER,0);
+                GLES20.glViewport(0,0,destinationWidth,destinationHeight);
+            }
         }
         if(gridVisible&&!bypass) drawGrid(current);
         metrics.event(DRAW); metrics.timed(SUBMIT_NS,drawStart);
     }
 
+    private void setupStatic(int w,int h){
+        // Upload once, outside every timed batch. Diagnostic synthetic texture, not video pixel processing.
+        ByteBuffer b=ByteBuffer.allocateDirect(w*h*4).order(ByteOrder.nativeOrder());
+        java.nio.IntBuffer pixels=b.asIntBuffer();
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++)pixels.put(0xff000000 | ((x/16+y/8)&255)<<16 | (48+(x/8)%190)<<8 | (40+(y/8)%190));
+        staticTexture=rgbaTexture(w,h,b);
+    }
+    private int rgbaTexture(int w,int h,ByteBuffer b){
+        int[] a=new int[1]; GLES20.glGenTextures(1,a,0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,a[0]);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,GLES20.GL_TEXTURE_MIN_FILTER,GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,GLES20.GL_TEXTURE_MAG_FILTER,GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,GLES20.GL_TEXTURE_WRAP_S,GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,GLES20.GL_TEXTURE_WRAP_T,GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D,0,GLES20.GL_RGBA,w,h,0,GLES20.GL_RGBA,GLES20.GL_UNSIGNED_BYTE,b);
+        int e=GLES20.glGetError(); if(e!=0)throw new IllegalStateException("RGBA "+w+"x"+h+" glError="+e);
+        return a[0];
+    }
+    private void beginOffscreen(){
+        int w="T08".equals(p0)?1280:1920,h="T08".equals(p0)?720:1080;
+        if(mrtFramebuffer==0){
+            mrtColor=rgbaTexture(w,h,null);
+            int[] a=new int[1]; GLES20.glGenFramebuffers(1,a,0); mrtFramebuffer=a[0];
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER,mrtFramebuffer);
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER,GLES20.GL_COLOR_ATTACHMENT0,GLES20.GL_TEXTURE_2D,mrtColor,0);
+            if(GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)!=GLES20.GL_FRAMEBUFFER_COMPLETE)throw new IllegalStateException("FBO incomplete "+w+"x"+h);
+        }else GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER,mrtFramebuffer);
+        GLES20.glViewport(0,0,w,h); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+    }
+    private void verifyFbo(){
+        int x="T08".equals(p0)?640:960, y="T08".equals(p0)?360:540;
+        ByteBuffer b=ByteBuffer.allocateDirect(16*16*4);
+        GLES20.glReadPixels(x,y,16,16,GLES20.GL_RGBA,GLES20.GL_UNSIGNED_BYTE,b);
+        int error=GLES20.glGetError(), colors=0;
+        for(int i=0;i<16*16;i++)if(((b.get(4*i)&255)+(b.get(4*i+1)&255)+(b.get(4*i+2)&255))>30)colors++;
+        android.util.Log.i("AmpP0","fbo "+p0+" nonBlack="+colors+" glError="+error);
+    }
     private void vertex(WarpGrid.Point p,float x,float y,float a) {
         vertexData.put(2f*x/displayWidth-1f).put(1f-2f*y/displayHeight)
                   .put(p.u).put(p.v).put(p.brightness).put(a);
@@ -274,17 +402,18 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
         int program = videoProgram;
         GLES20.glUseProgram(program);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, input.texture());
+        if(staticRgba()) GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,staticTexture);
+        else GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,input.texture());
         GLES20.glUniform1i(samplerHandle,0);
         GLES20.glUniformMatrix4fv(matrixHandle,1,false,textureMatrix,0);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER,vbo);
         GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER,ibo);
         GLES20.glEnableVertexAttribArray(positionHandle);
         GLES20.glVertexAttribPointer(positionHandle,2,GLES20.GL_FLOAT,false,VERTEX_STRIDE,0);
-        GLES20.glEnableVertexAttribArray(uvHandle);
-        GLES20.glVertexAttribPointer(uvHandle,2,GLES20.GL_FLOAT,false,VERTEX_STRIDE,2*Float.BYTES);
-        GLES20.glEnableVertexAttribArray(brightnessHandle);
-        GLES20.glVertexAttribPointer(brightnessHandle,1,GLES20.GL_FLOAT,false,VERTEX_STRIDE,4*Float.BYTES);
+        if(uvHandle>=0)GLES20.glEnableVertexAttribArray(uvHandle);
+        if(uvHandle>=0)GLES20.glVertexAttribPointer(uvHandle,2,GLES20.GL_FLOAT,false,VERTEX_STRIDE,2*Float.BYTES);
+        if(brightnessHandle>=0)GLES20.glEnableVertexAttribArray(brightnessHandle);
+        if(brightnessHandle>=0)GLES20.glVertexAttribPointer(brightnessHandle,1,GLES20.GL_FLOAT,false,VERTEX_STRIDE,4*Float.BYTES);
         if(coverageHandle>=0){
             GLES20.glEnableVertexAttribArray(coverageHandle);
             GLES20.glVertexAttribPointer(coverageHandle,1,GLES20.GL_FLOAT,false,VERTEX_STRIDE,5*Float.BYTES);
@@ -292,8 +421,8 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
         GLES20.glDrawElements(GLES20.GL_TRIANGLES,triangleCount,GLES20.GL_UNSIGNED_SHORT,0);
         if(coverageHandle>=0)GLES20.glDisableVertexAttribArray(coverageHandle);
         GLES20.glDisableVertexAttribArray(positionHandle);
-        GLES20.glDisableVertexAttribArray(uvHandle);
-        GLES20.glDisableVertexAttribArray(brightnessHandle);
+        if(uvHandle>=0)GLES20.glDisableVertexAttribArray(uvHandle);
+        if(brightnessHandle>=0)GLES20.glDisableVertexAttribArray(brightnessHandle);
         GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER,0);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER,0);
     }

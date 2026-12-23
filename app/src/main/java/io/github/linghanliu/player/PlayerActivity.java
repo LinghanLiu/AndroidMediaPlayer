@@ -32,6 +32,7 @@ public final class PlayerActivity extends Activity implements PlaybackEngine.Lis
     };
     private static final String[] PRESETS = {"自由/规则", "梯形", "桶形", "枕形", "波浪"};
     private WarpGLView output;
+    private boolean p0Direct;
     private io.github.linghanliu.player.performance.PlayerPerformanceMonitor metrics;
     private TextView panel;
     private File clip;
@@ -68,9 +69,21 @@ public final class PlayerActivity extends Activity implements PlaybackEngine.Lis
 
         if (getIntent().getBooleanExtra("benchmark",false)) { mode=1; hidden=true; gridVisible=false; }
         FrameLayout root = new FrameLayout(this);
+        String v26 = getIntent().getBooleanExtra("benchmark",false)?getIntent().getStringExtra("p0_case"):null;
+        p0Direct="T01".equals(v26);
+        if(p0Direct){
+            android.view.SurfaceView view=new android.view.SurfaceView(this);
+            root.addView(view,new FrameLayout.LayoutParams(-1,-1));
+            view.getHolder().addCallback(new android.view.SurfaceHolder.Callback(){
+                public void surfaceCreated(android.view.SurfaceHolder h){decoderSurface=h.getSurface();surfaceReady=true;startIfReady();}
+                public void surfaceChanged(android.view.SurfaceHolder h,int format,int w,int height){}
+                public void surfaceDestroyed(android.view.SurfaceHolder h){surfaceReady=false;decoderSurface=null;release();}
+            });
+            metrics.input("IJK_SURFACEVIEW_DIRECT");
+        }else{
         output = new WarpGLView(this, displayWidth, displayHeight, grid, metrics, getIntent().getStringExtra("video_input"),getIntent().getStringExtra("video_scale"),
                 getIntent().getBooleanExtra("benchmark",false)&&getIntent().getBooleanExtra("test_unqualified_surface",false),getIntent().getBooleanExtra("gpu_fence",false),getIntent().getBooleanExtra("texture_cache",false),
-                getIntent().getIntExtra("msaa",4),getIntent().getBooleanExtra("benchmark",false)&&getIntent().getBooleanExtra("mesh_bypass",false), (surface, closePrevious) -> runOnUiThread(() -> {
+                getIntent().getIntExtra("msaa",4),getIntent().getBooleanExtra("benchmark",false)&&getIntent().getBooleanExtra("mesh_bypass",false), v26, (surface, closePrevious) -> runOnUiThread(() -> {
             long position = engine != null ? engine.getPosition() : 0;
             try { if (engine != null) release(); }
             finally { closePrevious.run(); }
@@ -82,6 +95,7 @@ public final class PlayerActivity extends Activity implements PlaybackEngine.Lis
         }));
         root.addView(output, new FrameLayout.LayoutParams(-1, -1));
         output.setOnTouchListener(this::onMeshTouch);
+        }
 
         panel = new TextView(this);
         panel.setTextColor(Color.WHITE);
@@ -93,10 +107,23 @@ public final class PlayerActivity extends Activity implements PlaybackEngine.Lis
         params.setMargins(pad, pad, 0, 0);
         root.addView(panel, params);
         setContentView(root);
-        output.setEditor(editor, selectedPoint);
-        output.setGridVisible(gridVisible);
+        if(output!=null){output.setEditor(editor, selectedPoint);output.setGridVisible(gridVisible);}
 
+        if("T02".equals(v26)||"T03".equals(v26))return;
         IO.execute(() -> {
+            if("T01".equals(v26)&&android.os.Build.VERSION.SDK_INT>=31){
+                try{
+                    android.media.MediaCodec c=android.media.MediaCodec.createByCodecName("c2.rk.hevc.decoder");
+                    try{
+                        java.util.List<String> vendorParams=c.getSupportedVendorParameters();
+                        android.util.Log.i("AmpP0","HEVC vendor parameter count="+vendorParams.size());
+                        for(String param:vendorParams){
+                            android.media.MediaCodec.ParameterDescriptor descriptor=c.getParameterDescriptor(param);
+                            android.util.Log.i("AmpP0","HEVC vendor parameter "+param+" type="+(descriptor==null?-1:descriptor.getType()));
+                        }
+                    }finally{c.release();}
+                }catch(Exception e){android.util.Log.w("AmpP0","Vendor parameter query failed",e);}
+            }
             try {
                 String fixture=(getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0
                         ?getIntent().getStringExtra("test_clip"):null;

@@ -4,11 +4,11 @@ android {
     namespace 'io.github.linghanliu.player'
     compileSdk 36
     defaultConfig {
-        applicationId 'io.github.linghanliu.player.v25'
+        applicationId 'io.github.linghanliu.player.v26'
         minSdk 23
         targetSdk 35
         versionCode 1
-        versionName '0.2.5-x98k-native-release'
+        versionName '0.2.6-x98k-bench'
         ndk { abiFilters 'arm64-v8a' }
     }
     androidResources { noCompress += 'mp4' }
@@ -23,3 +23,4 @@ dependencies {
 
 
 }
+
