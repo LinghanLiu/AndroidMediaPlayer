@@ -59,7 +59,7 @@
       <div id="transport" class="btn-row playback-tools" role="group" aria-label="播放操作">
         <button data-action="previous" data-icon="previous">上一项</button><button data-action="pause" data-icon="pause">暂停</button><button data-action="resume" data-icon="play">继续播放</button><button data-action="stop" data-icon="stop">停止</button><button data-action="next" data-icon="next">下一项</button><button id="blank" disabled>启用黑屏</button><button id="reloadControl" data-icon="refresh">刷新设备</button>
       </div>
-      <div class="control-strip" role="group" aria-label="音量与播放设置">
+      <div class="control-strip" role="group" aria-label="音量与循环设置">
         <div class="volume-inline">
           <label for="volume">音量</label>
           <input id="volume" type="range" min="0" max="100" value="0" disabled>
@@ -80,23 +80,11 @@
           </select>
           <span id="displayModeHint" class="sr">资源比例保留素材原有比例，可能留边；窗口比例铺满窗口，可能拉伸。</span>
         </div>
-        <div class="control-option">
-          <label for="transitionDuration">切换效果</label>
-          <select id="transitionDuration" disabled>
-            <option value="0">无效果</option><option value="400">快速</option><option value="1000" selected>慢速</option>
-          </select>
-        </div>
       </div>
       <div id="settingsJumps" hidden></div>
       <div class="btn-row"><button id="saveSettings" disabled>应用设置</button><button id="reloadSettings" data-icon="refresh">读取设备设置</button></div>
       <p id="settingsMessage" class="feedback" role="status"></p>
     </div>
-    <section id="paired-sync" class="card" aria-labelledby="paired-sync-title" hidden>
-      <h2 id="paired-sync-title">设备同步</h2>
-      <p id="paired-sync-state" class="muted" role="status"></p>
-      <div class="btn-row"><button id="paired-sync-start" type="button" disabled>同步播放当前素材</button>
-        <button id="paired-sync-stop" type="button" disabled>停止同步</button></div>
-    </section>
     <div id="previewTile" class="card">
       <h2>画面预览</h2>
       <label class="check"><input type="checkbox" id="previewEnabled"> 显示设备预览</label>

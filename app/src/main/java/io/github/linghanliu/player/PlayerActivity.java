@@ -41,7 +41,7 @@ public final class PlayerActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         playback=new PlaybackController(this);
         preview=new V1SurfacePreview(playback);
-        lan=new V1HttpHost(this,playback,preview); lan.startConfiguredSync();
+        lan=new V1HttpHost(this,playback,preview);
         FrameLayout root=new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         SurfaceView surface=new SurfaceView(this);
@@ -86,9 +86,9 @@ public final class PlayerActivity extends Activity {
         blankLayer.setVisibility(View.GONE);
 
         surface.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(SurfaceHolder holder) { lan.groupSurface(true); preview.setSurfaceView(surface); playback.setSurface(holder.getSurface()); }
+            @Override public void surfaceCreated(SurfaceHolder holder) { preview.setSurfaceView(surface); playback.setSurface(holder.getSurface()); }
             @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { preview.setSurfaceView(surface); }
-            @Override public void surfaceDestroyed(SurfaceHolder holder) { lan.groupSurface(false); preview.setSurfaceView(null); playback.setSurface(null); }
+            @Override public void surfaceDestroyed(SurfaceHolder holder) { preview.setSurfaceView(null); playback.setSurface(null); }
         });
 
         controls=new LinearLayout(this);
@@ -97,12 +97,11 @@ public final class PlayerActivity extends Activity {
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(0xc0000000);
         status.setPadding(16, 8, 16, 8);
-        status.setText("V1 C21.1 · Web control is off · Select a local sample");
+        status.setText("V1 C20.4 · Web control is off · Select a local sample");
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout row=new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
         Button choose=button("Open local file", row, () -> {
-            if(lan.groupOwnsPlayback())return;
             Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             // Include raw streams and samples whose document provider labels them octet-stream.
@@ -152,7 +151,7 @@ public final class PlayerActivity extends Activity {
                 else if(which==1) selectServerIdentity();
                 else if(which==2) new AlertDialog.Builder(this)
                     .setTitle("Windows localhost only")
-                    .setMessage("Open the normal web controls only at http://127.0.0.1:18083 via the authorized Windows loopback bridge. Nothing opens on LAN. The local listener stops when this app closes.")
+                    .setMessage("Open the normal web controls only at http://127.0.0.1:8083 via the authorized Windows loopback bridge. Nothing opens on LAN. The local listener stops when this app closes.")
                     .setPositiveButton("Start local controls",(d,w) -> {
                         status.setText("Starting Windows localhost control...");
                         lan.startLocalTest(status::setText);
@@ -309,7 +308,6 @@ public final class PlayerActivity extends Activity {
     }
 
     private void togglePause() {
-        if(lan.groupOwnsPlayback())return;
         switch (playback.getState().phase) {
             case PLAYING: case STARTING: playback.pause(); break;
             case PAUSED: case PREPARED: playback.resume(); break;
@@ -335,14 +333,12 @@ public final class PlayerActivity extends Activity {
     }
 
     @Override protected void onResume() {
-        if(lan!=null)lan.groupForeground(true);
         super.onResume();
         if(preview!=null) preview.setForeground(true);
         if(crossfade!=null) crossfade.setForeground(true);
     }
 
     @Override protected void onPause() {
-        if(lan!=null)lan.groupForeground(false);
         if(crossfade!=null) crossfade.setForeground(false);
         if(preview!=null) preview.setForeground(false);
         super.onPause();

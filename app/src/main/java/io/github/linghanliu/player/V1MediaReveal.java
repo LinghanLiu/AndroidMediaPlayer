@@ -16,7 +16,7 @@ import android.view.View;
 
 /** Media overlay layer for incoming stills. The only video decoder stays on the regular SurfaceView. */
 final class V1MediaReveal extends SurfaceView implements SurfaceHolder.Callback {
-    static final long SURFACE_WAIT_MS=170L, SETTLE_MS=34L;
+    static final long FADE_MS=1000L, SURFACE_WAIT_MS=170L, SETTLE_MS=34L;
     static final int MAX_PIXELS=1920*1200, MAX_AXIS=2560;
     private static final long MAX_POST_MS=85L;
     private static final long POST_SPACING_MS=34L; // at most ~30 posts/sec, never catch up
@@ -28,13 +28,12 @@ final class V1MediaReveal extends SurfaceView implements SurfaceHolder.Callback 
     private static final class Job {
         final V1StillSurface.PostedFrame frame;
         final Runnable opaque,failed;
-        final int durationMs;
         long started=-1, maxPostMs;
         int posts;
         boolean midLogged;
         Runnable timeout,step,last;
-        Job(V1StillSurface.PostedFrame frame,int durationMs,Runnable opaque,Runnable failed) {
-            this.frame=frame;this.durationMs=durationMs;this.opaque=opaque;this.failed=failed;
+        Job(V1StillSurface.PostedFrame frame,Runnable opaque,Runnable failed) {
+            this.frame=frame;this.opaque=opaque;this.failed=failed;
         }
     }
 
@@ -53,11 +52,11 @@ final class V1MediaReveal extends SurfaceView implements SurfaceHolder.Callback 
         return w>0 && h>0 && w<=MAX_AXIS && h<=MAX_AXIS && (long)w*h<=MAX_PIXELS;
     }
 
-    boolean start(Bitmap image,boolean fill,int fadeMs,Runnable opaque,Runnable failed) {
-        if(active!=null || fadeMs<=0 || image.hasAlpha() || !isAttachedToWindow() ||
+    boolean start(Bitmap image,boolean fill,Runnable opaque,Runnable failed) {
+        if(active!=null || image.hasAlpha() || !isAttachedToWindow() ||
                 !fitsViewport(getWidth(),getHeight()) || getHolder().getSurface().isValid()) return false;
         alphaFormat=false;
-        Job job=new Job(new V1StillSurface.PostedFrame(image,getWidth(),getHeight(),fill),fadeMs,opaque,failed);
+        Job job=new Job(new V1StillSurface.PostedFrame(image,getWidth(),getHeight(),fill),opaque,failed);
         active=job;
         job.timeout=() -> fail(job,"Surface unavailable or non-alpha");
         main.postDelayed(job.timeout,SURFACE_WAIT_MS);
@@ -85,24 +84,21 @@ final class V1MediaReveal extends SurfaceView implements SurfaceHolder.Callback 
         if(job!=null) main.post(() -> fail(job,"overlay Surface lost"));
     }
 
-    static int opacity(long millis,int durationMs) {
-        if(durationMs<=0) return 255;
-        return (int)Math.round(255d*Math.max(0L,Math.min(durationMs,millis))/durationMs);
-    }
+    static int opacity(long millis) {return (int)Math.round(255d*Math.max(0L,Math.min(FADE_MS,millis))/FADE_MS);}
 
     private void render(Job job) {
         if(active!=job) return;
         if(!alphaFormat || !isShown() || !getHolder().getSurface().isValid() ||
                 !job.frame.matches(getWidth(),getHeight())) {fail(job,"overlay geometry/lifecycle");return;}
         final long now=SystemClock.uptimeMillis();
-        final int alpha=job.started<0?0:opacity(now-job.started,job.durationMs);
+        final int alpha=job.started<0?0:opacity(now-job.started);
         if(!post(job,alpha)) {fail(job,"overlay post failed");return;}
         if(alpha<255 && job.maxPostMs>MAX_POST_MS) {fail(job,"overlay post exceeded budget");return;}
         job.posts++;
         if(job.started<0) {
             job.started=SystemClock.uptimeMillis();
             main.removeCallbacks(job.timeout);
-            log("first-translucent durationMs="+job.durationMs);
+            log("first-translucent");
         }
         if(alpha>=127 && !job.midLogged) {job.midLogged=true;log("mid-post alpha="+alpha);}
         if(alpha<255) {

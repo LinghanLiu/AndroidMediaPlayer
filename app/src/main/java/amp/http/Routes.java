@@ -1,7 +1,5 @@
 package amp.http;
 
-import androidmediaplayer.playlist.DevicePlayerSettingsStore;
-
 import com.google.gson.*;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
@@ -24,7 +22,6 @@ public final class Routes {
     private static final int IMAGE_DURATION_MIN_MS = 250, IMAGE_DURATION_MAX_MS = 600_000, IMAGE_DURATION_DEFAULT_MS = 5_000;
     private static final int JSON_LIMIT = 256 * 1024, MAX_ITEMS = 10000;
     private final Ports ports;
-    private final SyncControlPorts syncControl;
     private final Config cfg;
     private final Semaphore uploads;
     private long lastPreviewRequest;
@@ -34,11 +31,6 @@ public final class Routes {
     private final Map<String, Long> sessions = new LinkedHashMap<>();
 
     public Routes(Ports ports, Config cfg) {
-        this(ports,cfg,SyncControlPorts.DISABLED);
-    }
-
-    public Routes(Ports ports, Config cfg, SyncControlPorts syncControl) {
-        this.syncControl = Objects.requireNonNull(syncControl);
         this.ports = Objects.requireNonNull(ports);
         this.cfg = Objects.requireNonNull(cfg);
         uploads = new Semaphore(cfg.concurrentUploads);
@@ -54,7 +46,7 @@ public final class Routes {
         Playlist replacePlaylist(long expectedRevision, List<Entry> entries) throws Failure;
         PlayerSettings playerSettings() throws Failure;
         PlayerSettings replacePlayerSettings(long expectedRevision, String repeatMode, Map<String,String> customNext,
-                                             Integer imageDurationMs, String displayMode, Integer transitionDurationMs) throws Failure;
+                                             Integer imageDurationMs, String displayMode) throws Failure;
         Storage storage() throws Failure;
         void deleteMedia(String id) throws Failure;
         /** Capture trigger, not a synchronous wait. Actual media generation is owned by the player. */
@@ -193,7 +185,7 @@ public final class Routes {
         public final long revision;
         public final String repeatMode, displayMode;
         public final Map<String,String> customNext;
-        public final int imageDurationMs,transitionDurationMs;
+        public final int imageDurationMs;
         public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext) {
             this(revision,repeatMode,customNext,IMAGE_DURATION_DEFAULT_MS);
         }
@@ -201,11 +193,6 @@ public final class Routes {
             this(revision,repeatMode,customNext,imageDurationMs,"source");
         }
         public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext,int imageDurationMs,String displayMode) {
-            this(revision,repeatMode,customNext,imageDurationMs,displayMode,DevicePlayerSettingsStore.DEFAULT_TRANSITION_DURATION_MS);
-        }
-        public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext,int imageDurationMs,String displayMode,int transitionDurationMs) {
-            if(!DevicePlayerSettingsStore.validTransitionDuration(transitionDurationMs)) throw new IllegalArgumentException("invalid transition duration");
-            this.transitionDurationMs=transitionDurationMs;
             if(imageDurationMs<IMAGE_DURATION_MIN_MS || imageDurationMs>IMAGE_DURATION_MAX_MS)
                 throw new IllegalArgumentException("invalid image duration");
             if(!DISPLAY_MODES.contains(displayMode)) throw new IllegalArgumentException("invalid display mode");
@@ -305,7 +292,6 @@ public final class Routes {
             return new Response(204,null,new byte[0]);
         }
         switch (resource) {
-            case "/sync": return sync(r);
             case "/player-settings":
                 if("GET".equals(r.method)) return playerSettingsResponse(ports.playerSettings());
                 if("PUT".equals(r.method)) return playerSettingsPut(r);
@@ -346,49 +332,6 @@ public final class Routes {
                 Map<String,Object> reply=new LinkedHashMap<>(); reply.put("accepted",true); reply.put("commandId",commandId);
                 return json(202,reply);
             default: throw fail(404,"not_found","Route not found.");
-        }
-    }
-
-
-    private Response sync(Request r) throws Failure, IOException {
-        if (!"GET".equals(r.method) && !"POST".equals(r.method)) return method("GET, POST");
-        if (r.query != null && !r.query.isEmpty()) throw bad("The sync route accepts no query fields.");
-        if ("GET".equals(r.method)) {
-            SyncControlPorts.Snapshot s = syncControl.snapshot();
-            if (s == null) throw fail(503,"sync_unavailable","Synchronization is unavailable.");
-            Map<String,Object> view = new LinkedHashMap<>();
-            boolean enabled = s.phase != SyncControlPorts.Phase.DISABLED;
-            view.put("enabled",enabled);
-            view.put("phase",s.phase.name().toLowerCase(Locale.ROOT));
-            view.put("role",s.role.name().toLowerCase(Locale.ROOT));
-            view.put("peerConfigured",s.peerConfigured);
-            view.put("peerConnected",s.peerConnected);
-            view.put("clockReady",s.clockReady);
-            view.put("prepared",s.prepared);
-            view.put("sessionActive",s.sessionActive);
-            return json(200,view);
-        }
-
-        JsonObject input = readObject(r,128);
-        if (input.size() != 1 || !input.has("action")) throw bad("Expected only a sync action.");
-        String value = string(input,"action",8);
-        SyncControlPorts.Action action;
-        if ("start".equals(value)) action = SyncControlPorts.Action.START;
-        else if ("stop".equals(value)) action = SyncControlPorts.Action.STOP;
-        else throw bad("Sync action must be start or stop.");
-
-        SyncControlPorts.Outcome outcome = syncControl.submit(action);
-        if (outcome == null) throw fail(503,"sync_unavailable","Synchronization is unavailable.");
-        switch (outcome) {
-            case ACCEPTED: return json(202,Collections.singletonMap("accepted",true));
-            case DISABLED: throw fail(503,"sync_disabled","Synchronization is disabled.");
-            case UNPAIRED: throw fail(409,"sync_unpaired","No synchronization peer is configured.");
-            case NOT_READY: throw fail(409,"sync_not_ready","Synchronization is not ready.");
-            case BUSY: throw fail(409,"sync_busy","A synchronization operation is already in progress.");
-            case ROLE_DENIED: throw fail(409,"sync_role","The local sync role cannot perform this action.");
-            case NO_SELECTED_MEDIA: throw fail(409,"sync_no_selected_media","Select a video before starting synchronization.");
-            case UNSUPPORTED_MEDIA: throw fail(409,"sync_unsupported_media","The selected media cannot be synchronized.");
-            default: throw fail(503,"sync_unavailable","Synchronization is unavailable.");
         }
     }
 
@@ -529,10 +472,10 @@ public final class Routes {
     private Response playerSettingsPut(Request r) throws Failure, IOException {
         long revision=match(r,"player settings");
         JsonObject input=readObject(r);
-        boolean durationProvided=input.has("imageDurationMs"), displayProvided=input.has("displayMode"), transitionProvided=input.has("transitionDurationMs");
-        if(input.size()!=(2+(durationProvided?1:0)+(displayProvided?1:0)+(transitionProvided?1:0))
+        boolean durationProvided=input.has("imageDurationMs"), displayProvided=input.has("displayMode");
+        if(input.size()!=(2+(durationProvided?1:0)+(displayProvided?1:0))
                 || !input.has("repeatMode") || !input.has("customNext"))
-            throw bad("Player settings require repeatMode and customNext; imageDurationMs, displayMode and transitionDurationMs are optional.");
+            throw bad("Player settings require repeatMode and customNext; imageDurationMs and displayMode are optional.");
         String display=null;
         if(displayProvided) {
             display=string(input,"displayMode",8);
@@ -545,13 +488,6 @@ public final class Routes {
                 throw bad("imageDurationMs must be an integer from 250 to 600000.");
             duration=(int)ms;
         }
-        Integer transition=null;
-        if(transitionProvided) {
-            long ms=integer(input,"transitionDurationMs");
-            if(!DevicePlayerSettingsStore.validTransitionDuration(ms))
-                throw bad("transitionDurationMs must be 0, 400, or 1000.");
-            transition=(int)ms;
-        }
         String mode=mode(input,"repeatMode");
         JsonElement custom=input.get("customNext");
         if(!custom.isJsonObject() || custom.getAsJsonObject().size()>MAX_ITEMS) throw bad("Invalid customNext mapping.");
@@ -562,7 +498,7 @@ public final class Routes {
                     || !validId(v.getAsString())) throw bad("Invalid customNext entry identifier.");
             next.put(e.getKey(),v.getAsString());
         }
-        return playerSettingsResponse(ports.replacePlayerSettings(revision,mode,next,duration,display,transition));
+        return playerSettingsResponse(ports.replacePlayerSettings(revision,mode,next,duration,display));
     }
     private static long match(Request r,String subject) throws Failure {
         String match=r.header("If-Match");
@@ -579,7 +515,7 @@ public final class Routes {
     }
     private Response playerSettingsResponse(PlayerSettings s) {
         Map<String,Object> payload=new LinkedHashMap<>();
-        payload.put("repeatMode",s.repeatMode);payload.put("customNext",s.customNext);payload.put("imageDurationMs",s.imageDurationMs);payload.put("displayMode",s.displayMode);payload.put("transitionDurationMs",s.transitionDurationMs);
+        payload.put("repeatMode",s.repeatMode);payload.put("customNext",s.customNext);payload.put("imageDurationMs",s.imageDurationMs);payload.put("displayMode",s.displayMode);
         return versioned(json(200,payload),s.revision);
     }
     private Response preview() throws Failure {

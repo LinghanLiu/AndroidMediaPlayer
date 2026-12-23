@@ -135,10 +135,10 @@ public final class StorePlayerPorts implements Routes.Ports {
         catch(IOException e){throw unavailable();}
     }
     @Override public Routes.PlayerSettings replacePlayerSettings(long expected,String repeatMode,Map<String,String> next,
-                                                                   Integer imageDurationMs,String displayMode,Integer transitionDurationMs) throws Routes.Failure {
+                                                                   Integer imageDurationMs,String displayMode) throws Routes.Failure {
         try {
             DevicePlayerSettingsStore.Snapshot persisted=store.savePlayerSettings(expected,MediaPlaylistStore.parseMode(repeatMode),next,imageDurationMs,
-                    displayMode==null?null:DevicePlayerSettingsStore.parseDisplayMode(displayMode),transitionDurationMs);
+                    displayMode==null?null:DevicePlayerSettingsStore.parseDisplayMode(displayMode));
             notifyConfigurationChanged();
             return convertSettings(persisted);
         } catch(MediaPlaylistStore.VersionConflictException e){throw conflict("Player settings");}
@@ -152,7 +152,7 @@ public final class StorePlayerPorts implements Routes.Ports {
     }
     private static Routes.PlayerSettings convertSettings(DevicePlayerSettingsStore.Snapshot s) {
         return new Routes.PlayerSettings(s.settingsVersion,MediaPlaylistStore.modeName(s.repeatMode),s.customNext,s.imageDurationMs,
-                DevicePlayerSettingsStore.displayModeName(s.displayMode),s.transitionDurationMs);
+                DevicePlayerSettingsStore.displayModeName(s.displayMode));
     }
     private Map<String,MediaPlaylistStore.MediaRecord> records() throws IOException {
         Map<String,MediaPlaylistStore.MediaRecord> output=new HashMap<>();

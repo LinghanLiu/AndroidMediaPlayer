@@ -100,7 +100,6 @@
   function lock(reason = '请登录后使用管理功能。') {
     if (model.signedIn !== false) model.epoch++;
     model.signedIn = false;
-    resetSync();
     if (model.dirty) {
       model.etag = null;
       model.conflict = true;
@@ -790,7 +789,6 @@
     } finally { model.saving=false; renderDraft(); renderMedia(); renderSettings(); renderState(); }
   };
 
-  const validTransitionDuration=ms=>ms===0 || ms===400 || ms===1000;
   function settingsValue(value) {
     if (!own(modes,value?.repeatMode) || !value.customNext || typeof value.customNext!=='object' || Array.isArray(value.customNext)) throw new Error('settings');
     // Settings and playlist have independent versions; a fresh settings map can
@@ -803,7 +801,6 @@
     const result={repeatMode:value.repeatMode,customNext};
     if (validImageDuration(value.imageDurationMs)) result.imageDurationMs=value.imageDurationMs;
     if (own(displayModes,value.displayMode)) result.displayMode=value.displayMode;
-    if (validTransitionDuration(value.transitionDurationMs)) result.transitionDurationMs=value.transitionDurationMs;
     return result;
   }
   function renderSettings() {
@@ -813,8 +810,6 @@
     $('controlMode').disabled=locked;
     $('displayMode').value=setting?.displayMode || 'source';
     $('displayMode').disabled=locked;
-    $('transitionDuration').value=String(setting?.transitionDurationMs ?? 1000);
-    $('transitionDuration').disabled=locked;
     $('saveSettings').disabled=locked || !model.settingsDirty || model.settingsConflict || model.durationInvalid;
     const imageDuration=$('imageDuration');
     if (!model.durationInvalid) imageDuration.value=validImageDuration(setting?.imageDurationMs)?String(setting.imageDurationMs/1000):'';
@@ -871,13 +866,6 @@
     const selected=$('displayMode').value;
     if (!model.settings || $('displayMode').disabled || !own(displayModes,selected)) return;
     model.settings.displayMode=selected;
-    model.settingsDirty=true;renderSettings();
-    if (!model.settingsConflict) notice('settingsMessage','未应用的播放设置。');
-  };
-  $('transitionDuration').onchange=()=>{
-    const control=$('transitionDuration');
-    if (!model.settings || control.disabled || !['0','400','1000'].includes(control.value)) return;
-    model.settings.transitionDurationMs=Number(control.value);
     model.settingsDirty=true;renderSettings();
     if (!model.settingsConflict) notice('settingsMessage','未应用的播放设置。');
   };
@@ -984,76 +972,11 @@
     return preview();
   };
   document.addEventListener('visibilitychange',previewVisibility);
-  // The playback console owns the only browser session. Sync uses the same
-  // request/expiry path; credentials and peer certificates are never UI inputs.
-  const syncPanel = $('paired-sync');
-  const syncStatus = $('paired-sync-state');
-  const syncStart = $('paired-sync-start');
-  const syncStop = $('paired-sync-stop');
-  const syncPhases = {
-    unpaired:'还未添加同步设备', unavailable:'暂不可用', linking:'等待另一台设备',
-    clocking:'正在对时', ready:'已连接，可以同步播放', preparing:'准备播放',
-    scheduled:'等待同步起播', playing:'正在同步播放', error:'设备连接或同步中断'
-  };
-  let syncVersion=0,syncPoll=null,syncCommand=null;
-  function resetSync() {
-    syncVersion++;
-    syncPoll=syncCommand=null;
-    if (!syncPanel) return;
-    syncPanel.hidden=true;
-    syncStart.disabled=syncStop.disabled=true;
-    syncStatus.textContent='';
-  }
-  function syncIsActive() {
-    return !!syncPanel && model.signedIn === true && model.page === '/' && !model.loginPending;
-  }
-  async function refreshSync() {
-    if (!syncIsActive() || syncPoll !== null || syncCommand !== null) return;
-    const current = syncVersion, task = {};
-    syncPoll=task;
-    try {
-      const {value:s} = await request('/sync');
-      if (current!==syncVersion || !syncIsActive()) return;
-      if (!s || s.enabled!==true) { resetSync(); return; }
-      syncPanel.hidden=false;
-      const role=s.role==='leader'?'主机':s.role==='follower'?'从机':'尚未设置';
-      syncStatus.textContent=(syncPhases[s.phase] || '同步状态未知')+' · '+role;
-      syncStart.disabled=s.role!=='leader' || s.phase!=='ready' || !s.clockReady;
-      syncStop.disabled=!s.sessionActive && s.phase!=='scheduled' && s.phase!=='preparing';
-    } catch (error) {
-      if (current!==syncVersion || !syncIsActive()) return;
-      if (error.status===404) { resetSync(); return; }
-      syncStart.disabled=syncStop.disabled=true;
-      syncStatus.textContent='暂未读到同步状态';
-    } finally {
-      if (syncPoll===task) syncPoll=null;
-    }
-  }
-  async function submitSync(action) {
-    if (!syncIsActive() || syncCommand || (action==='start'?syncStart:syncStop).disabled) return;
-    const current=++syncVersion, task={};
-    syncPoll=null; syncCommand=task;
-    syncStart.disabled=syncStop.disabled=true;
-    try {
-      await request('/sync','POST',{action});
-      if (current===syncVersion && syncIsActive()) syncStatus.textContent='指令已发送，等待设备确认';
-    } catch (error) {
-      if (current===syncVersion && syncIsActive()) syncStatus.textContent=error.message || '同步指令未完成';
-    } finally {
-      if (syncCommand===task) syncCommand=null;
-    }
-  }
-  if (syncPanel) {
-    syncStart.onclick=()=>submitSync('start');
-    syncStop.onclick=()=>submitSync('stop');
-    setInterval(()=>{ if(!document.hidden) void refreshSync(); },1500);
-  }
   async function refreshPage() {
     if (model.loginPending) return;
     await state();
     if (model.signedIn!==true) return;
     if (model.page==='/') {
-      void refreshSync();
       if (!model.state || model.controlRevision!==model.state.playlistRevision) await controlPlaylist();
       if (!model.settings) await loadSettings(true);
     } else {

@@ -2,11 +2,11 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-feature android:name="android.software.leanback" android:required="false"/>
     <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
-    <application android:label="AndroidMediaPlayer V1 C17.1"
+    <application android:label="AMP Sync Probe"
         android:icon="@drawable/icon" android:banner="@drawable/banner"
         android:allowBackup="false"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
-        <activity android:name=".PlayerActivity" android:exported="true" android:launchMode="singleTask"
+        <activity android:name=".SyncProbeActivity" android:exported="true" android:launchMode="singleTask"
             android:screenOrientation="landscape"
             android:configChanges="keyboard|keyboardHidden|navigation|screenSize|orientation">
             <intent-filter>

@@ -15,6 +15,7 @@ import android.view.View;
 /** A temporary old-frame overlay. Input decoding always remains on its original SurfaceView. */
 final class V1Crossfade implements PlaybackController.SwitchEffects {
 
+    static final long FADE_MS=1000L;
     static final long MAX_WAIT_FOR_OUTPUT_MS=60_000L;
     static final long COMPOSITOR_SETTLE_MS=34L;
     static final long VIDEO_WAIT_MS=2500L;
@@ -29,7 +30,6 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
     private Runnable waitLimit, delayedFade, fadeStep, fadeLimit;
     private boolean fadePending, incomingVideo, videoFirstFrame, revealingStill;
     private long readyDeadline;
-    private int armedFadeMs;
 
     V1Crossfade(Context context,V1StillSurface still,V1SurfacePreview preview,View curtain,V1MediaReveal mediaReveal) {
         this.still=still;this.preview=preview;this.curtain=curtain;this.mediaReveal=mediaReveal;
@@ -48,16 +48,15 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
     }
 
     /** Must run before replacing/tearing down the outgoing source. Owns any supplied pixels. */
-    @Override public void arm(long nextId,V1StillSurface.PostedFrame frame,boolean video,int fadeMs) {
+    @Override public void arm(long nextId,V1StillSurface.PostedFrame frame,boolean video) {
         cut();
         if(!closed && foreground) curtain.setVisibility(View.VISIBLE);
-        if(closed || !foreground || frame==null || fadeMs<=0 ||
+        if(closed || !foreground || frame==null ||
                 !frame.matches(plane.getWidth(),plane.getHeight())) {
             return;
         }
         playId=nextId;
         incomingVideo=video;
-        armedFadeMs=fadeMs;
         plane.frame=frame;plane.setAlpha(1f);
         plane.setVisibility(View.VISIBLE);plane.invalidate();
         preview.setTransitionActive(true);
@@ -76,10 +75,10 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
         if(plane.frame!=null && incomingVideo) cut();
     }
 
-    @Override public boolean revealStill(Bitmap image,boolean fill,int fadeMs,Runnable opaque,Runnable failed) {
-        if(closed || !foreground || fadeMs<=0) return false;
+    @Override public boolean revealStill(Bitmap image,boolean fill,Runnable opaque,Runnable failed) {
+        if(closed || !foreground) return false;
         cut();
-        if(!mediaReveal.start(image,fill,fadeMs,opaque,failed)) return false;
+        if(!mediaReveal.start(image,fill,opaque,failed)) return false;
         revealingStill=true;
         preview.setTransitionActive(true);
         return true;
@@ -106,25 +105,24 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
             if(!videoFirstFrame || !p.videoOutputReady || !"video".equals(p.mediaKind)) return;
         } else if(!p.imageOutputReady || !"image".equals(p.mediaKind)) {cut();return;}
         final boolean video=incomingVideo;
-        final int duration=armedFadeMs;
         fadePending=true;
         long epoch=visualEpoch;
         main.removeCallbacks(waitLimit);
         waitLimit=null;
         delayedFade=() -> {
             if(epoch!=visualEpoch || !foreground) return;
-            android.util.Log.i("V1Crossfade","Fade started image to "+(video?"video":"image")+" at "+duration+" ms");
+            android.util.Log.i("V1Crossfade","Fade started image to "+(video?"video":"image")+" at "+FADE_MS+" ms");
             // A real-time linear fade, independent of the device's UI animation scale.
             long began=SystemClock.uptimeMillis();
             fadeStep=() -> {
                 if(epoch!=visualEpoch || !foreground) return;
                 long elapsed=SystemClock.uptimeMillis()-began;
-                if(elapsed>=duration) {cut();return;}
-                plane.setAlpha(1f-(float)elapsed/duration);
+                if(elapsed>=FADE_MS) {cut();return;}
+                plane.setAlpha(1f-(float)elapsed/FADE_MS);
                 plane.postOnAnimation(fadeStep);
             };
             fadeLimit=() -> {if(epoch==visualEpoch)cut();};
-            main.postDelayed(fadeLimit,duration+100L);
+            main.postDelayed(fadeLimit,FADE_MS+100L);
             plane.postOnAnimation(fadeStep);
         };
         main.postDelayed(delayedFade,COMPOSITOR_SETTLE_MS);
@@ -140,7 +138,7 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
         boolean hadFrame=plane.frame!=null || revealingStill;
         mediaReveal.cut();
         fadePending=incomingVideo=videoFirstFrame=revealingStill=false;
-        readyDeadline=0;armedFadeMs=0;
+        readyDeadline=0;
         plane.frame=null;
         hidePlane();
         plane.setAlpha(1f);
