@@ -1,0 +1,1 @@
+package io.github.linghanliu.player;import android.content.Context;import android.view.SurfaceView;class V1StillSurface extends SurfaceView{V1StillSurface(Context c){super(c);}boolean geometryReady(){return true;}}

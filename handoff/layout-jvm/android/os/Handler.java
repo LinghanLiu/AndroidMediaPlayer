@@ -1,0 +1,1 @@
+package android.os;public class Handler { public Handler(Looper l){} public boolean postDelayed(Runnable r,long n){if(n==64)r.run();return true;} public void removeCallbacks(Runnable r){} }

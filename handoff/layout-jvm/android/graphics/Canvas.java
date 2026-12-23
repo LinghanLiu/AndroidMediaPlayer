@@ -1,0 +1,1 @@
+package android.graphics;public class Canvas {public void drawColor(int c){}public void drawBitmap(Bitmap b,Rect s,Rect d,Paint p){} }
