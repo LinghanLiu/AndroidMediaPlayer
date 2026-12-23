@@ -1,0 +1,1 @@
+package android.view;import android.graphics.Bitmap;import android.os.Handler;public class PixelCopy{public static final int SUCCESS=0;public static int n;public interface Listener{void onPixelCopyFinished(int v);}public static void request(SurfaceView view,Bitmap b,Listener l,Handler h){n++;l.onPixelCopyFinished(0);}}

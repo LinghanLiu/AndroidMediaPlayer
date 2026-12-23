@@ -59,7 +59,7 @@
       <div id="transport" class="btn-row playback-tools" role="group" aria-label="播放操作">
         <button data-action="previous" data-icon="previous">上一项</button><button data-action="pause" data-icon="pause">暂停</button><button data-action="resume" data-icon="play">继续播放</button><button data-action="stop" data-icon="stop">停止</button><button data-action="next" data-icon="next">下一项</button><button id="blank" disabled>启用黑屏</button><button id="reloadControl" data-icon="refresh">刷新设备</button>
       </div>
-      <div class="control-strip" role="group" aria-label="音量与循环设置">
+      <div class="control-strip" role="group" aria-label="音量与播放设置">
         <div class="volume-inline">
           <label for="volume">音量</label>
           <input id="volume" type="range" min="0" max="100" value="0" disabled>
@@ -79,6 +79,12 @@
             <option value="source">资源比例</option><option value="window">窗口比例</option>
           </select>
           <span id="displayModeHint" class="sr">资源比例保留素材原有比例，可能留边；窗口比例铺满窗口，可能拉伸。</span>
+        </div>
+        <div class="control-option">
+          <label for="transitionDuration">切换效果</label>
+          <select id="transitionDuration" disabled>
+            <option value="0">无效果</option><option value="400">快速</option><option value="1000" selected>慢速</option>
+          </select>
         </div>
       </div>
       <div id="settingsJumps" hidden></div>
