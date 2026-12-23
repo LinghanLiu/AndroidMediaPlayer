@@ -1,6 +1,15 @@
 package io.github.linghanliu.player;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.Build;
+import android.security.KeyChain;
 import android.os.Handler;
 import android.net.Uri;
 import android.os.Looper;
@@ -13,15 +22,18 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
-import javax.net.ServerSocketFactory;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
-/** C06 activity-scoped host. Ordinary loopback and provisioned TLS are explicit, separate modes. */
+/** Automatically opens only the factory-authorized HTTPS endpoint. */
 final class V1HttpHost implements AutoCloseable {
     interface Feedback { void report(String message); }
 
@@ -30,18 +42,46 @@ final class V1HttpHost implements AutoCloseable {
     private final V1SurfacePreview preview;
     private final AndroidStillImageValidator imageValidator=new AndroidStillImageValidator();
     private final Handler main=new Handler(Looper.getMainLooper());
-    private final ExecutorService background=Executors.newSingleThreadExecutor();
+    private final ExecutorService operator=Executors.newSingleThreadExecutor();
+    private final ExecutorService management=Executors.newSingleThreadExecutor();
+    private final AtomicLong refreshVersion=new AtomicLong();
+    private final AtomicBoolean invalidateOnRefresh=new AtomicBoolean();
+    private static final int[] RETRY_DELAY_MS={1000,2500,5000,10_000};
     private volatile boolean closed;
+    private final Object serverLock=new Object();
     private LanHttpServer server;
+    private volatile String activeBinding;
+    private final ConnectivityManager connectivity;
+    private boolean watchingNetwork;
+    private boolean watchingPolicy;
+    private volatile String managementStatus="Checking web control…";
+    private volatile Feedback managementFeedback;
+    private final Runnable refreshJob=() -> {
+        if(closed) return;
+        submitRefresh(refreshVersion.get(),0);
+    };
+    private final ConnectivityManager.NetworkCallback networkObserver=new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network network) { scheduleRefresh(); }
+        @Override public void onLost(Network network) { scheduleRefresh(); }
+        @Override public void onLinkPropertiesChanged(Network network,LinkProperties props) { scheduleRefresh(); }
+        @Override public void onCapabilitiesChanged(Network network,NetworkCapabilities caps) { scheduleRefresh(); }
+    };
+    private final BroadcastReceiver policyObserver=new BroadcastReceiver() {
+        @Override public void onReceive(Context c,Intent intent) {
+            invalidateOnRefresh.set(true);
+            scheduleRefresh();
+        }
+    };
     private volatile V1PlaybackPorts playerPorts;
 
     V1HttpHost(Context context,PlaybackController playback,V1SurfacePreview preview) {
         this.context=context.getApplicationContext(); this.playback=playback; this.preview=preview;
+        connectivity=this.context.getSystemService(ConnectivityManager.class);
     }
 
     void operatorStop() {
         if(closed) return;
-        background.execute(() -> {
+        operator.execute(() -> {
             if(closed) return;
             V1PlaybackPorts p=playerPorts;
             if(p==null) playback.stop(); else p.operatorStop();
@@ -50,7 +90,7 @@ final class V1HttpHost implements AutoCloseable {
 
     void operatorOpen(String uri) {
         if(closed) return;
-        background.execute(() -> {
+        operator.execute(() -> {
             if(closed) return;
             String imageMime=selectedImageMime(uri);
             try {
@@ -58,6 +98,7 @@ final class V1HttpHost implements AutoCloseable {
                 V1PlaybackPorts p=playerPorts;
                 if(p!=null) p.operatorOpen(uri,imageMime);
             } catch(IOException failedStorage) {
+                if(closed) return;
                 // A picked local file is still usable if playlist storage is not ready.
                 if(imageMime!=null) playback.playStillUri(uri,imageMime,StillPlaybackClock.DEFAULT_DURATION_MS);
                 else playback.play(uri,PlaybackController.LoopMode.NONE);
@@ -85,7 +126,7 @@ final class V1HttpHost implements AutoCloseable {
     void provision(String username,char[] password,Feedback feedback) {
         if(closed) { Arrays.fill(password,'\0'); return; }
         try {
-            background.execute(() -> {
+            management.execute(() -> {
                 try {
                     if(closed) return;
                     if(!V1LanConfig.validUsername(username))
@@ -94,7 +135,9 @@ final class V1HttpHost implements AutoCloseable {
                     if(closed) return;
                     closeServer(); // A credential transition, including an uncertain write, may never leave the old listener active.
                     V1LanConfig.saveAccount(context,username,encoded);
-                    report(feedback,"Management account saved. The web listener is off; start it again if needed.");
+                    report(feedback,"Management account saved.");
+                    invalidateOnRefresh.set(true);
+                    scheduleRefresh();
                 } catch(IllegalArgumentException | IllegalStateException e) {
                     report(feedback,"The management account was not saved. Check the fields or storage; no credentials were reset.");
                 } catch(GeneralSecurityException | SecurityException e) {
@@ -106,90 +149,115 @@ final class V1HttpHost implements AutoCloseable {
         }
     }
 
-    void startLocalTest(Feedback feedback) {
+    String managementStatus() { return managementStatus; }
+
+    /** Activity startup owns the listener. Network and signed-device policy changes reopen as needed. */
+    void observe(Feedback feedback) {
         if(closed) return;
-        background.execute(() -> {
-            if(closed) return;
-            try {
-                PasswordAccount account=V1LanConfig.readLocalAccount(context);
-                V1LanConfig config=V1LanConfig.create("127.0.0.1","127.0.0.1",account,false);
-                bootLocalTest(config,feedback);
-            } catch(IllegalArgumentException | IllegalStateException e) {
-                report(feedback,e.getMessage());
-            } catch(IOException | GeneralSecurityException | SecurityException e) {
-                report(feedback,"Local web control did not start. Check device port 8083 and account storage.");
-            }
-        });
+        managementFeedback=feedback;
+        try {
+            if(connectivity!=null) { connectivity.registerDefaultNetworkCallback(networkObserver); watchingNetwork=true; }
+            IntentFilter filter=new IntentFilter(Intent.ACTION_APPLICATION_RESTRICTIONS_CHANGED);
+            filter.addAction(KeyChain.ACTION_KEY_ACCESS_CHANGED);
+            if(Build.VERSION.SDK_INT>=33) context.registerReceiver(policyObserver,filter,Context.RECEIVER_NOT_EXPORTED);
+            else context.registerReceiver(policyObserver,filter);
+            watchingPolicy=true;
+        } catch(RuntimeException observerUnavailable) {
+            // Startup still checks actual policy and exact network state once.
+        }
+        scheduleRefresh();
     }
 
-    /** Use only a local system-picker grant. The password char[] and file are never persisted. */
-    void startProvisionedTls(Uri selected,String local,String peer,String host,char[] password,Feedback feedback) {
-        if(closed) { Arrays.fill(password,'\0'); return; }
+    private void scheduleRefresh() {
+        if(closed) return;
+        refreshVersion.incrementAndGet();
+        main.removeCallbacks(refreshJob);
+        main.postDelayed(refreshJob,150);
+    }
+
+    private void status(String message) {
+        if(message.equals(managementStatus)) return;
+        managementStatus=message;
+        if(managementFeedback!=null) report(managementFeedback,message);
+    }
+
+    private void submitRefresh(long version,int attempt) {
+        if(closed || version!=refreshVersion.get()) return;
+        try { management.execute(() -> refresh(version,attempt)); }
+        catch(RejectedExecutionException ignored) { }
+    }
+
+    private void retryIfCurrent(long version,int attempt) {
+        if(attempt<RETRY_DELAY_MS.length && !closed && version==refreshVersion.get())
+            main.postDelayed(() -> submitRefresh(version,attempt+1),RETRY_DELAY_MS[attempt]);
+    }
+
+    private void refresh(long version,int attempt) {
+        if(closed || version!=refreshVersion.get()) return;
+        if(invalidateOnRefresh.getAndSet(false)) closeServer();
         try {
-            background.execute(() -> {
-                try {
-                    if(closed) return;
-                    if(selected==null || !"content".equals(selected.getScheme()))
-                        throw new IllegalArgumentException("Select the supplied PKCS#12 from Android's document picker.");
-                    PasswordAccount account=V1LanConfig.readLanAccount(context);
-                    V1LanConfig config=V1LanConfig.create(local,peer,account,true);
-                    V1TlsCredential.Endpoint identity;
-                    try(InputStream stream=context.getContentResolver().openInputStream(selected)) {
-                        if(stream==null) throw new IOException("The selected certificate file could not be read.");
-                        identity=V1TlsCredential.load(stream,password,host,config.binding);
-                    }
-                    if(closed) return;
-                    ensurePorts();
-                    String origin=identity.origin(V1LanConfig.PORT);
-                    String permitted=config.peer.getHostAddress();
-                    Routes.Config configuration=new Routes.Config(Collections.singleton(origin),
-                        permitted::equals,config.account,V1LanConfig.MAX_UPLOAD_BYTES,1,60L*60*1000);
-                    closeServer();
-                    server=new LanHttpServer(new Routes(ports,configuration),
-                        config.binding,V1LanConfig.PORT,4,10_000,300_000,identity.factory);
-                    if(closed) { closeServer(); return; }
-                    report(feedback,"Provisioned HTTPS: " + origin + " · permitted " + permitted);
-                } catch(IllegalArgumentException | IllegalStateException e) {
-                    report(feedback,e.getMessage());
-                } catch(GeneralSecurityException e) {
-                    report(feedback,"HTTPS identity rejected. Verify the PKCS#12 password, exact SAN, dates and server chain. No HTTP fallback.");
-                } catch(IOException | SecurityException e) {
-                    report(feedback,"HTTPS did not start. Check the certificate file, binding IP and port. No HTTP fallback.");
-                } finally { Arrays.fill(password,'\0'); }
-            });
-        } catch(RejectedExecutionException e) {
-            Arrays.fill(password,'\0');
+            V1LanTlsSettings policy=V1LanTlsSettings.read(context);
+            if(policy==null) {
+                closeServer();
+                status("Web control is not provisioned. Contact the equipment supplier.");
+                return;
+            }
+            String bind=policy.discoverBind(connectivity);
+            if(bind==null) {
+                closeServer();
+                status("Waiting for the authorized wired or Wi-Fi network.");
+                retryIfCurrent(version,attempt);
+                return;
+            }
+            String bindingKey=policy.bindingKey(bind);
+            if(bindingKey.equals(activeBinding)) return;
+            closeServer(); // Never leave a previous listen scope active after a network/policy change.
+            if(attempt==0) status("Checking web control…");
+            InetAddress address=V1LanConfig.parsePrivate(bind);
+            if(address.isLoopbackAddress() || NetworkInterface.getByInetAddress(address)==null)
+                throw new IOException("The selected private LAN address changed.");
+            V1TlsCredential.Endpoint identity=V1TlsCredential.openGranted(context,policy.host,policy.alias);
+            if(closed || version!=refreshVersion.get()) return;
+            // Require the current intended link and usable protected identity before changing a fresh account.
+            V1LanTlsSettings current=V1LanTlsSettings.read(context);
+            if(!policy.sameAs(current) || !bind.equals(current.discoverBind(connectivity))) {
+                scheduleRefresh();
+                return;
+            }
+            V1LanConfig.seedFactoryAccount(context,policy.initialUser,policy.initialVerifier);
+            PasswordAccount account=V1LanConfig.readLanAccount(context);
+            ensurePorts();
+            String origin=identity.origin(V1LanConfig.PORT);
+            Routes.Config routes=new Routes.Config(Collections.singleton(origin),policy.scope::allows,
+                account,V1LanConfig.MAX_UPLOAD_BYTES,1,60L*60*1000);
+            synchronized(serverLock) {
+                if(closed || version!=refreshVersion.get()) return;
+                server=new LanHttpServer(new Routes(ports,routes),address,V1LanConfig.PORT,4,
+                    10_000,300_000,identity.factory);
+                activeBinding=bindingKey;
+            }
+            status("Web control: "+origin);
+        } catch(IllegalStateException notReady) {
+            closeServer();
+            status("Web control is waiting for a valid administrator account.");
+        } catch(IOException | GeneralSecurityException transientUnavailable) {
+            closeServer();
+            status("Web control is unavailable. Contact the equipment supplier.");
+            retryIfCurrent(version,attempt);
+        } catch(RuntimeException invalid) {
+            closeServer();
+            status("Web control is unavailable. Contact the equipment supplier.");
         }
     }
 
-    void disable(Feedback feedback) {
-        if(closed) return;
-        background.execute(() -> {
-            closeServer();
-            report(feedback,"Web control is off.");
-        });
-    }
-    private void bootLocalTest(V1LanConfig v,Feedback feedback) throws IOException {
-        if(closed) return;
-        ensurePorts();
-        if(v.tls || !v.binding.isLoopbackAddress() || !v.peer.isLoopbackAddress())
-            throw new IllegalArgumentException("Local web control must bind exactly to loopback.");
-        String permitted=v.peer.getHostAddress();
-        Routes.Config configuration=new Routes.Config(Collections.singleton(v.origin),
-                peer -> permitted.equals(peer),v.account,V1LanConfig.MAX_UPLOAD_BYTES,1,20L*60*1000,permitted);
-        closeServer();
-        server=new LanHttpServer(new Routes(ports,configuration),
-                v.binding,V1LanConfig.PORT,4,10_000,300_000,ServerSocketFactory.getDefault());
-        if(closed) { closeServer(); return; }
-        report(feedback,"Windows localhost web control: " + v.origin + " · localhost only");
-    }
-
-    private void ensurePorts() throws IOException {
+    private synchronized void ensurePorts() throws IOException {
+        if(closed) throw new IOException("Management host closed.");
         if(playerPorts==null) {
             MediaPlaylistStore store=new MediaPlaylistStore(new File(context.getFilesDir(),"amp-v1-store"),
                     V1LanConfig.MAX_UPLOAD_BYTES,V1LanConfig.STORAGE_QUOTA_BYTES);
-            playerPorts=new V1PlaybackPorts(store,playback,preview,imageValidator);
-            ports=new StorePlayerPorts(store,playerPorts,this::asset,AndroidStillImageDecoder.supported()?imageValidator:null);
+            V1PlaybackPorts created=new V1PlaybackPorts(store,playback,preview,imageValidator);
+            ports=new StorePlayerPorts(store,created,this::asset,AndroidStillImageDecoder.supported()?imageValidator:null);
+            playerPorts=created;
         }
     }
 
@@ -220,17 +288,27 @@ final class V1HttpHost implements AutoCloseable {
     }
 
     private void closeServer() {
-        if(server!=null) { server.close(); server=null; }
+        synchronized(serverLock) {
+            if(server!=null) { server.close(); server=null; }
+            activeBinding=null;
+        }
     }
 
     @Override public void close() {
+        if(closed) return;
         closed=true;
-        background.execute(() -> {
-            closeServer();
-            if(playerPorts!=null) { playerPorts.close(); playerPorts=null; }
-            ports=null;
+        main.removeCallbacks(refreshJob);
+        if(watchingNetwork) { try { connectivity.unregisterNetworkCallback(networkObserver); } catch(RuntimeException ignored) { } }
+        if(watchingPolicy) { try { context.unregisterReceiver(policyObserver); } catch(RuntimeException ignored) { } }
+        closeServer();
+        operator.execute(() -> {
+            synchronized(this) {
+                if(playerPorts!=null) { playerPorts.close(); playerPorts=null; }
+                ports=null;
+            }
         });
-        background.shutdown();
+        operator.shutdown();
+        management.shutdown();
     }
 
 }

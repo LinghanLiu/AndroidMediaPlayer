@@ -44,13 +44,16 @@ final class V1LanConfig {
         this.origin=(tls?"https://":"http://") + binding.getHostAddress() + ":" + PORT;
     }
 
+    static final class BindingNotReady extends IllegalArgumentException {
+        BindingNotReady() { super("The saved listener address is not assigned to this device."); }
+    }
     static V1LanConfig create(String localIp, String allowedClient, PasswordAccount account, boolean tls) throws SocketException {
         if (account==null) throw new IllegalStateException("Management account is not available.");
         InetAddress local=parsePrivate(localIp), peer=parsePrivate(allowedClient);
         if (local.isLoopbackAddress() != peer.isLoopbackAddress())
             throw new IllegalArgumentException("Loopback test requires 127.0.0.1 on both sides.");
         if (NetworkInterface.getByInetAddress(local) == null)
-            throw new IllegalArgumentException("The listener address is not assigned to this device.");
+            throw new BindingNotReady();
         return new V1LanConfig(local, peer, account, tls);
     }
 
@@ -95,6 +98,17 @@ final class V1LanConfig {
                 case PROVISIONED: return readProvisionedAccount(context);
                 default: throw new IllegalStateException("Stored management account is invalid. No listener was opened.");
             }
+        }
+    }
+
+    /** Apply unique factory credentials only to a never-provisioned installation. */
+    static void seedFactoryAccount(Context context,String username,String encoded) throws GeneralSecurityException {
+        synchronized(ACCOUNT_IO) {
+            if(accountState(context)!=AccountState.FRESH || (username==null && encoded==null)) return;
+            PasswordAccount candidate=PasswordAccount.fromEncoded(username,encoded);
+            if(candidate.usesFactoryPassword())
+                throw new IllegalArgumentException("A unique factory-issued administrator password is required.");
+            saveAccount(context,username,encoded);
         }
     }
 
