@@ -5,11 +5,13 @@ const path=require('node:path');
 const os=require('node:os');
 const http=require('node:http');
 const {spawn}=require('node:child_process');
-const root=path.resolve(__dirname,'../handoff/c10-ui');
+const root=path.resolve(__dirname,'../handoff/c11-web');
 const edge=path.join(process.env['ProgramFiles(x86)'],'Microsoft','Edge','Application','msedge.exe');
 const media=[{id:'a',name:'Fixture still '+('LONG-'.repeat(40))+'.png',size:123,mediaKind:'image'}, {id:'b',name:'Fixture video.mp4',size:456,mediaKind:'video'}];
 let playlist=[{entryId:'video',mediaId:'b',name:media[1].name,mediaKind:'video'}],revision=1;
-let lastAction=null;
+let lastAction=null, settingsRevision=1;
+let playerSettings={repeatMode:'returnFirst',customNext:{video:'video'},imageDurationMs:5000};
+const settingsSaves=[];
 const maps={'/':'index.html','/playlist':'playlist.html','/library':'playlist.html','/assets/control.css':'control.css','/assets/control.js':'control.js'};
 const harness=String.raw`
 (async()=>{
@@ -27,6 +29,19 @@ const harness=String.raw`
     if(location.pathname==='/'){
       await until(()=>!$('control').hidden&&document.querySelectorAll('#controlItems li.track').length>=1,'control queue unavailable');
       check(!$('previewEnabled').checked,'preview should default off');
+      const save=$('saveControlOrder'),edit=$('editControlPlaylist');
+      check(save.disabled&&save.getAttribute('aria-label')==='保存顺序'&&save.title==='保存顺序','save state/accessibility missing');
+      check(save.querySelector('svg[aria-hidden=true]'),'missing save SVG');
+      check(edit.getAttribute('href')==='/playlist'&&edit.getAttribute('aria-label')==='编辑播放列表'&&edit.title==='编辑播放列表','edit link accessibility missing');
+      check(edit.querySelector('svg[aria-hidden=true]'),'missing edit SVG');
+      check(document.getElementById('navPlaylist').textContent.trim()==='播放列表','navigation heading not simplified');
+      await until(()=>$('controlMode').value==='returnFirst','old mode ID not loaded');
+      const options=Object.fromEntries(Array.from($('controlMode').options,o=>[o.value,o.textContent]));
+      check(options.list==='列表循环'&&options.single==='单曲循环'&&options.returnFirst==='返回待机'&&options.custom==='自定义跳转'&&options.onDemand==='点播模式','display mode names mismatch');
+      $('controlMode').value='onDemand';$('controlMode').dispatchEvent(new Event('change',{bubbles:true}));$('saveSettings').click();
+      await until(()=>/已应用/.test($('settingsMessage').textContent),'onDemand save did not succeed');
+      $('reloadSettings').click();
+      await until(()=>$('controlMode').value==='onDemand'&&!$('controlMode').disabled,'onDemand reread failed');
       const q=box('controlQueue'),s=box('settingsCard'),p=box('previewTile');
       const left=box('elapsed'),seek=box('seek'),end=box('duration');
       check(left.right<=seek.left&&seek.right<=end.left,'time values must bracket the slider');
@@ -50,9 +65,20 @@ const harness=String.raw`
       check(document.documentElement.scrollWidth<=innerWidth,'viewport overflows');
       document.querySelector('#controlItems .track-title').click();
       await until(()=>/已提交|已执行/.test($('controlMessage').textContent),'play command not received');
+      if (!narrow) {
+        const rows=document.querySelectorAll('#controlItems li.track');
+        check(rows.length===2,'need two rows to verify order');
+        const transfer=new DataTransfer();
+        rows[0].dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:transfer}));
+        rows[1].dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer}));
+        check(!save.disabled,'save icon must enable for order draft');
+        save.click();check(save.disabled&&save.getAttribute('aria-busy')==='true'&&/保存中/.test(document.getElementById('controlDirty').textContent),'save must show busy and disable');
+        await until(()=>document.getElementById('controlOrderMessage').textContent.includes('已保存'),'save order feedback missing');
+      }
       document.body.setAttribute('data-fixture',[narrow?'narrow':'desktop',innerWidth,'queue='+Math.round(q.left)+','+Math.round(q.top),'settings='+Math.round(s.left)+','+Math.round(s.top),'preview='+Math.round(p.left)+','+Math.round(p.top)].join('|'));
     } else {
       await until(()=>!$('playlist').hidden&&document.querySelectorAll('#mediaItems .media-row').length===2&&document.querySelectorAll('#listItems .editor-row').length===1,'merged page unavailable');
+      check(document.querySelector('#playlist h1').textContent==='播放列表','merged page heading mismatch');
       const m=box('mediaLibrary'),q=box('playlistEditor');
       const narrow=innerWidth<=760;
       check(narrow?Math.abs(m.left-q.left)<2&&q.top>=m.bottom:m.right<q.left,'merged layout wrong');
@@ -102,7 +128,14 @@ const server=http.createServer(async(req,res)=>{
       case '/api/v1/state':return json(res,200,{status:'stopped',stateSeq:1,playlistRevision:revision,volume:60,blank:false,repeatMode:'list'});
       case '/api/v1/media':return json(res,200,{items:media});
       case '/api/v1/storage':return json(res,200,{availableBytes:1024,totalBytes:2048,mediaUsedBytes:240,mediaQuotaBytes:960});
-      case '/api/v1/player-settings':return json(res,200,{repeatMode:'list',customNext:{},imageDurationMs:5000},{ETag:'"settings-1"'});
+      case '/api/v1/player-settings': {
+        const tag='"settings-'+settingsRevision+'"';
+        if(req.method==='GET')return json(res,200,playerSettings,{ETag:tag});
+        if(req.headers['if-match']!==tag)return json(res,412,{});
+        playerSettings=JSON.parse(body);settingsRevision++;
+        settingsSaves.push(JSON.parse(body));
+        return json(res,200,playerSettings,{ETag:'"settings-'+settingsRevision+'"'});
+      }
       case '/api/v1/playlist':
         if(req.method==='GET')return json(res,200,{items:playlist},{ETag:etag});
         if(req.headers['if-match']!==etag)return json(res,412,{});
@@ -132,7 +165,7 @@ async function run(url,width){
     assert.equal(result.code,0,result.err);
     const marker=result.out.match(/data-fixture="([^"]+)"/);
     assert.ok(marker,'no test marker in DOM '+result.err.slice(0,240));
-    assert.doesNotMatch(marker[1],/^FAIL:/);
+    if(/^FAIL:/.test(marker[1]))throw Error(marker[1]+' / save after: '+result.out.match(/<button id="saveControlOrder"[^>]+>/)?.[0]+' / '+result.out.match(/<p id="controlOrderMessage"[^>]+>[^<]*/)?.[0]+' / server '+JSON.stringify(playlist));
     console.log(marker[1],result.out.match(/data-preview-visible="([^"]+)/)?.[1] || '');
   } finally{
     // This temporary per-run profile is isolated and verified above.
@@ -218,13 +251,18 @@ async function runKeyboard(url) {
  try{
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   const base='http://127.0.0.1:'+server.address().port;
+  const initial=playlist[0];playlist=[initial,{entryId:'still',mediaId:'a',name:media[0].name,mediaKind:'image'}];
   await run(base+'/',1320);
+  assert.equal(playlist[0].entryId,'still');
+  assert.deepEqual(settingsSaves[0],{repeatMode:'onDemand',customNext:{video:'video'},imageDurationMs:5000});
+  playlist=[initial];revision++;playerSettings.repeatMode='returnFirst';settingsRevision++;
   assert.deepEqual(lastAction,{action:'play',entryId:'video'});
   await run(base+'/',540);
+  assert.deepEqual(settingsSaves[1],{repeatMode:'onDemand',customNext:{video:'video'},imageDurationMs:5000});
   await run(base+'/playlist',1320);assert.equal(playlist.length,2);
   playlist=playlist.slice(0,1);revision++;
   await run(base+'/library',540);assert.equal(playlist.length,2);
   await runKeyboard(base+'/');
-  console.log('PASS C10 UI installed headless Edge; fresh test profiles; same-origin HTTP mock only.');
+  console.log('PASS C11 UI installed headless Edge; fresh test profiles; same-origin HTTP mock only.');
  }finally{server.close();}
 })().catch(e=>{console.error(e.message);process.exitCode=1;});
