@@ -20,7 +20,8 @@ final class BootWebRuntime {
     }
 
     static boolean supported(Context context) {
-        return BuildConfig.AMP_BOOT_WEB_LAB && Build.VERSION.SDK_INT==33 && DevOwnedWebTlsLab.enabled(context);
+        return BuildConfig.AMP_BOOT_WEB_LAB && Build.VERSION.SDK_INT==33 && DevOwnedWebTlsLab.enabled(context) &&
+            (!BuildConfig.AMP_EXISTING_DEVELOPER_DEVICE || DevOwnedWebTlsLab.hasExplicitConfig(context));
     }
 
     static BootWebRuntime attachScreen(Context context,Object token) {

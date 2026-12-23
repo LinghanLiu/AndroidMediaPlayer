@@ -17,10 +17,12 @@ import java.util.Date;
  */
 final class DevOwnedWebIdentity {
     private static final String PROVIDER="AndroidKeyStore";
-    private static final String ALIAS=BuildConfig.AMP_DIRECT_HTTPS_LAB
-        ? "amp-developer-https-p256-tls-v2" : "amp-developer-https-p256-v1";
-    private static final String PUBLIC_CHAIN_FILE=BuildConfig.AMP_DIRECT_HTTPS_LAB
-        ? "developer-web-identity-v2.der" : "developer-web-identity-v1.der";
+    private static final String ALIAS=BuildConfig.AMP_EXISTING_DEVELOPER_DEVICE
+        ? "amp-developer-device-https-p256-tls-v2" : (BuildConfig.AMP_DIRECT_HTTPS_LAB
+          ? "amp-developer-https-p256-tls-v2" : "amp-developer-https-p256-v1");
+    private static final String PUBLIC_CHAIN_FILE=BuildConfig.AMP_EXISTING_DEVELOPER_DEVICE
+        ? "developer-device-web-identity-v2.der" : (BuildConfig.AMP_DIRECT_HTTPS_LAB
+          ? "developer-web-identity-v2.der" : "developer-web-identity-v1.der");
     // One controlled debug fixture may span the mismatched lab device and client clocks.
     private static final long DEBUG_FIXTURE_MAX_VALIDITY = 366L*24*60*60*1000;
 

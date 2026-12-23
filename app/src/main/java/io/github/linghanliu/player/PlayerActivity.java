@@ -180,10 +180,11 @@ public final class PlayerActivity extends Activity {
     }
 
     private void showWebManagement() {
-        webControlDialog=new AlertDialog.Builder(this).setTitle("Web control")
-            .setMessage(webControlMessage())
-            .setPositiveButton("Set or change administrator account",(dialog,which) -> showAccountSetup())
-            .setNegativeButton("Close",null).create();
+        AlertDialog.Builder web=new AlertDialog.Builder(this).setTitle("Web control")
+            .setMessage(webControlMessage()).setNegativeButton("Close",null);
+        if(!BuildConfig.AMP_EXISTING_DEVELOPER_DEVICE)
+            web.setPositiveButton("Set or change administrator account",(dialog,which) -> showAccountSetup());
+        webControlDialog=web.create();
         AlertDialog showing=webControlDialog;
         showing.setOnDismissListener(d -> { if(webControlDialog==showing) webControlDialog=null; });
         showing.show();

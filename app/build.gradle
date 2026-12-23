@@ -6,9 +6,14 @@ if (!(directHttpsLab in ['true', 'false']))
 final String bootWebLab=providers.gradleProperty('ampBootWebLab').orElse('false').get()
 if (!(bootWebLab in ['true', 'false']) || (bootWebLab == 'true' && directHttpsLab != 'true'))
     throw new GradleException('ampBootWebLab must be true or false, and needs the isolated ampDirectHttpsLab build.')
+final String existingDeveloperDevice=providers.gradleProperty('ampExistingDeveloperDevice').orElse('false').get()
+if (!(existingDeveloperDevice in ['true', 'false']) || (existingDeveloperDevice == 'true' && bootWebLab != 'true'))
+    throw new GradleException('ampExistingDeveloperDevice needs an explicit direct HTTPS and boot lab build.')
 final String dedicatedHome = providers.gradleProperty('ampDedicatedHome').orElse('false').get()
 if (!(dedicatedHome in ['true', 'false']))
     throw new GradleException('ampDedicatedHome must be true or false.')
+if (existingDeveloperDevice == 'true' && dedicatedHome == 'true')
+    throw new GradleException('The existing-device development build cannot add a Home launcher role.')
 
 android {
     namespace 'io.github.linghanliu.player'
@@ -18,14 +23,18 @@ android {
         minSdk 26
         targetSdk 35
         manifestPlaceholders = [ampDedicatedHomeEnabled: dedicatedHome,
-            ampPlayerLabel: directHttpsLab == 'true' ? 'AMP HTTPS Developer Lab' : 'AndroidMediaPlayer V1 C22']
+            ampPlayerLabel: existingDeveloperDevice == 'true' ? 'AndroidMediaPlayer Developer' :
+                (directHttpsLab == 'true' ? 'AMP HTTPS Developer Lab' : 'AndroidMediaPlayer V1 C22')]
         buildConfigField 'boolean', 'AMP_DIRECT_HTTPS_LAB', directHttpsLab
         buildConfigField 'boolean', 'AMP_BOOT_WEB_LAB', bootWebLab
-        if (directHttpsLab == 'true') {
+        buildConfigField 'boolean', 'AMP_EXISTING_DEVELOPER_DEVICE', existingDeveloperDevice
+        if (existingDeveloperDevice == 'true') {
+            versionNameSuffix '-developer-direct'
+        } else if (directHttpsLab == 'true') {
             applicationIdSuffix '.directhttpslab'
             versionNameSuffix bootWebLab == 'true' ? '-boot-web-lab' : '-dev-owned-web-lab-keystore2'
         }
-        versionCode bootWebLab == 'true' ? 39 : (directHttpsLab == 'true' ? 38 : 37)
+        versionCode existingDeveloperDevice == 'true' ? 40 : (bootWebLab == 'true' ? 39 : (directHttpsLab == 'true' ? 38 : 37))
         versionName '1.0.0-v1-http-c22.1-managed-ip'
         ndk { abiFilters 'arm64-v8a' }
     }

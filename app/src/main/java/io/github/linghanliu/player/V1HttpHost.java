@@ -131,6 +131,11 @@ final class V1HttpHost implements AutoCloseable {
     }
     /** Takes ownership of the password array and clears it on every success/failure path. */
     void provision(String username,char[] password,Feedback feedback) {
+        if(BuildConfig.AMP_EXISTING_DEVELOPER_DEVICE) {
+            Arrays.fill(password,'\0');
+            report(feedback,"The separate developer HTTPS account is provisioned outside the player; original login is unchanged.");
+            return;
+        }
         if(closed) { Arrays.fill(password,'\0'); return; }
         try {
             management.execute(() -> {
@@ -212,7 +217,7 @@ final class V1HttpHost implements AutoCloseable {
         if(closed || version!=refreshVersion.get()) return;
         if(invalidateOnRefresh.getAndSet(false)) closeServer();
         try {
-            V1LanTlsSettings policy=V1LanTlsSettings.read(context);
+            V1LanTlsSettings policy=BuildConfig.AMP_EXISTING_DEVELOPER_DEVICE ? null : V1LanTlsSettings.read(context);
             DevOwnedWebTlsLab.Settings lab=policy==null ? DevOwnedWebTlsLab.read(context) : null;
             if(lab!=null) policy=lab.policy;
             if(policy==null) {
@@ -239,7 +244,7 @@ final class V1HttpHost implements AutoCloseable {
                 : lab.open(context,connectivity);
             if(closed || version!=refreshVersion.get()) return;
             // Require the current intended link and usable protected identity before changing a fresh account.
-            V1LanTlsSettings current=V1LanTlsSettings.read(context);
+            V1LanTlsSettings current=BuildConfig.AMP_EXISTING_DEVELOPER_DEVICE ? null : V1LanTlsSettings.read(context);
             DevOwnedWebTlsLab.Settings refreshedLab=current==null ? DevOwnedWebTlsLab.read(context) : null;
             if(refreshedLab!=null) current=refreshedLab.policy;
             if(!policy.sameAs(current) || !bind.equals(current.discoverBind(connectivity)) ||
@@ -248,8 +253,15 @@ final class V1HttpHost implements AutoCloseable {
                 scheduleRefresh();
                 return;
             }
-            V1LanConfig.seedFactoryAccount(context,policy.initialUser,policy.initialVerifier);
-            PasswordAccount account=V1LanConfig.readLanAccount(context);
+            final PasswordAccount account;
+            if(BuildConfig.AMP_EXISTING_DEVELOPER_DEVICE) {
+                if(lab==null)throw new GeneralSecurityException("The dedicated developer policy is missing.");
+                // A distinct one-time sealed verifier; never read, seed or replace the installed app's original account.
+                account=lab.sealDeviceAccount();
+            } else {
+                V1LanConfig.seedFactoryAccount(context,policy.initialUser,policy.initialVerifier);
+                account=V1LanConfig.readLanAccount(context);
+            }
             ensurePorts();
             String origin=identity.origin(V1LanConfig.PORT);
             Routes.Config routes=new Routes.Config(Collections.singleton(origin),policy.scope::allows,

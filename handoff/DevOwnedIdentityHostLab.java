@@ -90,7 +90,21 @@ public final class DevOwnedIdentityHostLab {
         SSLContext trust=client(ca), badTrust=client(otherCa);
         var endpoint=V1TlsCredential.server(IP,enrolled.getPrivate(),validated);
         String password="Isolated-test-"+UUID.randomUUID();
-        var account=PasswordAccount.fromEncoded("lab",PasswordAccount.newRecord(password.toCharArray()));
+        String explicitRecord=PasswordAccount.newRecord(password.toCharArray());
+        var account=DevOwnedWebTlsLab.checkedDeviceAccount("lab",explicitRecord);
+        byte[] salt=new byte[16]; new SecureRandom().nextBytes(salt);
+        char[] knownLocalOnly={'a','d','m','i','n'};
+        javax.crypto.spec.PBEKeySpec checkDefault=new javax.crypto.spec.PBEKeySpec(knownLocalOnly,salt,600000,256);
+        Arrays.fill(knownLocalOnly,'\0');
+        byte[] verifier;
+        try { verifier=javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(checkDefault).getEncoded(); }
+        finally {checkDefault.clearPassword();}
+        String localOnlyRecord="pbkdf2-sha256$600000$"+Base64.getEncoder().encodeToString(salt)+"$"+Base64.getEncoder().encodeToString(verifier);
+        Arrays.fill(verifier,(byte)0);
+        rejects(()->DevOwnedWebTlsLab.checkedDeviceAccount("differentuser",localOnlyRecord),
+            "known local-only password verifier rejected even with a different username");
+        rejects(()->DevOwnedWebTlsLab.checkedDeviceAccount("lab","not-a-verifier"),
+            "malformed device-specific verifier cannot fall back to the original account");
         Routes.Config cfg=new Routes.Config(Collections.singleton(ORIGIN),loop.getHostAddress()::equals,account,1_000_000,1,3_600_000);
         try(LanHttpServer host=new LanHttpServer(new Routes(new Ports(),cfg),loop,0,4,2500,8000,endpoint.factory)){
             int port=host.localPort();
