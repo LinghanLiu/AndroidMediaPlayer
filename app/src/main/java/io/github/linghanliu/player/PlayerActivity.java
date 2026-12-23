@@ -1,0 +1,250 @@
+package io.github.linghanliu.player;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.method.PasswordTransformationMethod;
+import java.util.Arrays;
+import android.widget.EditText;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+/** Direct SurfaceView demo and an on-device local-format test entry. */
+public final class PlayerActivity extends Activity {
+    private static final int PICK_MEDIA = 1401;
+    private PlaybackController playback;
+    private V1HttpHost lan;
+    private TextView status;
+    private View blankLayer;
+    private LinearLayout controls;
+    private PlaybackController.LoopMode mode=PlaybackController.LoopMode.CONTINUOUS;
+
+    public PlaybackController getPlaybackController() { return playback; }
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        playback=new PlaybackController(this);
+        lan=new V1HttpHost(this,playback);
+        FrameLayout root=new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+        SurfaceView surface=new SurfaceView(this);
+        root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
+        blankLayer=new View(this);
+        blankLayer.setBackgroundColor(Color.BLACK);
+        blankLayer.setVisibility(View.GONE);
+
+        surface.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder holder) { playback.setSurface(holder.getSurface()); }
+            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
+            @Override public void surfaceDestroyed(SurfaceHolder holder) { playback.setSurface(null); }
+        });
+
+        controls=new LinearLayout(this);
+        controls.setOrientation(LinearLayout.VERTICAL);
+        status=new TextView(this);
+        status.setTextColor(Color.WHITE);
+        status.setBackgroundColor(0xc0000000);
+        status.setPadding(16, 8, 16, 8);
+        status.setText("V1 c03 · Web control is off · Select a local sample");
+        controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout row=new LinearLayout(this);
+        row.setGravity(Gravity.CENTER);
+        Button choose=button("Open local file", row, () -> {
+            Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            // Include raw streams and samples whose document provider labels them octet-stream.
+            intent.setType("*/*");
+            try { startActivityForResult(intent, PICK_MEDIA); }
+            catch (android.content.ActivityNotFoundException noPicker) { status.setText("No Android document picker is installed."); }
+        });
+        button("Pause / resume", row, this::togglePause);
+        button("Stop", row, lan::operatorStop);
+        button("Blank", row, () -> playback.setBlank(!playback.getState().blank));
+        Button loop=button("Loop: continuous", row, () -> {
+            switch (mode) {
+                case CONTINUOUS: mode=PlaybackController.LoopMode.STANDARD; break;
+                case STANDARD: mode=PlaybackController.LoopMode.NONE; break;
+                default: mode=PlaybackController.LoopMode.CONTINUOUS;
+            }
+            for (int i=0; i<row.getChildCount(); i++) {
+                View v=row.getChildAt(i);
+                if ("loop".equals(v.getTag()))
+                    ((Button)v).setText("Loop: " + mode.name().toLowerCase(java.util.Locale.ROOT));
+            }
+            status.setText("Loop setting applies when opening the next source.");
+        });
+        loop.setTag("loop");
+        button("Web account", row, this::showWebManagement);
+        controls.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        FrameLayout.LayoutParams placement=new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        root.addView(controls, placement);
+        root.addView(blankLayer, new FrameLayout.LayoutParams(-1, -1));
+        blankLayer.setClickable(true);
+        blankLayer.setOnClickListener(v -> playback.setBlank(false));
+        setContentView(root);
+        choose.requestFocus();
+
+        playback.addListener(event -> {
+            blankLayer.setVisibility(event.snapshot.blank ? View.VISIBLE : View.GONE);
+            if (event.type == PlaybackController.EventType.ACCEPTED) return;
+            String loopStatus=event.snapshot.requestedLoop == PlaybackController.LoopMode.CONTINUOUS
+                && event.snapshot.effectiveLoop == PlaybackController.LoopMode.STANDARD
+                    ? " · standard loop fallback" : "";
+            // Avoid replacing a useful operator message with the full input path/URI.
+            status.setText("V1 · " + event.snapshot.phase + " · " + event.type
+                + (event.snapshot.videoDecoder.isEmpty() ? "" : " · " + event.snapshot.videoDecoder)
+                + loopStatus + (event.detail == null ? "" : " · " + event.detail));
+        });
+    }
+
+    private void showWebManagement() {
+        String[] alternatives={"Set or change the local account", "Start disposable localhost test", "Stop the web test"};
+        new AlertDialog.Builder(this).setTitle("Web management")
+            .setItems(alternatives,(dialog,which) -> {
+                if(which==0) showAccountSetup();
+                else if(which==1) new AlertDialog.Builder(this)
+                    .setTitle("Local web test only")
+                    .setMessage("Bind only to 127.0.0.1:8080 and accept only the local peer. Use a disposable account. Do not use your usual credentials; live LAN needs trusted HTTPS. The test is off after the app closes.")
+                    .setPositiveButton("Start local test",(d,w) -> lan.startLocalTest(status::setText))
+                    .setNegativeButton("Cancel",null).show();
+                else lan.disable(status::setText);
+            }).setNegativeButton("Close",null).show();
+    }
+
+    private void showAccountSetup() {
+        LinearLayout fields=new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(24,8,24,8);
+        TextView note=new TextView(this);
+        note.setText("Choose a test username and an unused password of 12–128 characters. No default account. Saving the account does not start networking.");
+        fields.addView(note);
+
+        EditText username=new EditText(this);
+        username.setHint("Management username");
+        username.setSingleLine(true);
+        username.setSaveEnabled(false);
+        username.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        username.setText(V1LanConfig.savedUsername(this));
+        fields.addView(username);
+        EditText password=maskedField("New password");
+        EditText confirmation=maskedField("Confirm password");
+        fields.addView(password);
+        fields.addView(confirmation);
+        TextView feedback=new TextView(this);
+        feedback.setTextColor(Color.rgb(180,32,32));
+        fields.addView(feedback);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Local web account")
+            .setView(fields).setPositiveButton("Save account",null)
+            .setNegativeButton("Cancel",null).create();
+        dialog.setOnDismissListener(d -> {password.getText().clear(); confirmation.getText().clear();});
+        dialog.show();
+        if(dialog.getWindow()!=null) dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String name=username.getText().toString();
+            if(!V1LanConfig.validUsername(name)) {
+                feedback.setText("Username: 1–64 letters/digits plus . _ @ -; first character must be a letter or digit.");
+                return;
+            }
+            int length=password.length();
+            if(length<12 || length>128 || confirmation.length()!=length) {
+                feedback.setText("Enter the same password twice (12–128 characters).");
+                return;
+            }
+            char[] proposed=readChars(password.getText());
+            char[] repeat=readChars(confirmation.getText());
+            boolean transfer=false;
+            try {
+                if(!Arrays.equals(proposed,repeat)) {
+                    feedback.setText("The passwords do not match.");
+                    return;
+                }
+                status.setText("Saving the management account…");
+                transfer=true;
+                lan.provision(name,proposed,status::setText);
+                dialog.dismiss();
+            } finally {
+                Arrays.fill(repeat,'\0');
+                if(!transfer) Arrays.fill(proposed,'\0');
+            }
+        });
+    }
+
+    private EditText maskedField(String label) {
+        EditText field=new EditText(this);
+        field.setHint(label);
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        field.setTransformationMethod(PasswordTransformationMethod.getInstance());
+        field.setSaveEnabled(false);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        return field;
+    }
+
+    private static char[] readChars(Editable value) {
+        char[] result=new char[value.length()];
+        value.getChars(0,result.length,result,0);
+        return result;
+    }
+    private static Button button(String title, LinearLayout row, Runnable callback) {
+        Button b=new Button(row.getContext());
+        b.setText(title);
+        b.setOnClickListener(v -> callback.run());
+        row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
+        return b;
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == PICK_MEDIA && result == RESULT_OK && data != null && data.getData() != null)
+            lan.operatorOpen(data.getData().toString(), mode);
+    }
+
+    private void togglePause() {
+        switch (playback.getState().phase) {
+            case PLAYING: case STARTING: playback.pause(); break;
+            case PAUSED: case PREPARED: playback.resume(); break;
+            default: break;
+        }
+    }
+
+    @Override public boolean onKeyUp(int keyCode, KeyEvent event) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_B:
+                playback.setBlank(!playback.getState().blank);
+                return true;
+            case KeyEvent.KEYCODE_BACK:
+                if (playback.getState().blank) { playback.setBlank(false); return true; }
+                return super.onKeyUp(keyCode, event);
+            case KeyEvent.KEYCODE_MENU:
+                controls.setVisibility(controls.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: togglePause(); return true;
+            case KeyEvent.KEYCODE_MEDIA_STOP: lan.operatorStop(); return true;
+            default: return super.onKeyUp(keyCode, event);
+        }
+    }
+
+    @Override protected void onDestroy() {
+        if (lan != null) lan.close();
+        if (playback != null) playback.close();
+        super.onDestroy();
+    }
+}
+
+
+
+
+
