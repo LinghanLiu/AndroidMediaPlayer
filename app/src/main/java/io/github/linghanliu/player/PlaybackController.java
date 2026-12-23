@@ -1,6 +1,8 @@
 package io.github.linghanliu.player;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.os.SystemClock;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.net.Uri;
@@ -31,15 +33,17 @@ public final class PlaybackController implements AutoCloseable {
         public final long positionMs, durationMs;
         public final long playId;
         public final float volume;
-        public final boolean blank, videoOutputReady;
+        public final boolean blank, videoOutputReady, imageOutputReady;
+        public final String mediaKind;
         public final LoopMode requestedLoop, effectiveLoop;
 
         private Snapshot(Phase phase, String source, long positionMs, long durationMs, long playId,
                          float volume, boolean blank, LoopMode requestedLoop, LoopMode effectiveLoop,
-                         String videoDecoder, String error, boolean videoOutputReady) {
+                         String videoDecoder, String error, boolean videoOutputReady, boolean imageOutputReady, String mediaKind) {
             this.phase=phase; this.source=source; this.positionMs=positionMs; this.durationMs=durationMs;
             this.playId=playId; this.volume=volume; this.blank=blank; this.requestedLoop=requestedLoop;
             this.effectiveLoop=effectiveLoop; this.videoDecoder=videoDecoder; this.error=error; this.videoOutputReady=videoOutputReady;
+            this.imageOutputReady=imageOutputReady; this.mediaKind=mediaKind;
         }
     }
 
@@ -59,6 +63,7 @@ public final class PlaybackController implements AutoCloseable {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Handler incoming = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService stillIo = Executors.newSingleThreadExecutor();
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
     private final AtomicLong nextId = new AtomicLong();
     private Phase phase = Phase.IDLE;
@@ -76,6 +81,150 @@ public final class PlaybackController implements AutoCloseable {
     private final java.util.ArrayList<AutoCloseable> unreleasedNativeLeases = new java.util.ArrayList<>();
     private boolean initStarted, pendingLoaded, pendingVerified, continuousArmed;
     private volatile long generation;
+    private V1StillSurface stillSurface;
+    private java.util.function.Consumer<Boolean> stillVisibility;
+    private boolean still, stillPosted;
+    private StillPlaybackClock stillClock;
+    private Bitmap stillBitmap;
+    private final Runnable stillEnd=this::onStillTimer;
+    private final Runnable stillTick=new Runnable() {
+        @Override public void run() {
+            if(closed || !still || phase!=Phase.PLAYING) return;
+            updateMetrics(); refresh();
+            main.postDelayed(this,250L);
+        }
+    };
+
+    @FunctionalInterface interface StillLoader { StillInput open() throws IOException; }
+    static final class StillInput implements AutoCloseable {
+        final File file; final String mime; final AutoCloseable hold; final boolean temporary;
+        StillInput(File file,String mime,AutoCloseable hold,boolean temporary) {
+            this.file=file; this.mime=mime; this.hold=hold; this.temporary=temporary;
+        }
+        @Override public void close() { if(temporary) discard(file); closeLease(hold); }
+    }
+
+    void setStillSurface(V1StillSurface view,java.util.function.Consumer<Boolean> visibility) {
+        stillSurface=view; stillVisibility=visibility;
+    }
+
+    long playStill(int durationMs,StillLoader loader) {
+        return submit(id -> {
+            if(!AndroidStillImageDecoder.supported()) {reject(id,"Still images require Android 9 or later.");return;}
+            if(stillSurface==null || loader==null || durationMs<StillPlaybackClock.MIN_DURATION_MS ||
+                    durationMs>StillPlaybackClock.MAX_DURATION_MS) {reject(id,"Invalid still image configuration");return;}
+            releaseSession();
+            still=true; stillClock=new StillPlaybackClock(durationMs);
+            playId=startId=id; source=""; requested=effective=LoopMode.NONE;
+            position=0; duration=durationMs; decoder=error=""; phase=Phase.PREPARING; wantPlay=true;
+            long gen=generation;
+            emit(id,EventType.ACCEPTED,null);
+            emit(id,EventType.PREPARING,null);
+            main.postDelayed(() -> {
+                if(generation==gen && (phase==Phase.PREPARING || phase==Phase.STARTING))
+                    fail(id,"Timed out waiting for the still image output");
+            },60_000L);
+            stillIo.execute(() -> decodeStill(loader,gen,id));
+        });
+    }
+
+    long playStillUri(String pathOrUri,String mime,int durationMs) {
+        return playStill(durationMs,() -> {
+            Uri uri=Uri.parse(pathOrUri);
+            String scheme=uri.getScheme();
+            if(scheme==null || "file".equalsIgnoreCase(scheme)) {
+                String path=scheme==null?pathOrUri:uri.getPath();
+                if(path==null) throw new IOException("Invalid still source");
+                return new StillInput(new File(path),mime,null,false);
+            }
+            if(!"content".equalsIgnoreCase(scheme)) throw new IOException("Expected local still image");
+            File copy=File.createTempFile("v1-still-", ".img", context.getCacheDir());
+            boolean transferred=false;
+            try {
+                try(InputStream in=context.getContentResolver().openInputStream(uri);
+                        FileOutputStream out=new FileOutputStream(copy)) {
+                    if(in==null) throw new IOException("Still source unavailable");
+                    long bytes=0;
+                    byte[] buffer=new byte[65536];
+                    for(int n;(n=in.read(buffer))!=-1;) {
+                        if(Thread.currentThread().isInterrupted()) throw new IOException("Still input cancelled");
+                        bytes+=n;
+                        if(bytes>AndroidStillImageDecoder.MAX_INPUT_BYTES) throw new IOException("Still input too large");
+                        out.write(buffer,0,n);
+                    }
+                }
+                transferred=true;
+                return new StillInput(copy,mime,null,true);
+            } finally {if(!transferred) discard(copy);}
+        });
+    }
+
+    private void decodeStill(StillLoader loader,long gen,long id) {
+        StillInput input=null;
+        Bitmap image=null;
+        boolean posted=false;
+        try {
+            if(generation!=gen) return;
+            input=loader.open();
+            if(generation!=gen) return;
+            image=AndroidStillImageDecoder.decode(input.file,input.mime);
+            final Bitmap result=image;
+            final StillInput sourceInput=input;
+            posted=main.post(() -> {
+                if(closed || generation!=gen) { result.recycle(); sourceInput.close(); return; }
+                stillBitmap=result;
+                mediaLease=sourceInput;
+                phase=Phase.PREPARED;
+                emit(playId,EventType.PREPARED,null);
+                if(wantPlay) {phase=Phase.STARTING;refresh();}
+                else {phase=Phase.PAUSED;emit(pauseId,EventType.PAUSED,null);}
+                stillVisibility.accept(true);
+                stillSurface.present(stillBitmap,() -> stillPresented(gen));
+            });
+        } catch(IOException | RuntimeException | OutOfMemoryError invalid) {
+            main.post(() -> { if(!closed && generation==gen) fail(id,"Image rejected or unavailable (expected bounded PNG or JPEG)"); });
+        } finally {
+            if(!posted) {
+                if(image!=null) image.recycle();
+                if(input!=null) input.close();
+            }
+        }
+    }
+
+    private void stillPresented(long gen) {
+        if(closed || generation!=gen || !still) return;
+        boolean first=!stillPosted;
+        stillPosted=true;
+        if(first && wantPlay && phase==Phase.STARTING) startStill();
+        else refresh();
+    }
+
+    private void startStill() {
+        if(!stillPosted) {phase=Phase.STARTING;refresh();return;}
+        stillClock.start(SystemClock.uptimeMillis());
+        position=stillClock.position(SystemClock.uptimeMillis());
+        phase=Phase.PLAYING;
+        emit(startId,EventType.PLAYING,"Image posted to its output surface");
+        scheduleStill();
+    }
+
+    private void scheduleStill() {
+        main.removeCallbacks(stillEnd);main.removeCallbacks(stillTick);
+        if(phase!=Phase.PLAYING || stillClock==null) return;
+        main.postDelayed(stillEnd,stillClock.remaining(SystemClock.uptimeMillis()));
+        main.postDelayed(stillTick,250L);
+    }
+
+    private void onStillTimer() {
+        if(closed || !still || stillClock==null || phase!=Phase.PLAYING) return;
+        long now=SystemClock.uptimeMillis();
+        if(stillClock.remaining(now)>0) {scheduleStill();return;}
+        stillClock.pause(now);
+        position=duration;
+        phase=Phase.COMPLETED;wantPlay=false;
+        main.removeCallbacks(stillTick);
+        emit(playId,EventType.COMPLETED,null);
+    }
 
     public PlaybackController(Context context) {
         this.context = context.getApplicationContext();
@@ -136,6 +285,12 @@ public final class PlaybackController implements AutoCloseable {
             wantPlay=false; pauseId=id;
             emit(id, EventType.ACCEPTED, null);
             if (phase == Phase.PREPARING) return;
+            if(still) {
+                long now=SystemClock.uptimeMillis();
+                stillClock.pause(now); position=stillClock.position(now);
+                main.removeCallbacks(stillEnd);main.removeCallbacks(stillTick);
+                phase=Phase.PAUSED;emit(id,EventType.PAUSED,null);return;
+            }
             try { if (player != null && player.isPlaying()) player.pause(); }
             catch (RuntimeException e) { fail(id, "Pause failed"); return; }
             updateMetrics();
@@ -151,7 +306,7 @@ public final class PlaybackController implements AutoCloseable {
             }
             wantPlay=true; startId=id;
             emit(id, EventType.ACCEPTED, null);
-            if (phase != Phase.PREPARING) startCurrent();
+            if (phase != Phase.PREPARING) {if(still) startStill(); else startCurrent();}
         });
     }
 
@@ -165,6 +320,14 @@ public final class PlaybackController implements AutoCloseable {
 
     public long seek(long positionMs) {
         return submit(id -> {
+            if(still && stillClock!=null) {
+                if(!(phase==Phase.PLAYING || phase==Phase.PAUSED || phase==Phase.PREPARED || phase==Phase.STARTING) ||
+                        !stillClock.seek(positionMs,SystemClock.uptimeMillis())) {reject(id,"Seek unavailable or outside the image duration");return;}
+                emit(id,EventType.ACCEPTED,null);
+                position=positionMs;
+                emit(id,EventType.SEEKED,null);
+                scheduleStill();return;
+            }
             if (player == null || positionMs < 0 || (duration > 0 && positionMs > duration) ||
                 !(phase == Phase.PREPARED || phase == Phase.PLAYING || phase == Phase.PAUSED || phase == Phase.STARTING)) {
                 reject(id, "Seek unavailable or outside the current duration"); return;
@@ -402,6 +565,7 @@ public final class PlaybackController implements AutoCloseable {
     };
 
     private void updateMetrics() {
+        if(still && stillClock!=null) {position=stillClock.position(SystemClock.uptimeMillis());return;}
         if (player == null) return;
         try {
             position=Math.max(0, player.getCurrentPosition());
@@ -429,7 +593,9 @@ public final class PlaybackController implements AutoCloseable {
     }
 
     private Snapshot state() {
-        return new Snapshot(phase, source, position, duration, playId, volume, blank, requested, effective, decoder, error, videoPresent && rendered && !seekPending && !previewSeekPending);
+        return new Snapshot(phase,source,position,duration,playId,volume,blank,requested,effective,decoder,error,
+            videoPresent && rendered && !seekPending && !previewSeekPending,still && stillPosted,
+            still?"image":videoPresent?"video":audioOnly?"audio":null);
     }
 
     private void refresh() { current=state(); }
@@ -459,6 +625,14 @@ public final class PlaybackController implements AutoCloseable {
     private void releaseSession() {
         generation++;
         main.removeCallbacks(tick);
+        main.removeCallbacks(stillEnd);
+        main.removeCallbacks(stillTick);
+        if(still) {
+            if(stillSurface!=null) stillSurface.present(null,null);
+            if(stillVisibility!=null) stillVisibility.accept(false);
+            if(stillBitmap!=null) {stillBitmap.recycle();stillBitmap=null;}
+            stillClock=null;stillPosted=false;still=false;
+        }
         pendingVerified=continuousArmed=pendingLoaded=initStarted=videoPresent=audioOnly=rendered=wantPlay=sawOutputWhilePaused=seekPending=previewSeekPending=false;
         pendingFile=null;
         final IjkMediaPlayer old=player;
@@ -497,6 +671,7 @@ public final class PlaybackController implements AutoCloseable {
             refresh();
             listeners.clear();
             io.shutdownNow();
+            stillIo.shutdownNow();
         });
     }
 }

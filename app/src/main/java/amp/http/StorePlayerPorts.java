@@ -2,6 +2,7 @@ package amp.http;
 
 import androidmediaplayer.playlist.MediaPlaylistStore;
 import androidmediaplayer.playlist.DevicePlayerSettingsStore;
+import androidmediaplayer.playlist.ImagePayload;
 import androidmediaplayer.playlist.PlaylistPolicy;
 import com.google.gson.JsonObject;
 import java.io.*;
@@ -26,11 +27,15 @@ public final class StorePlayerPorts implements Routes.Ports {
     private final MediaPlaylistStore store;
     private final Player player;
     private final Assets assets;
+    private final ImagePayload.Validator imageValidator;
 
     public StorePlayerPorts(MediaPlaylistStore store, Player player, Assets assets) {
+        this(store,player,assets,null);
+    }
+    public StorePlayerPorts(MediaPlaylistStore store, Player player, Assets assets, ImagePayload.Validator imageValidator) {
         this.store=Objects.requireNonNull(store);
         this.player=Objects.requireNonNull(player);
-        this.assets=Objects.requireNonNull(assets);
+        this.assets=Objects.requireNonNull(assets);this.imageValidator=imageValidator;
     }
     @Override public Routes.Response asset(String path) { return assets.get(path); }
     @Override public Routes.State state() throws Routes.Failure { return player.state(); }
@@ -62,11 +67,17 @@ public final class StorePlayerPorts implements Routes.Ports {
 
     @Override public Routes.Media upload(String name,long length,InputStream body) throws IOException, Routes.Failure {
         try {
-            return dto(store.importMedia(body,length,name,classify(name)));
+            PlaylistPolicy.Media media=classify(name);
+            if(media==PlaylistPolicy.Media.STILL_IMAGE){
+                if(imageValidator==null)throw new Routes.Failure(503,"image_validation_unavailable","Image validation is unavailable.");
+                return dto(store.importImage(body,length,name,imageValidator));
+            }
+            return dto(store.importMedia(body,length,name,media));
         } catch(MediaPlaylistStore.UploadException e) {
             switch(e.reason) {
                 case TOO_LARGE: throw new Routes.Failure(413,"upload_too_large","Upload exceeds the media store limit.");
                 case QUOTA: throw new Routes.Failure(507,"media_quota","Media store quota is exhausted.");
+                case INVALID_IMAGE: throw new Routes.Failure(415,"invalid_image","Use a supported, decodable PNG or JPEG image.");
                 default: throw new Routes.Failure(400,"invalid_upload","File is empty or its length did not match.");
             }
         } catch(Routes.UploadLimit | EOFException e) { throw e; }
@@ -76,22 +87,22 @@ public final class StorePlayerPorts implements Routes.Ports {
     }
 
     @Override public Routes.Playlist playlist() throws Routes.Failure {
-        try { return convert(store.readPlaylist(),names()); }
+        try { return convert(store.readPlaylist(),records()); }
         catch(IOException e) { throw unavailable(); }
     }
     @Override public Routes.Playlist replacePlaylist(long revision,List<Routes.Entry> entries) throws Routes.Failure {
         try {
             MediaPlaylistStore.Snapshot current=store.readPlaylist();
             if(current.playlistVersion!=revision) throw conflict("Playlist");
-            Map<String,String> names=names();
+            Map<String,MediaPlaylistStore.MediaRecord> known=records();
             List<MediaPlaylistStore.Item> selected=new ArrayList<>();
             for(Routes.Entry e:entries) {
-                if (!names.containsKey(e.mediaId)) throw new Routes.Failure(422,"unknown_media","A playlist entry references media that is not available.");
+                if (!known.containsKey(e.mediaId)) throw new Routes.Failure(422,"unknown_media","A playlist entry references media that is not available.");
                 selected.add(new MediaPlaylistStore.Item(e.entryId,e.mediaId));
             }
             MediaPlaylistStore.Snapshot persisted=store.savePlaylist(revision,selected);
             notifyConfigurationChanged();
-            return convert(persisted,names);
+            return convert(persisted,known);
         } catch(MediaPlaylistStore.VersionConflictException e) { throw conflict("Playlist"); }
         catch(MediaPlaylistStore.CustomReferenceConflictException e) {
             throw new Routes.Failure(409,"custom_reference_conflict","Update custom repeat targets before removing these playlist entries.");
@@ -99,12 +110,13 @@ public final class StorePlayerPorts implements Routes.Ports {
         catch(IllegalArgumentException e) { throw new Routes.Failure(422,"invalid_playlist","Playlist entries or transitions are invalid."); }
         catch(IOException e) { throw unavailable(); }
     }
-    private static Routes.Playlist convert(MediaPlaylistStore.Snapshot source,Map<String,String> names) throws Routes.Failure {
+    private static Routes.Playlist convert(MediaPlaylistStore.Snapshot source,Map<String,MediaPlaylistStore.MediaRecord> known)
+            throws Routes.Failure {
         List<Routes.Entry> result=new ArrayList<>();
         for(MediaPlaylistStore.Item e:source.items) {
-            String name=names.get(e.mediaId);
-            if (name==null) throw unavailable();
-            result.add(new Routes.Entry(e.entryId,e.mediaId,name));
+            MediaPlaylistStore.MediaRecord record=known.get(e.mediaId);
+            if(record==null) throw unavailable();
+            result.add(new Routes.Entry(e.entryId,e.mediaId,record.displayName,mediaKind(record.media)));
         }
         return new Routes.Playlist(source.playlistVersion,result);
     }
@@ -112,10 +124,10 @@ public final class StorePlayerPorts implements Routes.Ports {
         try {return convertSettings(store.readPlayerSettings());}
         catch(IOException e){throw unavailable();}
     }
-    @Override public Routes.PlayerSettings replacePlayerSettings(long expected,String repeatMode,Map<String,String> next)
-            throws Routes.Failure {
+    @Override public Routes.PlayerSettings replacePlayerSettings(long expected,String repeatMode,Map<String,String> next,
+                                                                   Integer imageDurationMs) throws Routes.Failure {
         try {
-            DevicePlayerSettingsStore.Snapshot persisted=store.savePlayerSettings(expected,MediaPlaylistStore.parseMode(repeatMode),next);
+            DevicePlayerSettingsStore.Snapshot persisted=store.savePlayerSettings(expected,MediaPlaylistStore.parseMode(repeatMode),next,imageDurationMs);
             notifyConfigurationChanged();
             return convertSettings(persisted);
         } catch(MediaPlaylistStore.VersionConflictException e){throw conflict("Player settings");}
@@ -128,14 +140,24 @@ public final class StorePlayerPorts implements Routes.Ports {
         try {player.configurationChanged();} catch(RuntimeException ignored) { /* owner may be shutting down */ }
     }
     private static Routes.PlayerSettings convertSettings(DevicePlayerSettingsStore.Snapshot s) {
-        return new Routes.PlayerSettings(s.settingsVersion,MediaPlaylistStore.modeName(s.repeatMode),s.customNext);
+        return new Routes.PlayerSettings(s.settingsVersion,MediaPlaylistStore.modeName(s.repeatMode),s.customNext,s.imageDurationMs);
     }
-    private Map<String,String> names() throws IOException {
-        Map<String,String> names=new HashMap<>();
-        for(MediaPlaylistStore.MediaRecord r:store.media()) names.put(r.mediaId,r.displayName);
-        return names;
+    private Map<String,MediaPlaylistStore.MediaRecord> records() throws IOException {
+        Map<String,MediaPlaylistStore.MediaRecord> output=new HashMap<>();
+        for(MediaPlaylistStore.MediaRecord r:store.media()) output.put(r.mediaId,r);
+        return output;
     }
-    private static Routes.Media dto(MediaPlaylistStore.MediaRecord r) { return new Routes.Media(r.mediaId,r.displayName,r.sizeBytes); }
+    private static Routes.Media dto(MediaPlaylistStore.MediaRecord r) {
+        return new Routes.Media(r.mediaId,r.displayName,r.sizeBytes,mediaKind(r.media));
+    }
+    private static String mediaKind(PlaylistPolicy.Media media) {
+        switch(media){
+            case STILL_IMAGE:return "image";
+            case AUDIO:return "audio";
+            case VIDEO:return "video";
+            default:throw new IllegalArgumentException("unknown storage media kind");
+        }
+    }
     private static Routes.Failure unavailable(){return new Routes.Failure(503,"store_unavailable","Media or playlist storage is unavailable.");}
     private static Routes.Failure conflict(String what){return new Routes.Failure(412,"version_conflict",what+" changed; reload before saving.");}
     /** Classification is for the store only, not verified decoder compatibility. */
@@ -146,7 +168,9 @@ public final class StorePlayerPorts implements Routes.Ports {
             case "mp4": case "m4v": case "mov": case "mkv": case "avi": case "webm":
             case "wmv": case "ts": case "mpeg": case "mpg": return PlaylistPolicy.Media.VIDEO;
             case "wav": case "mp3": case "aac": case "m4a": case "flac": case "ogg": return PlaylistPolicy.Media.AUDIO;
-            case "jpg": case "jpeg": case "png": case "webp": case "bmp": return PlaylistPolicy.Media.STILL_IMAGE;
+            case "jpg": case "jpeg": case "png": return PlaylistPolicy.Media.STILL_IMAGE;
+            case "webp": case "bmp":
+                throw new Routes.Failure(415,"unsupported_image","New stills must be PNG or JPEG; legacy library records are retained.");
             default: throw new Routes.Failure(415,"unsupported_media","Unrecognized media filename extension.");
         }
     }

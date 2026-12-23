@@ -28,7 +28,7 @@ final class V1SurfacePreview implements AutoCloseable {
     private final AtomicBoolean requestQueued=new AtomicBoolean();
     private final PlaybackController.Listener playbackListener=event -> observe(event.snapshot);
     private volatile Frame latest;
-    private volatile SurfaceView view;
+    private volatile SurfaceView view,stillView;
     private volatile long epoch;
     private volatile boolean foreground,closed;
     private long lastStartNs;
@@ -36,14 +36,16 @@ final class V1SurfacePreview implements AutoCloseable {
     private boolean inFlight;
     private long lastPlayId;
     private boolean copiedStateEligible;
+    private String lastKind;
 
     static final class Frame {
         final byte[] jpeg;
         final long capturedAtNs,epoch,playId;
         final int width,height;
-        Frame(byte[] jpeg,long capturedAtNs,long epoch,long playId,int width,int height) {
+        final String mediaKind;
+        Frame(byte[] jpeg,long capturedAtNs,long epoch,long playId,int width,int height,String mediaKind) {
             this.jpeg=jpeg; this.capturedAtNs=capturedAtNs; this.epoch=epoch; this.playId=playId;
-            this.width=width; this.height=height;
+            this.width=width; this.height=height; this.mediaKind=mediaKind;
         }
     }
 
@@ -58,6 +60,17 @@ final class V1SurfacePreview implements AutoCloseable {
         if(closed) return;
         invalidate();
         view=next;
+    }
+
+    void setStillView(SurfaceView next) {
+        if(Looper.myLooper()!=Looper.getMainLooper()) {main.post(() -> setStillView(next));return;}
+        if(closed) return;
+        stillView=next;invalidate();
+    }
+
+    void stillSurfaceChanged() {
+        if(Looper.myLooper()!=Looper.getMainLooper()) {main.post(this::stillSurfaceChanged);return;}
+        if(!closed) invalidate();
     }
 
     void setForeground(boolean next) {
@@ -78,20 +91,25 @@ final class V1SurfacePreview implements AutoCloseable {
     Frame frame() {
         Frame candidate=latest;
         PlaybackController.Snapshot p=playback.getState();
-        if(candidate==null || closed || !foreground || view==null || !eligible(p) ||
-            candidate.epoch!=epoch || candidate.playId!=p.playId) return null;
+        if(candidate==null || closed || !foreground || !eligible(p) || surfaceFor(p)==null ||
+            candidate.epoch!=epoch || candidate.playId!=p.playId ||
+            !java.util.Objects.equals(candidate.mediaKind,p.mediaKind)) return null;
         long age=System.nanoTime()-candidate.capturedAtNs;
         return age>=0 && age<=MAX_AGE_NS ? candidate : null;
     }
 
     private static boolean eligible(PlaybackController.Snapshot p) {
-        return p.phase==PlaybackController.Phase.PLAYING && p.videoOutputReady && !p.blank;
+        if(p.blank) return false;
+        if("image".equals(p.mediaKind)) return p.imageOutputReady &&
+            (p.phase==PlaybackController.Phase.PLAYING || p.phase==PlaybackController.Phase.PAUSED ||
+             p.phase==PlaybackController.Phase.COMPLETED);
+        return p.phase==PlaybackController.Phase.PLAYING && p.videoOutputReady;
     }
 
     private void observe(PlaybackController.Snapshot p) {
         boolean ready=eligible(p);
-        if(lastPlayId!=p.playId || copiedStateEligible!=ready) {
-            lastPlayId=p.playId;
+        if(lastPlayId!=p.playId || copiedStateEligible!=ready || !java.util.Objects.equals(lastKind,p.mediaKind)) {
+            lastPlayId=p.playId; lastKind=p.mediaKind;
             copiedStateEligible=ready;
             invalidate();
         }
@@ -102,9 +120,13 @@ final class V1SurfacePreview implements AutoCloseable {
         latest=null;
     }
 
+    private SurfaceView surfaceFor(PlaybackController.Snapshot p) {
+        return "image".equals(p.mediaKind)?stillView:view;
+    }
+
     private void captureIfEligible() {
-        SurfaceView v=view;
         PlaybackController.Snapshot p=playback.getState();
+        SurfaceView v=surfaceFor(p);
         observe(p);
         if(closed || !foreground || inFlight || !eligible(p) || v==null || !v.isShown()) return;
         Surface surface=v.getHolder().getSurface();
@@ -126,6 +148,7 @@ final class V1SurfacePreview implements AutoCloseable {
         lastStartNs=now;
         startedBefore=true;
         final long requestEpoch=epoch, playId=p.playId;
+        final String mediaKind=p.mediaKind;
         try {
             PixelCopy.request(v,target,result -> {
                 if(result!=PixelCopy.SUCCESS || !isCurrent(requestEpoch,playId)) {
@@ -138,11 +161,11 @@ final class V1SurfacePreview implements AutoCloseable {
                     encoder.execute(() -> {
                         Frame ready=null;
                         try {
-                            if(isCurrent(requestEpoch,playId) && !nearBlack(target)) {
+                            if(isCurrent(requestEpoch,playId) && ("image".equals(mediaKind) || !nearBlack(target))) {
                                 ByteArrayOutputStream out=new ByteArrayOutputStream(32768);
                                 if(target.compress(Bitmap.CompressFormat.JPEG,JPEG_QUALITY,out) &&
                                         out.size()>0 && out.size()<=MAX_JPEG_BYTES) {
-                                    ready=new Frame(out.toByteArray(),capturedAt,requestEpoch,playId,width,height);
+                                    ready=new Frame(out.toByteArray(),capturedAt,requestEpoch,playId,width,height,mediaKind);
                                 }
                             }
                         } catch(RuntimeException | OutOfMemoryError ignored) {

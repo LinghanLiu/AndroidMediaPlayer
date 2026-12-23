@@ -28,6 +28,7 @@ final class V1HttpHost implements AutoCloseable {
     private final Context context;
     private final PlaybackController playback;
     private final V1SurfacePreview preview;
+    private final AndroidStillImageValidator imageValidator=new AndroidStillImageValidator();
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService background=Executors.newSingleThreadExecutor();
     private volatile boolean closed;
@@ -51,15 +52,34 @@ final class V1HttpHost implements AutoCloseable {
         if(closed) return;
         background.execute(() -> {
             if(closed) return;
+            String imageMime=selectedImageMime(uri);
             try {
                 ensurePorts();
                 V1PlaybackPorts p=playerPorts;
-                if(p!=null) p.operatorOpen(uri);
+                if(p!=null) p.operatorOpen(uri,imageMime);
             } catch(IOException failedStorage) {
-                // A viewer's own picked file is still usable; no automatic repeat is inferred.
-                playback.play(uri,PlaybackController.LoopMode.NONE);
+                // A picked local file is still usable if playlist storage is not ready.
+                if(imageMime!=null) playback.playStillUri(uri,imageMime,StillPlaybackClock.DEFAULT_DURATION_MS);
+                else playback.play(uri,PlaybackController.LoopMode.NONE);
             }
         });
+    }
+    private String selectedImageMime(String value) {
+        Uri uri=Uri.parse(value);
+        if("content".equalsIgnoreCase(uri.getScheme())) {
+            try {
+                String type=context.getContentResolver().getType(uri);
+                if("image/png".equals(type) || "image/jpeg".equals(type)) return type;
+                try(android.database.Cursor cursor=context.getContentResolver().query(uri,
+                      new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)) {
+                    if(cursor!=null && cursor.moveToFirst()) {
+                        String mime=AndroidStillImageDecoder.mimeForName(cursor.getString(0));
+                        if(mime!=null) return mime;
+                    }
+                }
+            } catch(RuntimeException ignored) { }
+        }
+        return AndroidStillImageDecoder.mimeForName(uri.getPath());
     }
     /** Takes ownership of the password array and clears it on every success/failure path. */
     void provision(String username,char[] password,Feedback feedback) {
@@ -97,7 +117,7 @@ final class V1HttpHost implements AutoCloseable {
             } catch(IllegalArgumentException | IllegalStateException e) {
                 report(feedback,e.getMessage());
             } catch(IOException | GeneralSecurityException | SecurityException e) {
-                report(feedback,"Local web control did not start. Check device port 8082 and account storage.");
+                report(feedback,"Local web control did not start. Check device port 8083 and account storage.");
             }
         });
     }
@@ -168,8 +188,8 @@ final class V1HttpHost implements AutoCloseable {
         if(playerPorts==null) {
             MediaPlaylistStore store=new MediaPlaylistStore(new File(context.getFilesDir(),"amp-v1-store"),
                     V1LanConfig.MAX_UPLOAD_BYTES,V1LanConfig.STORAGE_QUOTA_BYTES);
-            playerPorts=new V1PlaybackPorts(store,playback,preview);
-            ports=new StorePlayerPorts(store,playerPorts,this::asset);
+            playerPorts=new V1PlaybackPorts(store,playback,preview,imageValidator);
+            ports=new StorePlayerPorts(store,playerPorts,this::asset,AndroidStillImageDecoder.supported()?imageValidator:null);
         }
     }
 

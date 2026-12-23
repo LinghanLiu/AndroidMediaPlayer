@@ -18,6 +18,7 @@ public final class Routes {
     private static final String COOKIE = "AMP_WEB_SESSION";
     private static final Set<String> ACTIONS = set("play","pause","resume","stop","next","previous","seek","volume","mode","blank","unblank");
     private static final Set<String> MODES = set("list","single","returnFirst","custom");
+    private static final int IMAGE_DURATION_MIN_MS = 250, IMAGE_DURATION_MAX_MS = 600_000, IMAGE_DURATION_DEFAULT_MS = 5_000;
     private static final int JSON_LIMIT = 256 * 1024, MAX_ITEMS = 10000;
     private final Ports ports;
     private final Config cfg;
@@ -43,7 +44,8 @@ public final class Routes {
         Playlist playlist() throws Failure;
         Playlist replacePlaylist(long expectedRevision, List<Entry> entries) throws Failure;
         PlayerSettings playerSettings() throws Failure;
-        PlayerSettings replacePlayerSettings(long expectedRevision, String repeatMode, Map<String,String> customNext) throws Failure;
+        PlayerSettings replacePlayerSettings(long expectedRevision, String repeatMode, Map<String,String> customNext,
+                                             Integer imageDurationMs) throws Failure;
         Storage storage() throws Failure;
         void deleteMedia(String id) throws Failure;
         /** Capture trigger, not a synchronous wait. Actual media generation is owned by the player. */
@@ -136,25 +138,36 @@ public final class Routes {
         public Failure(int status, String code, String details) { super(details); this.status=status; this.code=code; }
     }
     public static final class State {
-        public final String status, entryId, mode, repeatMode;
+        public final String status, entryId, mode, repeatMode, mediaKind;
         public final long positionMs, durationMs, stateSeq, playlistRevision;
         public final int volume;
         public final boolean blank;
         public State(String status, String entryId, long positionMs, long durationMs, int volume,
                      String mode, long stateSeq, long playlistRevision, boolean blank) {
+            this(status,entryId,positionMs,durationMs,volume,mode,stateSeq,playlistRevision,blank,null);
+        }
+        public State(String status, String entryId, long positionMs, long durationMs, int volume,
+                     String mode, long stateSeq, long playlistRevision, boolean blank, String mediaKind) {
+            this.mediaKind=checkedMediaKind(mediaKind);
             this.status=status; this.entryId=entryId; this.mode=mode; this.repeatMode=mode; this.positionMs=positionMs;
             this.durationMs=durationMs; this.volume=volume; this.stateSeq=stateSeq;
             this.playlistRevision=playlistRevision; this.blank=blank;
         }
     }
     public static final class Entry {
-        public final String entryId, mediaId, name;
-        public Entry(String entryId, String mediaId, String name) { this.entryId=entryId; this.mediaId=mediaId; this.name=name; }
+        public final String entryId, mediaId, name, mediaKind;
+        public Entry(String entryId, String mediaId, String name) {this(entryId,mediaId,name,null);}
+        public Entry(String entryId, String mediaId, String name, String mediaKind) {
+            this.entryId=entryId;this.mediaId=mediaId;this.name=name;this.mediaKind=checkedMediaKind(mediaKind);
+        }
     }
     public static final class Media {
-        public final String id, name;
+        public final String id, name, mediaKind;
         public final long size;
-        public Media(String id, String name, long size) { this.id=id; this.name=name; this.size=size; }
+        public Media(String id, String name, long size) {this(id,name,size,null);}
+        public Media(String id, String name, long size, String mediaKind) {
+            this.id=id;this.name=name;this.size=size;this.mediaKind=checkedMediaKind(mediaKind);
+        }
     }
     public static final class Playlist {
         public final long revision;
@@ -167,8 +180,14 @@ public final class Routes {
         public final long revision;
         public final String repeatMode;
         public final Map<String,String> customNext;
+        public final int imageDurationMs;
         public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext) {
-            this.revision=revision;this.repeatMode=repeatMode;
+            this(revision,repeatMode,customNext,IMAGE_DURATION_DEFAULT_MS);
+        }
+        public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext,int imageDurationMs) {
+            if(imageDurationMs<IMAGE_DURATION_MIN_MS || imageDurationMs>IMAGE_DURATION_MAX_MS)
+                throw new IllegalArgumentException("invalid image duration");
+            this.revision=revision;this.repeatMode=repeatMode;this.imageDurationMs=imageDurationMs;
             this.customNext=Collections.unmodifiableMap(new LinkedHashMap<>(customNext));
         }
     }
@@ -185,15 +204,26 @@ public final class Routes {
         public final long capturedAtNs;
         public final int width,height;
         private final byte[] jpeg;
+        public final String mediaKind;
         /** Timestamp the actual sample with System.nanoTime, not HTTP response time. */
         public PreviewFrame(byte[] jpeg,long capturedAtNs,int width,int height) {
+            this(jpeg,capturedAtNs,width,height,null);
+        }
+        public PreviewFrame(byte[] jpeg,long capturedAtNs,int width,int height,String mediaKind) {
+            if(mediaKind!=null && !"video".equals(mediaKind) && !"image".equals(mediaKind))
+                throw new IllegalArgumentException("a preview source is actual video or image");
             if(jpeg==null || jpeg.length<4 || jpeg.length>1024*1024 ||
                     width<=0 || height<=0 || width>4096 || height>4096 ||
                     (jpeg[0]&255)!=255 || (jpeg[1]&255)!=216 ||
                     (jpeg[jpeg.length-2]&255)!=255 || (jpeg[jpeg.length-1]&255)!=217)
                 throw new IllegalArgumentException("preview must be bounded JPEG data");
-            this.jpeg=jpeg.clone();this.capturedAtNs=capturedAtNs;this.width=width;this.height=height;
+            this.jpeg=jpeg.clone();this.capturedAtNs=capturedAtNs;this.width=width;this.height=height;this.mediaKind=mediaKind;
         }
+    }
+    private static String checkedMediaKind(String kind){
+        if(kind!=null && !"video".equals(kind) && !"image".equals(kind) && !"audio".equals(kind))
+            throw new IllegalArgumentException("unknown media kind");
+        return kind;
     }
     public static final class Command {
         public final String action, entryId, mode;
@@ -231,7 +261,7 @@ public final class Routes {
             if ("GET".equals(r.method) && ("/".equals(r.path) || "/playlist".equals(r.path) || "/library".equals(r.path)
                     || r.path.matches("/assets/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
                     && !Arrays.asList(r.path.split("/")).contains(".."))) {
-                Response page = ports.asset(r.path);
+                Response page = ports.asset("/library".equals(r.path) ? "/playlist" : r.path);
                 if (page != null) {
                     page.headers.put("Content-Security-Policy","default-src 'self'; connect-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
                     return page;
@@ -431,8 +461,16 @@ public final class Routes {
     private Response playerSettingsPut(Request r) throws Failure, IOException {
         long revision=match(r,"player settings");
         JsonObject input=readObject(r);
-        if(input.size()!=2 || !input.has("repeatMode") || !input.has("customNext"))
-            throw bad("Player settings require repeatMode and customNext.");
+        boolean durationProvided=input.has("imageDurationMs");
+        if(input.size()!=(durationProvided?3:2) || !input.has("repeatMode") || !input.has("customNext"))
+            throw bad("Player settings require repeatMode and customNext, with optional imageDurationMs.");
+        Integer duration=null;
+        if(durationProvided){
+            long ms=integer(input,"imageDurationMs");
+            if(ms<IMAGE_DURATION_MIN_MS || ms>IMAGE_DURATION_MAX_MS)
+                throw bad("imageDurationMs must be an integer from 250 to 600000.");
+            duration=(int)ms;
+        }
         String mode=mode(input,"repeatMode");
         JsonElement custom=input.get("customNext");
         if(!custom.isJsonObject() || custom.getAsJsonObject().size()>MAX_ITEMS) throw bad("Invalid customNext mapping.");
@@ -443,7 +481,7 @@ public final class Routes {
                     || !validId(v.getAsString())) throw bad("Invalid customNext entry identifier.");
             next.put(e.getKey(),v.getAsString());
         }
-        return playerSettingsResponse(ports.replacePlayerSettings(revision,mode,next));
+        return playerSettingsResponse(ports.replacePlayerSettings(revision,mode,next,duration));
     }
     private static long match(Request r,String subject) throws Failure {
         String match=r.header("If-Match");
@@ -460,7 +498,7 @@ public final class Routes {
     }
     private Response playerSettingsResponse(PlayerSettings s) {
         Map<String,Object> payload=new LinkedHashMap<>();
-        payload.put("repeatMode",s.repeatMode);payload.put("customNext",s.customNext);
+        payload.put("repeatMode",s.repeatMode);payload.put("customNext",s.customNext);payload.put("imageDurationMs",s.imageDurationMs);
         return versioned(json(200,payload),s.revision);
     }
     private Response preview() throws Failure {
@@ -472,6 +510,7 @@ public final class Routes {
         r.headers.put("X-Preview-Age-Ms",Long.toString(age/1_000_000L));
         r.headers.put("X-Preview-Width",Integer.toString(frame.width));
         r.headers.put("X-Preview-Height",Integer.toString(frame.height));
+        if(frame.mediaKind!=null)r.headers.put("X-Preview-Media-Kind",frame.mediaKind);
         return r;
     }
     private synchronized boolean claimPreviewRequest(long now) {

@@ -16,9 +16,11 @@ public final class MediaPlaylistStore {
     private static final String LIST_PREFIX = "v-";
     private static final String STAGE_PREFIX = ".stage-";
     private static final int MEDIA_MAGIC = 0x414d4d31;
+    private static final int VERIFIED_MEDIA_MAGIC = 0x414d4d32;
     private static final int LEGACY_LIST_MAGIC = 0x414d4c31;
     private static final int LIST_MAGIC = 0x414d4c32;
-    private static final int SETTINGS_MAGIC = 0x414d5331;
+    private static final int LEGACY_SETTINGS_MAGIC = 0x414d5331;
+    private static final int SETTINGS_MAGIC = 0x414d5332;
     private static final String TRASH_PREFIX = ".trash-";
     private static final Map<File, Integer> ACTIVE = new HashMap<>();
     private static final int LEGACY_HEAD_MAGIC = 0x414d4831;
@@ -37,13 +39,20 @@ public final class MediaPlaylistStore {
         public final PlaylistPolicy.Media media;
         public final long sizeBytes;
         public final String sha256;
+        /** Non-null only for a still image validated by the configured trusted decoder. */
+        public final ImagePayload.Format stillFormat;
+        public final int width, height;
 
-        private MediaRecord(String mediaId, String displayName, PlaylistPolicy.Media media, long sizeBytes, String sha256) {
+        private MediaRecord(String mediaId, String displayName, PlaylistPolicy.Media media, long sizeBytes, String sha256,
+                            ImagePayload.Format stillFormat, int width, int height) {
             this.mediaId = mediaId;
             this.displayName = displayName;
             this.media = media;
             this.sizeBytes = sizeBytes;
             this.sha256 = sha256;
+            this.stillFormat = stillFormat;
+            this.width = width;
+            this.height = height;
         }
     }
 
@@ -96,7 +105,10 @@ public final class MediaPlaylistStore {
     public static final class MediaHold implements AutoCloseable {
         public final File file;
         private boolean closed;
+        private ImagePayload.Format format;
         private MediaHold(File file) { this.file = file; }
+        /** Non-null after successful holdImage(). The internal filename is never an extension hint. */
+        public ImagePayload.Format stillFormat() { return format; }
         @Override public void close() {
             synchronized (LOCK) {
                 if (closed) return;
@@ -144,10 +156,14 @@ public final class MediaPlaylistStore {
 
     public static final class UploadException extends IOException {
         private static final long serialVersionUID = 1L;
-        public enum Reason { TOO_LARGE, QUOTA, LENGTH_MISMATCH, EMPTY }
+        public enum Reason { TOO_LARGE, QUOTA, LENGTH_MISMATCH, EMPTY, INVALID_IMAGE }
         public final Reason reason;
         private UploadException(Reason reason) {
             super(reason.name());
+            this.reason = reason;
+        }
+        private UploadException(Reason reason, Throwable detail) {
+            super(reason.name(), detail);
             this.reason = reason;
         }
     }
@@ -180,12 +196,28 @@ public final class MediaPlaylistStore {
     /** expectedSize: exact number of media bytes, or -1 if unknown. Caller owns the input stream. */
     public MediaRecord importMedia(InputStream input, long expectedSize, String displayName,
                                    PlaylistPolicy.Media media) throws IOException {
+        if (media == PlaylistPolicy.Media.STILL_IMAGE) {
+            throw new UploadException(UploadException.Reason.INVALID_IMAGE);
+        }
+        return importInternal(input, expectedSize, displayName, media, null);
+    }
+
+    /** Validation must use a trusted decoder configured by the application, not an HTTP client. */
+    public MediaRecord importImage(InputStream input, long expectedSize, String displayName,
+                                   ImagePayload.Validator decoder) throws IOException {
+        return importInternal(input, expectedSize, displayName, PlaylistPolicy.Media.STILL_IMAGE,
+                              Objects.requireNonNull(decoder, "decoder"));
+    }
+
+    private MediaRecord importInternal(InputStream input, long expectedSize, String displayName,
+                                        PlaylistPolicy.Media media, ImagePayload.Validator decoder) throws IOException {
         Objects.requireNonNull(input, "input");
         Objects.requireNonNull(media, "media");
+        long uploadLimit = decoder == null ? maxUploadBytes : Math.min(maxUploadBytes, ImagePayload.MAX_BYTES);
         requireDisplayName(displayName);
         if (expectedSize < -1) throw new IllegalArgumentException("Invalid expected size");
         if (expectedSize == 0) throw new UploadException(UploadException.Reason.EMPTY);
-        if (expectedSize > maxUploadBytes) throw new UploadException(UploadException.Reason.TOO_LARGE);
+        if (expectedSize > uploadLimit) throw new UploadException(UploadException.Reason.TOO_LARGE);
         synchronized (UPLOAD_LOCK) {
             final long available;
             synchronized (LOCK) { available = quotaBytes - mediaBytes(); }
@@ -208,7 +240,7 @@ public final class MediaPlaylistStore {
                             buffer[0] = (byte) one;
                             len = 1;
                         }
-                        if (maxUploadBytes - count < len) throw new UploadException(UploadException.Reason.TOO_LARGE);
+                        if (uploadLimit - count < len) throw new UploadException(UploadException.Reason.TOO_LARGE);
                         if (available - count < len) throw new UploadException(UploadException.Reason.QUOTA);
                         if (expectedSize >= 0 && expectedSize - count < len) {
                             throw new UploadException(UploadException.Reason.LENGTH_MISMATCH);
@@ -223,7 +255,21 @@ public final class MediaPlaylistStore {
                     if (count == 0) throw new UploadException(UploadException.Reason.EMPTY);
                     out.getFD().sync();
                 }
-                MediaRecord record = new MediaRecord(id, displayName, media, count, hex(hash.digest()));
+                ImagePayload.Format format = null;
+                int width = 0, height = 0;
+                if (decoder != null) {
+                    try {
+                        File payload = new File(stage, "payload");
+                        format = ImagePayload.inspect(payload);
+                        ImagePayload.Dimensions dimensions = decoder.decode(payload, format);
+                        if (dimensions == null) throw new IOException("No decoded image");
+                        width = dimensions.width;
+                        height = dimensions.height;
+                    } catch (IOException | RuntimeException invalidImage) {
+                        throw new UploadException(UploadException.Reason.INVALID_IMAGE, invalidImage);
+                    }
+                }
+                MediaRecord record = new MediaRecord(id, displayName, media, count, hex(hash.digest()), format, width, height);
                 writeFrame(new File(stage, "record"), encodeMedia(record));
                 synchronized (LOCK) { publish(stage, committed); }
                 return record;
@@ -296,6 +342,34 @@ public final class MediaPlaylistStore {
         }
     }
 
+    /**
+     * Require a valid still image before serving an older, previously unvalidated asset to playback.
+     * Existing verified metadata is trusted only within the application's private managed media root.
+     */
+    public MediaHold holdImage(String mediaId, ImagePayload.Validator decoder) throws IOException {
+        Objects.requireNonNull(decoder, "decoder");
+        MediaHold hold = holdMedia(mediaId);
+        try {
+            MediaRecord record = readMedia(mediaId);
+            if (record.media != PlaylistPolicy.Media.STILL_IMAGE) throw new IOException("Managed media is not a still image");
+            hold.format = record.stillFormat;
+            if (hold.format == null) {
+                try {
+                    hold.format = ImagePayload.inspect(hold.file);
+                    if (decoder.decode(hold.file, hold.format) == null) {
+                        throw new IOException("No decoded image");
+                    }
+                } catch (IOException | RuntimeException invalid) {
+                    throw new UploadException(UploadException.Reason.INVALID_IMAGE, invalid);
+                }
+            }
+            return hold;
+        } catch (IOException | RuntimeException failure) {
+            hold.close();
+            throw failure;
+        }
+    }
+
     public Storage storage() throws IOException {
         synchronized (LOCK) {
             long total = mediaDir.getTotalSpace(), available = mediaDir.getUsableSpace();
@@ -357,13 +431,20 @@ public final class MediaPlaylistStore {
         }
     }
 
-    public DevicePlayerSettingsStore.Snapshot savePlayerSettings(long expectedVersion, PlaylistPolicy.Mode repeatMode,
+    public DevicePlayerSettingsStore.Snapshot savePlayerSettings(long expectedSettingsVersion, PlaylistPolicy.Mode repeatMode,
                                                                   Map<String, String> customNext) throws IOException {
+        return savePlayerSettings(expectedSettingsVersion, repeatMode, customNext, null);
+    }
+
+    public DevicePlayerSettingsStore.Snapshot savePlayerSettings(long expectedSettingsVersion, PlaylistPolicy.Mode repeatMode,
+                                                                  Map<String, String> customNext,
+                                                                  Integer imageDurationMs) throws IOException {
         synchronized (LOCK) {
             DevicePlayerSettingsStore.Snapshot current = loadSettings();
-            if (current.settingsVersion != expectedVersion) throw new VersionConflictException(current.settingsVersion);
+            if (current.settingsVersion != expectedSettingsVersion) throw new VersionConflictException(current.settingsVersion);
             DevicePlayerSettingsStore.Snapshot next = new DevicePlayerSettingsStore.Snapshot(
-                nextVersion(settingsDir, current.settingsVersion), repeatMode, customNext);
+                nextVersion(settingsDir, current.settingsVersion), repeatMode, customNext,
+                imageDurationMs == null ? current.imageDurationMs : imageDurationMs);
             buildPolicy(loadPlaylist(), next);
             commit(settingsDir, next.settingsVersion, encodeSettings(next));
             return next;
@@ -494,7 +575,7 @@ public final class MediaPlaylistStore {
             if (newPlaylist && !settingsHead && revisionFiles(settingsDir).isEmpty()) {
                 // New-store partial initialization fails closed rather than guessing a missing head.
                 DevicePlayerSettingsStore.Snapshot initial = new DevicePlayerSettingsStore.Snapshot(
-                    0, PlaylistPolicy.Mode.LIST, Collections.emptyMap());
+                    0, PlaylistPolicy.Mode.LIST, Collections.emptyMap(), DevicePlayerSettingsStore.DEFAULT_IMAGE_DURATION_MS);
                 commit(settingsDir, 0, encodeSettings(initial));
                 commit(playlistDir, 0, encodePlaylist(new Snapshot(0, Collections.emptyList())));
             } else if (!playlistHead) {
@@ -519,11 +600,18 @@ public final class MediaPlaylistStore {
                         }
                     }
                     DevicePlayerSettingsStore.Snapshot imported = new DevicePlayerSettingsStore.Snapshot(
-                        0, decoded.mode, validRules);
+                        0, decoded.mode, validRules, DevicePlayerSettingsStore.DEFAULT_IMAGE_DURATION_MS);
                     commit(settingsDir, 0, encodeSettings(imported));
                 }
-                DevicePlayerSettingsStore.Snapshot settings = loadSettings();
+                SettingsRevision loaded = readSettingsRevision();
+                DevicePlayerSettingsStore.Snapshot settings = loaded.settings;
                 buildPolicy(decoded.playlist, settings);
+                if (loaded.legacy) {
+                    long upgradedVersion = nextVersion(settingsDir, settings.settingsVersion);
+                    settings = new DevicePlayerSettingsStore.Snapshot(upgradedVersion, settings.repeatMode,
+                            settings.customNext, DevicePlayerSettingsStore.DEFAULT_IMAGE_DURATION_MS);
+                    commit(settingsDir, upgradedVersion, encodeSettings(settings));
+                }
                 if (decoded.legacy) {
                     long migratedVersion = nextVersion(playlistDir, version);
                     Snapshot migrated = new Snapshot(migratedVersion, decoded.playlist.items);
@@ -550,18 +638,38 @@ public final class MediaPlaylistStore {
     }
 
     private DevicePlayerSettingsStore.Snapshot loadSettings() throws IOException {
+        SettingsRevision loaded = readSettingsRevision();
+        if (loaded.legacy) throw new StoreUnavailableException("Player settings migration is not committed", null);
+        return loaded.settings;
+    }
+
+    private SettingsRevision readSettingsRevision() throws IOException {
         try {
             long version = readHead(settingsDir, false).version;
             try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(
                     readFrame(new File(settingsDir, fileName(version)))))) {
-                if (in.readInt() != SETTINGS_MAGIC || in.readLong() != version) throw new IOException("Bad settings version");
+                int magic = in.readInt();
+                if ((magic != SETTINGS_MAGIC && magic != LEGACY_SETTINGS_MAGIC) || in.readLong() != version) {
+                    throw new IOException("Bad settings version");
+                }
+                boolean legacy = magic == LEGACY_SETTINGS_MAGIC;
                 PlaylistPolicy.Mode mode = parseMode(in.readUTF());
                 Map<String, String> jumps = readRules(in);
+                int duration = legacy ? DevicePlayerSettingsStore.DEFAULT_IMAGE_DURATION_MS : in.readInt();
                 if (in.read() != -1) throw new IOException("Trailing settings bytes");
-                return new DevicePlayerSettingsStore.Snapshot(version, mode, jumps);
+                return new SettingsRevision(new DevicePlayerSettingsStore.Snapshot(version, mode, jumps, duration), legacy);
             }
         } catch (IOException | IllegalArgumentException | NullPointerException corrupt) {
             throw new StoreUnavailableException("Committed settings revision unavailable", corrupt);
+        }
+    }
+
+    private static final class SettingsRevision {
+        final DevicePlayerSettingsStore.Snapshot settings;
+        final boolean legacy;
+        SettingsRevision(DevicePlayerSettingsStore.Snapshot settings, boolean legacy) {
+            this.settings = settings;
+            this.legacy = legacy;
         }
     }
 
@@ -623,6 +731,7 @@ public final class MediaPlaylistStore {
                 out.writeUTF(jump.getKey());
                 out.writeUTF(jump.getValue());
             }
+            out.writeInt(settings.imageDurationMs);
         }
         return bytes.toByteArray();
     }
@@ -648,12 +757,17 @@ public final class MediaPlaylistStore {
     private static byte[] encodeMedia(MediaRecord record) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes)) {
-            out.writeInt(MEDIA_MAGIC);
+            out.writeInt(record.stillFormat == null ? MEDIA_MAGIC : VERIFIED_MEDIA_MAGIC);
             out.writeUTF(record.mediaId);
             out.writeUTF(record.displayName);
             out.writeUTF(record.media.name());
             out.writeLong(record.sizeBytes);
             out.writeUTF(record.sha256);
+            if (record.stillFormat != null) {
+                out.writeUTF(record.stillFormat.name());
+                out.writeInt(record.width);
+                out.writeInt(record.height);
+            }
         }
         return bytes.toByteArray();
     }
@@ -668,17 +782,29 @@ public final class MediaPlaylistStore {
             throw new IOException("Invalid media file location");
         }
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(readFrame(record)))) {
-            if (in.readInt() != MEDIA_MAGIC || !id.equals(in.readUTF())) throw new IOException("Invalid media identity");
+            int magic = in.readInt();
+            if ((magic != MEDIA_MAGIC && magic != VERIFIED_MEDIA_MAGIC) || !id.equals(in.readUTF())) {
+                throw new IOException("Invalid media identity");
+            }
             String name = in.readUTF();
             requireDisplayName(name);
             PlaylistPolicy.Media media = PlaylistPolicy.Media.valueOf(in.readUTF());
             long size = in.readLong();
             String hash = in.readUTF();
+            ImagePayload.Format format = null;
+            int width = 0, height = 0;
+            if (magic == VERIFIED_MEDIA_MAGIC) {
+                if (media != PlaylistPolicy.Media.STILL_IMAGE) throw new IOException("Invalid image metadata type");
+                format = ImagePayload.Format.valueOf(in.readUTF());
+                ImagePayload.Dimensions dimensions = new ImagePayload.Dimensions(in.readInt(), in.readInt());
+                width = dimensions.width;
+                height = dimensions.height;
+            }
             if (size <= 0 || !payload.isFile() || payload.length() != size
                     || !hash.matches("[a-f0-9]{64}") || in.read() != -1) {
                 throw new IOException("Invalid or incomplete media record");
             }
-            return new MediaRecord(id, name, media, size, hash);
+            return new MediaRecord(id, name, media, size, hash, format, width, height);
         } catch (IllegalArgumentException corrupt) {
             throw new IOException("Invalid media record", corrupt);
         }

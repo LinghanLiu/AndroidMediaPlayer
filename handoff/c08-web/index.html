@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>AndroidMediaPlayer · 设备控制</title>
+<link rel="stylesheet" href="/assets/control.css">
+<script defer src="/assets/control.js"></script>
+</head>
+<body>
+<header class="bar">
+  <div class="wrap bar-inner">
+    <a class="brand" href="/" data-route><span aria-hidden="true">▶</span> AndroidMediaPlayer</a>
+    <nav aria-label="页面">
+      <a href="/" data-route id="navControl">设备控制</a><a href="/playlist" data-route id="navPlaylist">素材与播放列表</a>
+    <button id="logout" type="button" hidden>退出</button></nav>
+  </div>
+</header>
+<main class="wrap">
+<section id="publicShell" class="intro" aria-labelledby="publicTitle">
+  <div><p class="eyebrow">ANDROID MEDIA PLAYER</p><h1 id="publicTitle">设备控制</h1>
+  <p id="publicDescription">播放控制、音量与画面设置。管理功能仅对已登录用户开放。</p></div>
+</section>
+<form id="auth" class="card auth" method="post" aria-labelledby="loginTitle">
+  <h2 id="loginTitle">管理登录</h2>
+  <p class="muted">请使用管理员提供的账号登录。</p>
+  <label for="username">用户名</label>
+  <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+  <label for="password">密码</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required>
+  <div class="btn-row"><button class="primary" type="submit" disabled>登录</button></div>
+  <p id="authMessage" class="feedback" role="status" aria-live="polite"></p>
+  <noscript>管理登录需要浏览器启用 JavaScript。</noscript>
+</form>
+<section id="control" hidden>
+  <div class="intro"><div><p class="eyebrow">DEVICE REMOTE</p><h1>设备控制</h1><p>素材在设备上播放，本页仅发送指令。</p></div><span id="online" class="badge">连接中</span></div>
+  <div class="dashboard">
+  <div class="card" id="controlQueue">
+    <div class="setting"><h2>当前播放列表</h2><span id="controlDirty" class="badge">未读取</span></div>
+    <label for="controlSearch" class="sr">搜索播放条目</label><input id="controlSearch" type="search" placeholder="搜索播放条目">
+    <ol id="controlItems" class="items compact-items"></ol>
+    <div class="btn-row"><button id="saveControlOrder" class="primary">保存顺序</button><button id="reloadControlOrder">读取设备列表</button><a class="button" href="/playlist" data-route>管理素材与列表</a></div>
+    <p id="controlOrderMessage" class="feedback" role="status"></p>
+  </div>
+  <div class="dashboard-right">
+    <div class="card" id="settingsCard">
+      <h2>播放设置</h2>
+    <p id="controlMessage" class="feedback" role="status" aria-live="polite"></p>
+    <div id="transportCard">
+    <p class="eyebrow">当前播放</p><h2 id="now">等待设备回报</h2>
+    <div class="inline"><span id="status" class="badge">未取得状态</span><span id="blankNote" class="muted"></span></div>
+    <div class="timeline">
+      <label class="sr" for="seek">播放进度</label><input id="seek" type="range" min="0" max="0" value="0" disabled>
+      <div class="times"><span id="elapsed">–</span><span id="duration">–</span></div>
+    </div>
+    <div id="transport" class="btn-row">
+      <button data-action="previous">上一条</button><button data-action="pause">暂停</button><button data-action="resume">继续</button><button data-action="stop">停止</button><button data-action="next">下一条</button>
+    </div>
+  </div>
+      <hr>
+      <div class="setting"><label for="volume">音量</label><output id="volumeText">–</output></div>
+      <input id="volume" type="range" min="0" max="100" value="0" disabled>
+      <div class="btn-row"><button id="blank" disabled>启用黑屏</button><button id="reloadControl">刷新设备</button></div>
+      <hr>
+      <div class="setting"><label for="controlMode">全局循环模式</label><select id="controlMode" disabled></select></div>
+      <div class="setting duration-setting"><label for="imageDuration">图片停留（秒）</label>
+      <input id="imageDuration" type="number" min="0.25" max="600" step="0.001" inputmode="decimal" placeholder="5" aria-describedby="durationHint" disabled></div>
+      <p id="durationHint" class="muted">全局设置，仅影响图片。范围 0.25–600 秒。</p>
+      <div id="settingsJumps" hidden></div>
+      <div class="btn-row"><button id="saveSettings" disabled>应用播放设置</button><button id="reloadSettings">读取设备设置</button></div>
+      <p id="settingsMessage" class="feedback" role="status"></p>
+    </div>
+    <div id="previewTile" class="card">
+      <h2>画面预览</h2>
+      <label class="check"><input type="checkbox" id="previewEnabled"> 显示设备预览</label>
+      <p id="previewStatus" class="muted" role="status">预览已关闭。</p>
+      <img id="previewImage" alt="设备回传的最新预览" hidden>
+    </div>
+
+  </div></div>
+</section>
+<section id="playlist" hidden>
+  <div class="intro"><div><p class="eyebrow">MEDIA MANAGER</p><h1>素材与播放列表</h1><p>先上传到素材库，再勾选并加入列表；保存后更新设备播放顺序。</p></div><a class="button" href="/" data-route>返回控制</a></div>
+  <div class="management">
+    <section id="mediaLibrary" class="card" aria-labelledby="mediaTitle">
+      <div class="setting"><h2 id="mediaTitle">素材库</h2><button id="reloadMedia">刷新</button></div>
+      <form id="uploadForm">
+        <label for="file">选择设备支持的文件</label><input type="file" id="file" aria-describedby="uploadHint" required>
+        <p id="uploadHint" class="muted">静态图片支持 JPG、JPEG 和 PNG。上传后仍需勾选并加入播放列表。</p>
+        <div class="btn-row"><button type="submit" id="upload">上传入库</button></div>
+      </form>
+      <progress id="uploadProgress" hidden max="100"></progress>
+      <p id="mediaMessage" class="feedback" role="status" aria-live="polite"></p>
+      <details class="storage-box">
+        <summary>查看设备容量</summary>
+        <dl class="storage"><dt>可用空间</dt><dd id="storageAvailable">–</dd><dt>总容量</dt><dd id="storageTotal">–</dd><dt>素材占用</dt><dd id="storageUsed">–</dd><dt>素材配额</dt><dd id="storageQuota">–</dd></dl>
+        <p id="storageMessage" class="feedback" role="status"></p>
+      </details>
+      <div class="btn-row"><button id="addSelected" class="primary" disabled>加入播放列表</button><output id="selectionCount">已选 0 项</output></div>
+      <ul id="mediaItems" class="items compact-items"></ul>
+      <p id="pickerMessage" class="feedback" role="status"></p>
+    </section>
+    <section id="playlistEditor" class="card" aria-labelledby="playlistTitle">
+      <div class="setting"><h2 id="playlistTitle">播放列表</h2><span id="dirty" class="badge">读取中</span></div>
+      <p class="muted">拖动或用箭头排序。移除列表条目不会删除素材。</p>
+      <ol id="listItems" class="items compact-items"></ol>
+      <div class="btn-row"><button id="save" class="primary">保存列表</button><button id="reloadPlaylist">重新读取设备列表</button></div>
+      <p id="listMessage" class="feedback" role="status" aria-live="polite"></p>
+    </section>
+  </div>
+</section>
+</main>
+</body>
+</html>
