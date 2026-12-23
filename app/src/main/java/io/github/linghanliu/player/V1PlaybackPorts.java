@@ -251,10 +251,9 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         MediaPlaylistStore.Item previous=item(s.playlist,committedEntry);
         boolean different=previous==null || !previous.mediaId.equals(item.mediaId);
         boolean animate=different && transition.action==PlaylistPolicy.Action.START;
-        boolean image=false;
-        for(PlaylistPolicy.Entry e:conf.entries) if(e.id.equals(item.entryId)) {
-            image=e.media==PlaylistPolicy.Media.STILL_IMAGE;break;
-        }
+        PlaylistPolicy.Media kind=null;
+        for(PlaylistPolicy.Entry e:conf.entries) if(e.id.equals(item.entryId)) { kind=e.media;break; }
+        boolean image=kind==PlaylistPolicy.Media.STILL_IMAGE;
         if(image) {
             cancelWork("Superseded by a new playback item.");
             adHoc=false;activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND;targetEntry=item.entryId;pendingVisit=true;consumeHistoryFrom=transition.consumeHistoryFrom;
@@ -278,7 +277,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             adHoc=false; activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND; targetEntry=item.entryId; pendingVisit=true; consumeHistoryFrom=transition.consumeHistoryFrom;
             failureStatus=null;
             applyDisplay(s);
-            lastPlaybackId=playback.playOwned(lease.file.getAbsolutePath(),loopFor(s,item.entryId),lease,animate);
+            lastPlaybackId=playback.playOwned(lease.file.getAbsolutePath(),loopFor(s,item.entryId),lease,animate && kind==PlaylistPolicy.Media.VIDEO);
             submitted=true;
             if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);
         } finally {
