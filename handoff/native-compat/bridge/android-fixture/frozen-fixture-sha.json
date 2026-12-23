@@ -1,8 +1,0 @@
-{
-  "arm64LibrarySha256": "bf1680731c59f08e862f4d8955f5ec799b67a4f30d34587701cd5e2eac6662a2",
-  "publicFixtureJarSha256": "b2f5aca2f8f6c24e132735b8bf48425924451276071dd0ba66ed0dceb140cea6",
-  "arm64LibraryBytes": 5347984,
-  "publicFixtureJarBytes": 3588,
-  "provider": "OpenSSL 3.5.10 release verified official SHA and PGP",
-  "scope": "Public fixture only; exact loopback app unchanged; no device until separate idle approval"
-}

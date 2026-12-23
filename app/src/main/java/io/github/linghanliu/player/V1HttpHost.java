@@ -6,7 +6,6 @@ import android.net.Uri;
 import android.os.Looper;
 import androidmediaplayer.playlist.MediaPlaylistStore;
 import amp.http.LanHttpServer;
-import amp.http.AuthDiagnostics;
 import amp.http.PasswordAccount;
 import amp.http.Routes;
 import amp.http.StorePlayerPorts;
@@ -34,7 +33,6 @@ final class V1HttpHost implements AutoCloseable {
     private final ExecutorService background=Executors.newSingleThreadExecutor();
     private volatile boolean closed;
     private LanHttpServer server;
-    private AuthDiagnostics localAuthDiagnostic;
     private volatile V1PlaybackPorts playerPorts;
 
     V1HttpHost(Context context,PlaybackController playback,V1SurfacePreview preview) {
@@ -164,30 +162,6 @@ final class V1HttpHost implements AutoCloseable {
         }
     }
 
-    void armLocalAuthTiming(Feedback feedback) {
-        if(closed) return;
-        background.execute(() -> {
-            if(closed) return;
-            if(localAuthDiagnostic==null || server==null) {
-                report(feedback,"Start Windows localhost control before arming timing.");
-            } else if(localAuthDiagnostic.arm()) {
-                report(feedback,"Timing armed for one Windows localhost login for "
-                    + (AuthDiagnostics.ARM_WINDOW_MS/1000) + " seconds. No account details are recorded.");
-            } else {
-                report(feedback,"This listener's one-time timing cannot be rearmed. To retry in a test window, reopen localhost control first.");
-            }
-        });
-    }
-
-    void cancelLocalAuthTiming(Feedback feedback) {
-        if(closed) return;
-        background.execute(() -> {
-            if(closed) return;
-            boolean cancelled=localAuthDiagnostic!=null && localAuthDiagnostic.cancel();
-            report(feedback,cancelled?"One-time login timing cancelled.":"No one-time login timing is pending.");
-        });
-    }
-
     void disable(Feedback feedback) {
         if(closed) return;
         background.execute(() -> {
@@ -204,12 +178,8 @@ final class V1HttpHost implements AutoCloseable {
         Routes.Config configuration=new Routes.Config(Collections.singleton(v.origin),
                 peer -> permitted.equals(peer),v.account,V1LanConfig.MAX_UPLOAD_BYTES,1,20L*60*1000,permitted);
         closeServer();
-        // This collector starts completely disarmed, and is attached only to exact loopback.
-        AuthDiagnostics diagnostic=new AuthDiagnostics(android.os.Debug::threadCpuTimeNanos,
-            sample -> android.util.Log.i("AmpAuthTiming",sample.toString()));
         server=new LanHttpServer(new Routes(ports,configuration),
-                v.binding,V1LanConfig.PORT,4,10_000,300_000,ServerSocketFactory.getDefault(),diagnostic);
-        localAuthDiagnostic=diagnostic;
+                v.binding,V1LanConfig.PORT,4,10_000,300_000,ServerSocketFactory.getDefault());
         if(closed) { closeServer(); return; }
         report(feedback,"Windows localhost web control: " + v.origin + " · localhost only");
     }
@@ -250,10 +220,6 @@ final class V1HttpHost implements AutoCloseable {
     }
 
     private void closeServer() {
-        if(localAuthDiagnostic!=null) {
-            localAuthDiagnostic.cancel();
-            localAuthDiagnostic=null;
-        }
         if(server!=null) { server.close(); server=null; }
     }
 

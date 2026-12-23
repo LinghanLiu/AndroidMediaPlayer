@@ -1,0 +1,35 @@
+{
+  "file": "AndroidMediaPlayer-V1-c10-native-single-panel-f96048361701.apk",
+  "sha256": "f96048361701c3043cf34dd0aed2fca2ea91a06609c13f8efc11b913bde30504",
+  "sizeBytes": 5745271,
+  "applicationId": "io.github.linghanliu.player.v1httpc08",
+  "versionCode": 13,
+  "versionName": "1.0.0-v1-http-c10",
+  "signerSha256": "32cd501cff32a27959999e08a2260c6fff0d1bd8b27c54cfb6fd0279df374f08",
+  "loopback": "127.0.0.1:8083",
+  "ndkNativeSha256": "bf1680731c59f08e862f4d8955f5ec799b67a4f30d34587701cd5e2eac6662a2",
+  "sources": [
+    "OpenSSL 3.5.10 release digest and upstream PGP signature verified",
+    "JNI uses standard UTF8 and preserves verifier record parameters",
+    "JCA fallback is old security logic; native unavailable path tested",
+    "No diagnostics, application or device deployment"
+  ],
+  "tests": {
+    "windowsNativeHTTP": "18/18",
+    "windowsJCAFallbackHTTP": "17/17",
+    "actualAndroidPublic600kMilliseconds": [
+      489.4,
+      474.3,
+      474.6
+    ],
+    "actualAndroidFullC10Edge": "not tested",
+    "deviceIntegration": "not installed"
+  },
+  "logs": [
+    "build-c10.log",
+    "auth-fixture/windows-native-http.log",
+    "auth-fixture/windows-jca-fallback-http.log",
+    "C10-acceptance.md",
+    "edge-c10-timing.mjs"
+  ]
+}

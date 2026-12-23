@@ -16,7 +16,6 @@ import org.apache.httpcore.message.BasicHttpResponse;
 /** Android-compatible transport using AndServer's relocated HttpCore (no Android framework dependency). */
 public final class LanHttpServer implements Closeable {
     private final Routes routes;
-    private final AuthDiagnostics authDiagnostics;
     private final ServerSocket listener;
     private final String scheme;
     private final int idleMs;
@@ -28,19 +27,10 @@ public final class LanHttpServer implements Closeable {
     /** Construction binds and starts. Supply an exact management interface address, not 0.0.0.0. */
     public LanHttpServer(Routes routes, InetAddress address, int port, int workers,
                          int idleMs, long requestDeadlineMs, ServerSocketFactory factory) throws IOException {
-        this(routes,address,port,workers,idleMs,requestDeadlineMs,factory,null);
-    }
-    /** Diagnostic build only; null/default leaves sampling off. */
-    public LanHttpServer(Routes routes, InetAddress address, int port, int workers,
-                         int idleMs, long requestDeadlineMs, ServerSocketFactory factory,
-                         AuthDiagnostics authDiagnostics) throws IOException {
-        this.authDiagnostics=authDiagnostics;
         if(address==null || address.isAnyLocalAddress() || address.isMulticastAddress()
                 || workers<2 || workers>32 || idleMs<1000 || requestDeadlineMs<idleMs)
             throw new IllegalArgumentException("Explicit bind address and bounded connection limits required");
         this.routes=Objects.requireNonNull(routes);
-        if(authDiagnostics!=null && !"127.0.0.1".equals(address.getHostAddress()))
-            throw new IllegalArgumentException("Login diagnostics require an explicit IPv4 loopback listener.");
         if(routes.requiresFactoryLoopback() && !"127.0.0.1".equals(address.getHostAddress()))
             throw new IllegalArgumentException("Factory account listener must bind exactly to 127.0.0.1.");
         this.idleMs=idleMs; this.requestDeadlineMs=requestDeadlineMs;
@@ -64,12 +54,10 @@ public final class LanHttpServer implements Closeable {
         while(!listener.isClosed()) {
             Socket socket=null;
             try {
-                socket=listener.accept();
-                final long acceptedAt=authDiagnostics==null?0:System.nanoTime();
-                socket.setSoTimeout(idleMs); clients.add(socket);
+                socket=listener.accept(); socket.setSoTimeout(idleMs); clients.add(socket);
                 if(listener.isClosed()) { forget(socket); break; }
                 final Socket accepted=socket;
-                workers.execute(() -> serve(accepted,acceptedAt));
+                workers.execute(() -> serve(accepted));
             } catch(RejectedExecutionException | IOException e) {
                 if (socket!=null) forget(socket);
                 else { close(); break; }
@@ -77,11 +65,8 @@ public final class LanHttpServer implements Closeable {
         }
     }
 
-    private void serve(Socket socket,long acceptedAt){
+    private void serve(Socket socket){
         ScheduledFuture<?> timeout=null;
-        AuthDiagnostics.Context authSample=null;
-        int status=0;
-        boolean flushed=false;
         try {
             timeout=deadlines.schedule(() -> forget(socket),requestDeadlineMs,TimeUnit.MILLISECONDS);
             DefaultBHttpServerConnection connection=new DefaultBHttpServerConnection(8192,null,null,
@@ -92,9 +77,6 @@ public final class LanHttpServer implements Closeable {
             catch(org.apache.httpcore.ProtocolException e){ write(connection,bad(400,"invalid_headers"),false); return; }
             String method=raw.getRequestLine().getMethod();
             String target=raw.getRequestLine().getUri();
-            if(authDiagnostics!=null && "127.0.0.1".equals(socket.getInetAddress().getHostAddress())
-                    && "POST".equals(method) && (Routes.BASE+"/session").equals(target))
-                authSample=authDiagnostics.context(acceptedAt,System.nanoTime());
             if(!target.startsWith("/") || target.startsWith("//") || target.contains("#") || !method.matches("[A-Z]{1,10}")){
                 write(connection,bad(400,"invalid_target"),false); return;
             }
@@ -134,22 +116,14 @@ public final class LanHttpServer implements Closeable {
             String path=q<0 ? target : target.substring(0,q);
             String query=q<0 ? null : target.substring(q+1);
             Routes.Response response=routes.handle(new Routes.Request(method,path,query,
-                    socket.getInetAddress().getHostAddress(),scheme,headers,len==null ? -1 : length,body,authSample));
+                    socket.getInetAddress().getHostAddress(),scheme,headers,len==null ? -1 : length,body));
             // One request per connection: never drain an unauthorized or rejected upload.
-            status=response.status;
-            AuthDiagnostics.Trace trace=authSample==null?null:authSample.trace;
-            long writeAt=trace==null?0:System.nanoTime();
-            try{
-                write(connection,response,"HEAD".equals(method));flushed=true;
-            }finally{
-                if(trace!=null)trace.end(AuthDiagnostics.Phase.WRITE_AND_FLUSH,writeAt);
-            }
+            write(connection,response,"HEAD".equals(method));
         } catch(IOException | HttpException | RejectedExecutionException ignored){
             // Cloud/box disconnects and slow headers are connection-local, not listener failures.
         } finally {
             if (timeout!=null) timeout.cancel(false);
             forget(socket);
-            if(authSample!=null)authSample.publish(status,flushed);
         }
     }
 

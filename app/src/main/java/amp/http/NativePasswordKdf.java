@@ -9,10 +9,24 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.util.Arrays;
 
-/** Isolated prototype bridge; no reuse of verifier results or password storage. */
+/** Official native KDF binding; no reuse of verifier results or password storage. */
 final class NativePasswordKdf {
     private static final int SALT_BYTES=16, KEY_BYTES=32, MIN_COST=600_000, MAX_COST=2_000_000;
-    static { System.loadLibrary("amp_password_native"); }
+    private static final boolean AVAILABLE=loadNative();
+    private static boolean loadNative() {
+        try {
+            System.loadLibrary("amp_password_native");
+            return true;
+        } catch(LinkageError | SecurityException unavailable) {
+            return false;
+        }
+    }
+
+    static byte[] deriveIfAvailable(char[] password,byte[] salt,int iterations) {
+        if(!AVAILABLE) return null;
+        try {return derive(password,salt,iterations);}
+        catch(GeneralSecurityException | LinkageError | RuntimeException olderOrUnavailable) {return null;}
+    }
     private NativePasswordKdf() {}
 
     static byte[] derive(char[] password,byte[] salt,int iterations) throws GeneralSecurityException {
@@ -30,7 +44,7 @@ final class NativePasswordKdf {
         }
         ByteBuffer buffer=ByteBuffer.allocate(password.length*3);
         try {
-            varEncoderEncode(password,buffer);
+            encodeUtf8(password,buffer);
             byte[] key=deriveNative(buffer.array(),buffer.position(),salt,iterations);
             if(key==null || key.length!=KEY_BYTES) {
                 if(key!=null) Arrays.fill(key,(byte)0);
@@ -44,7 +58,7 @@ final class NativePasswordKdf {
         }
     }
 
-    private static void varEncoderEncode(char[] password,ByteBuffer buffer) throws CharacterCodingException {
+    private static void encodeUtf8(char[] password,ByteBuffer buffer) throws CharacterCodingException {
         java.nio.charset.CharsetEncoder enc=StandardCharsets.UTF_8.newEncoder()
             .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT);
         CoderResult result=enc.encode(CharBuffer.wrap(password),buffer,true);
