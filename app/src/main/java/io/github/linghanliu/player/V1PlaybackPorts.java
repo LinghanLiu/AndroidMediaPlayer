@@ -288,7 +288,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             failureStatus=null;
             applyDisplay(s);
             eof.start();
-            lastPlaybackId=playback.playOwned(lease.file.getAbsolutePath(),loopFor(s,item.entryId),lease,animate && kind==PlaylistPolicy.Media.VIDEO,kind==PlaylistPolicy.Media.VIDEO);
+            lastPlaybackId=playback.playOwned(lease.file.getAbsolutePath(),loopFor(s,item.entryId),lease,animate && kind==PlaylistPolicy.Media.VIDEO);
             submitted=true;
             if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);
         } finally {
