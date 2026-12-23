@@ -1,0 +1,1 @@
+package android.view;import android.content.Context;public class SurfaceView extends View{public SurfaceView(Context c){super(c);}public Holder getHolder(){return new Holder();}public static class Holder {public Surface getSurface(){return new Surface();}}public static class Surface {public boolean isValid(){return true;}}}

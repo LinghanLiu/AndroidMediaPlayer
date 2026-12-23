@@ -61,7 +61,7 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
             Frame frame=plane.frame;
             if(frame!=null && !frame.bounds.matchesViewport(r-l,b-t)) cut();
         });
-        plane.setVisibility(View.GONE);
+        hidePlane();
         plane.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
@@ -175,7 +175,7 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
         fadePending=false;
         Frame prior=plane.frame;
         plane.frame=null;
-        plane.setVisibility(View.GONE);
+        hidePlane();
         plane.setAlpha(1f);
         plane.invalidate();
         if(prior!=null) {
@@ -184,6 +184,9 @@ final class V1Crossfade implements PlaybackController.SwitchEffects {
             main.postDelayed(prior::recycle,64L);
         }
     }
+    // Invisible keeps this MATCH_PARENT overlay measured even before the first capture.
+    private void hidePlane() { plane.setVisibility(View.INVISIBLE); }
+
     void setForeground(boolean next) {foreground=next;if(!next)cut();}
     void close() {closed=true;setForeground(false);}
 

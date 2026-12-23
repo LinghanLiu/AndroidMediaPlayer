@@ -1,0 +1,11 @@
+{
+  "version": 21,
+  "apk": "D:\\Unity\\Project\\AndroidMediaPlayer-v1-http-c171\\build\\integration\\AndroidMediaPlayer-V1-c17.1-layout-940afeb72dfc.apk",
+  "sha": "940afeb72dfc1cd88c70a7665c22ff44be28a09ebc79034c69d2ad65560ac064",
+  "bytes": 5767131,
+  "changed_zip_members": {
+    "classes4.dex": "d7d8cf775cdfda048b794acf3229577bfaf8d501f32d855a29a20d73ca9d2301",
+    "AndroidManifest.xml": "92f6487445164aa65ef212bb3a77ea2690d3be061df332028e7d025651ee7315"
+  },
+  "android_installed": false
+}
