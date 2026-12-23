@@ -18,6 +18,7 @@ public final class Routes {
     private static final String COOKIE = "AMP_WEB_SESSION";
     private static final Set<String> ACTIONS = set("play","pause","resume","stop","next","previous","seek","volume","mode","blank","unblank");
     private static final Set<String> MODES = set("list","single","returnFirst","custom","onDemand");
+    private static final Set<String> DISPLAY_MODES = set("source","window");
     private static final int IMAGE_DURATION_MIN_MS = 250, IMAGE_DURATION_MAX_MS = 600_000, IMAGE_DURATION_DEFAULT_MS = 5_000;
     private static final int JSON_LIMIT = 256 * 1024, MAX_ITEMS = 10000;
     private final Ports ports;
@@ -45,7 +46,7 @@ public final class Routes {
         Playlist replacePlaylist(long expectedRevision, List<Entry> entries) throws Failure;
         PlayerSettings playerSettings() throws Failure;
         PlayerSettings replacePlayerSettings(long expectedRevision, String repeatMode, Map<String,String> customNext,
-                                             Integer imageDurationMs) throws Failure;
+                                             Integer imageDurationMs, String displayMode) throws Failure;
         Storage storage() throws Failure;
         void deleteMedia(String id) throws Failure;
         /** Capture trigger, not a synchronous wait. Actual media generation is owned by the player. */
@@ -178,16 +179,20 @@ public final class Routes {
     }
     public static final class PlayerSettings {
         public final long revision;
-        public final String repeatMode;
+        public final String repeatMode, displayMode;
         public final Map<String,String> customNext;
         public final int imageDurationMs;
         public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext) {
             this(revision,repeatMode,customNext,IMAGE_DURATION_DEFAULT_MS);
         }
         public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext,int imageDurationMs) {
+            this(revision,repeatMode,customNext,imageDurationMs,"source");
+        }
+        public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext,int imageDurationMs,String displayMode) {
             if(imageDurationMs<IMAGE_DURATION_MIN_MS || imageDurationMs>IMAGE_DURATION_MAX_MS)
                 throw new IllegalArgumentException("invalid image duration");
-            this.revision=revision;this.repeatMode=repeatMode;this.imageDurationMs=imageDurationMs;
+            if(!DISPLAY_MODES.contains(displayMode)) throw new IllegalArgumentException("invalid display mode");
+            this.revision=revision;this.repeatMode=repeatMode;this.imageDurationMs=imageDurationMs;this.displayMode=displayMode;
             this.customNext=Collections.unmodifiableMap(new LinkedHashMap<>(customNext));
         }
     }
@@ -461,9 +466,15 @@ public final class Routes {
     private Response playerSettingsPut(Request r) throws Failure, IOException {
         long revision=match(r,"player settings");
         JsonObject input=readObject(r);
-        boolean durationProvided=input.has("imageDurationMs");
-        if(input.size()!=(durationProvided?3:2) || !input.has("repeatMode") || !input.has("customNext"))
-            throw bad("Player settings require repeatMode and customNext, with optional imageDurationMs.");
+        boolean durationProvided=input.has("imageDurationMs"), displayProvided=input.has("displayMode");
+        if(input.size()!=(2+(durationProvided?1:0)+(displayProvided?1:0))
+                || !input.has("repeatMode") || !input.has("customNext"))
+            throw bad("Player settings require repeatMode and customNext; imageDurationMs and displayMode are optional.");
+        String display=null;
+        if(displayProvided) {
+            display=string(input,"displayMode",8);
+            if(!DISPLAY_MODES.contains(display))throw bad("displayMode must be source or window.");
+        }
         Integer duration=null;
         if(durationProvided){
             long ms=integer(input,"imageDurationMs");
@@ -481,7 +492,7 @@ public final class Routes {
                     || !validId(v.getAsString())) throw bad("Invalid customNext entry identifier.");
             next.put(e.getKey(),v.getAsString());
         }
-        return playerSettingsResponse(ports.replacePlayerSettings(revision,mode,next,duration));
+        return playerSettingsResponse(ports.replacePlayerSettings(revision,mode,next,duration,display));
     }
     private static long match(Request r,String subject) throws Failure {
         String match=r.header("If-Match");
@@ -498,7 +509,7 @@ public final class Routes {
     }
     private Response playerSettingsResponse(PlayerSettings s) {
         Map<String,Object> payload=new LinkedHashMap<>();
-        payload.put("repeatMode",s.repeatMode);payload.put("customNext",s.customNext);payload.put("imageDurationMs",s.imageDurationMs);
+        payload.put("repeatMode",s.repeatMode);payload.put("customNext",s.customNext);payload.put("imageDurationMs",s.imageDurationMs);payload.put("displayMode",s.displayMode);
         return versioned(json(200,payload),s.revision);
     }
     private Response preview() throws Failure {

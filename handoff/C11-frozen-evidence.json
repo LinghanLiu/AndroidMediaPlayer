@@ -1,7 +1,0 @@
-{
-  "APK": "D:\\Unity\\Project\\AndroidMediaPlayer-v1-http-c11\\build\\integration\\AndroidMediaPlayer-V1-c11-ondemand-e1384d28cece.apk",
-  "SHA256": "e1384d28cece37410ed921a8a8c61aa5733f0ef9a4352414b351decd00ffb0bd",
-  "Bytes": 5746147,
-  "Signer": "32cd501cff32a27959999e08a2260c6fff0d1bd8b27c54cfb6fd0279df374f08",
-  "APKDelta": "AndroidManifest.xml, assets/control.js, assets/index.html, assets/library.html, assets/playlist.html, classes3.dex, classes4.dex, classes5.dex"
-}

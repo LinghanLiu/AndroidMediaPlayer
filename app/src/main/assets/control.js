@@ -3,6 +3,7 @@
   const $ = (id) => document.getElementById(id);
   const api = '/api/v1';
   const modes = {list:'列表循环',single:'单曲循环',returnFirst:'返回待机',custom:'自定义跳转',onDemand:'点播模式'};
+  const displayModes={source:'资源比例',window:'窗口比例'};
   const labels = {idle:'待机',loading:'加载中',preparing:'准备中',buffering:'缓冲中',ready:'就绪',playing:'播放中',paused:'已暂停',stopped:'已停止',ended:'播放结束',completed:'播放结束',error:'播放异常'};
   const own = (object,key) => Object.prototype.hasOwnProperty.call(object,key);
   const model = {page:'',signedIn:null,loginPending:false,epoch:0,state:null,controlItems:[],etag:null,draft:null,dirty:false,conflict:false,saving:false,loadingDraft:false,media:[],uploading:false,command:false,polling:false,scrub:false,adjust:false,drag:null};
@@ -112,6 +113,7 @@
     const lostSettings=model.settingsDirty;
     model.settings=null; model.settingsTag=null; model.settingsDirty=false; model.settingsConflict=false; model.durationInvalid=false;
     $('previewEnabled').checked=false; resetPreview(); clearStorage();
+    $('storageSummary').setAttribute('aria-busy','false');
     renderSettings();
     notice('controlMessage','');
     notice('mediaMessage','');
@@ -340,13 +342,25 @@
     for (const id of ['storageAvailable','storageTotal','storageUsed','storageQuota']) $(id).textContent='–';
   }
   async function storage() {
+    const epoch=model.epoch;
+    if (model.signedIn!==true || model.storageRequestEpoch===epoch) return;
+    model.storageRequestEpoch=epoch;
+    $('storageSummary').setAttribute('aria-busy','true');
+    notice('storageMessage','正在读取容量…');
     try {
       const {value}=await request('/storage');
-      if (!value) throw new Error('storage');
       const fields={storageAvailable:'availableBytes',storageTotal:'totalBytes',storageUsed:'mediaUsedBytes',storageQuota:'mediaQuotaBytes'};
+      if (!value || !Object.values(fields).every(key=>Number.isFinite(value[key])&&value[key]>=0)) throw new Error('storage');
       for (const [id,key] of Object.entries(fields)) $(id).textContent=bytes(value[key]);
       notice('storageMessage','');
-    } catch (error) { clearStorage(); fail('storageMessage',error,'未能读取存储信息'); }
+    } catch (error) {
+      if(epoch===model.epoch){clearStorage();fail('storageMessage',error,'未能读取容量');}
+    } finally {
+      if(model.storageRequestEpoch===epoch){
+        model.storageRequestEpoch=null;
+        if(epoch===model.epoch) $('storageSummary').setAttribute('aria-busy','false');
+      }
+    }
   }
   function selectionUI() {
     $('selectionCount').textContent='已选 '+selectedMedia.size+' 项';
@@ -621,6 +635,7 @@
     }
     const result={repeatMode:value.repeatMode,customNext};
     if (validImageDuration(value.imageDurationMs)) result.imageDurationMs=value.imageDurationMs;
+    if (own(displayModes,value.displayMode)) result.displayMode=value.displayMode;
     return result;
   }
   function renderSettings() {
@@ -628,6 +643,8 @@
     const locked=!setting || !model.settingsTag || model.settingsSaving || model.settingsLoading;
     $('controlMode').value=setting?.repeatMode || '';
     $('controlMode').disabled=locked;
+    $('displayMode').value=setting?.displayMode || 'source';
+    $('displayMode').disabled=locked;
     $('saveSettings').disabled=locked || !model.settingsDirty || model.settingsConflict || model.durationInvalid;
     const imageDuration=$('imageDuration');
     if (!model.durationInvalid) imageDuration.value=validImageDuration(setting?.imageDurationMs)?String(setting.imageDurationMs/1000):'';
@@ -678,6 +695,13 @@
     if (!model.settings || !own(modes,$('controlMode').value)) return;
     model.settings.repeatMode=$('controlMode').value;
     model.settingsDirty=true; renderSettings();
+    if (!model.settingsConflict) notice('settingsMessage','未应用的播放设置。');
+  };
+  $('displayMode').onchange=()=>{
+    const selected=$('displayMode').value;
+    if (!model.settings || $('displayMode').disabled || !own(displayModes,selected)) return;
+    model.settings.displayMode=selected;
+    model.settingsDirty=true;renderSettings();
     if (!model.settingsConflict) notice('settingsMessage','未应用的播放设置。');
   };
   $('imageDuration').onchange=()=>{

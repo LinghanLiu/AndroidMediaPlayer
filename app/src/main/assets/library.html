@@ -73,6 +73,13 @@
           <input id="imageDuration" type="number" min="0.25" max="600" step="0.001" inputmode="decimal" placeholder="5" aria-describedby="durationHint" disabled><span aria-hidden="true">秒</span>
           <span id="durationHint" class="sr">全局图片停留时间，单位秒，范围 0.25 到 600 秒。</span>
         </div>
+        <div class="control-option display-option">
+          <label for="displayMode">显示比例</label>
+          <select id="displayMode" aria-describedby="displayModeHint" disabled>
+            <option value="source">资源比例</option><option value="window">窗口比例</option>
+          </select>
+          <span id="displayModeHint" class="sr">资源比例保留素材原有比例，可能留边；窗口比例铺满窗口，可能拉伸。</span>
+        </div>
       </div>
       <div id="settingsJumps" hidden></div>
       <div class="btn-row"><button id="saveSettings" disabled>应用设置</button><button id="reloadSettings" data-icon="refresh">读取设备设置</button></div>
@@ -100,11 +107,14 @@
       </form>
       <progress id="uploadProgress" hidden max="100"></progress>
       <p id="mediaMessage" class="feedback" role="status" aria-live="polite"></p>
-      <details class="storage-box">
-        <summary>查看设备容量</summary>
-        <dl class="storage"><dt>可用空间</dt><dd id="storageAvailable">–</dd><dt>总容量</dt><dd id="storageTotal">–</dd><dt>素材占用</dt><dd id="storageUsed">–</dd><dt>素材配额</dt><dd id="storageQuota">–</dd></dl>
-        <p id="storageMessage" class="feedback" role="status"></p>
-      </details>
+      <div id="storageSummary" class="storage-inline" aria-label="设备容量" role="group" aria-busy="false">
+        <dl>
+          <div><dt>盒子总容量</dt><dd id="storageTotal">–</dd></div>
+          <div><dt>盒子可用</dt><dd id="storageAvailable">–</dd></div>
+          <div><dt>应用素材用量／配额</dt><dd><span id="storageUsed">–</span> / <span id="storageQuota">–</span></dd></div>
+        </dl>
+        <p id="storageMessage" class="feedback" role="status" aria-live="polite"></p>
+      </div>
       <div class="btn-row"><button id="addSelected" class="primary" disabled>加入播放列表</button><output id="selectionCount">已选 0 项</output></div>
       <ul id="mediaItems" class="items compact-items"></ul>
       <p id="pickerMessage" class="feedback" role="status"></p>
