@@ -1,0 +1,22 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        exclusiveContent {
+            forRepository { maven { url = uri("https://maven.aliyun.com/repository/jcenter") } }
+            filter { includeGroup("tv.danmaku.ijk.media") }
+        }
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = 'AndroidMediaPlayerV1HttpC03'
+include ':app'
+
+
