@@ -90,11 +90,7 @@
     if (!login) value=await readJson();
     if (epoch !== model.epoch) throw new HttpError(0, '会话已变更，请重试。');
     if (res.status === 401 && path !== '/session' && !model.loginPending) lock(model.signedIn === true ? '管理会话已过期，请重新登录。' : '请登录后使用管理功能。');
-    if (!res.ok) {
-      const httpError = new HttpError(res.status, value?.error?.message || '设备返回 HTTP ' + res.status);
-      httpError.code = value?.error?.code;
-      throw httpError;
-    }
+    if (!res.ok) throw new HttpError(res.status, value?.error?.message || '设备返回 HTTP ' + res.status);
     return {value, etag:res.headers.get('ETag')};
   }
   function fail(id, error, fallback) {
@@ -104,6 +100,7 @@
   function lock(reason = '请登录后使用管理功能。') {
     if (model.signedIn !== false) model.epoch++;
     model.signedIn = false;
+    resetSync();
     if (model.dirty) {
       model.etag = null;
       model.conflict = true;
@@ -137,18 +134,6 @@
     $('playlist').hidden = !signedIn || model.page !== '/playlist';
     $('logout').hidden = !signedIn;
   }
-  let lastForegroundActivity = -Infinity;
-  function renewOnForegroundActivity(event) {
-    // Passive status/preview polling and script-generated input never signal user activity.
-    if (!event.isTrusted || event.repeat || document.hidden || model.signedIn !== true || model.loginPending) return;
-    const time = performance.now();
-    if (time - lastForegroundActivity < 60000) return;
-    lastForegroundActivity = time;
-    void request('/session/activity','POST').catch(() => {});
-  }
-  for (const type of ['pointerdown','keydown','wheel'])
-    document.addEventListener(type,renewOnForegroundActivity,{passive:true});
-
   function unlock() {
     if (model.signedIn === false) model.epoch++;
     model.signedIn = true;
@@ -164,6 +149,7 @@
     if (loginButton.disabled || model.loginPending || model.signedIn===true) return;
     let username = $('username').value;
     let password = $('password').value;
+    $('username').value = '';
     $('password').value = '';
     if (!username || !password) return;
     loginButton.disabled = true;
@@ -178,18 +164,15 @@
       const {value} = await pending;
       if (submitEpoch!==model.epoch) return;
       if (value?.authenticated !== true) throw new Error('session response');
-      $('username').value = '';
       unlock();
       authenticated=true;
       notice('authMessage','');
     } catch (error) {
       if (submitEpoch!==model.epoch) return;
       visibility();
-      const authFailure = error.status === 401 && error.code === 'invalid_credentials';
+      const authFailure = error.status === 400 || error.status === 401 || error.status === 403;
       const message=authFailure?'用户名或密码不正确，请重试。':
-        error.status===403?'此连接无法登录，请检查设备管理页面。':
-        error.status===503?'服务暂忙，请稍候再试。':
-        error.status===400?'登录信息未能提交，请检查后重试。':
+        error.status===503?'服务暂忙，请重试。':
         error.kind==='timeout'?'等待登录响应超过 45 秒，请重试。':
         error.kind==='network'?'无法连接管理服务，请检查连接后重试。':
         '未收到有效的登录响应，请重试。';
@@ -1001,11 +984,76 @@
     return preview();
   };
   document.addEventListener('visibilitychange',previewVisibility);
+  // The playback console owns the only browser session. Sync uses the same
+  // request/expiry path; credentials and peer certificates are never UI inputs.
+  const syncPanel = $('paired-sync');
+  const syncStatus = $('paired-sync-state');
+  const syncStart = $('paired-sync-start');
+  const syncStop = $('paired-sync-stop');
+  const syncPhases = {
+    unpaired:'还未添加同步设备', unavailable:'暂不可用', linking:'等待另一台设备',
+    clocking:'正在对时', ready:'已连接，可以同步播放', preparing:'准备播放',
+    scheduled:'等待同步起播', playing:'正在同步播放', error:'设备连接或同步中断'
+  };
+  let syncVersion=0,syncPoll=null,syncCommand=null;
+  function resetSync() {
+    syncVersion++;
+    syncPoll=syncCommand=null;
+    if (!syncPanel) return;
+    syncPanel.hidden=true;
+    syncStart.disabled=syncStop.disabled=true;
+    syncStatus.textContent='';
+  }
+  function syncIsActive() {
+    return !!syncPanel && model.signedIn === true && model.page === '/' && !model.loginPending;
+  }
+  async function refreshSync() {
+    if (!syncIsActive() || syncPoll !== null || syncCommand !== null) return;
+    const current = syncVersion, task = {};
+    syncPoll=task;
+    try {
+      const {value:s} = await request('/sync');
+      if (current!==syncVersion || !syncIsActive()) return;
+      if (!s || s.enabled!==true) { resetSync(); return; }
+      syncPanel.hidden=false;
+      const role=s.role==='leader'?'主机':s.role==='follower'?'从机':'尚未设置';
+      syncStatus.textContent=(syncPhases[s.phase] || '同步状态未知')+' · '+role;
+      syncStart.disabled=s.role!=='leader' || s.phase!=='ready' || !s.clockReady;
+      syncStop.disabled=!s.sessionActive && s.phase!=='scheduled' && s.phase!=='preparing';
+    } catch (error) {
+      if (current!==syncVersion || !syncIsActive()) return;
+      if (error.status===404) { resetSync(); return; }
+      syncStart.disabled=syncStop.disabled=true;
+      syncStatus.textContent='暂未读到同步状态';
+    } finally {
+      if (syncPoll===task) syncPoll=null;
+    }
+  }
+  async function submitSync(action) {
+    if (!syncIsActive() || syncCommand || (action==='start'?syncStart:syncStop).disabled) return;
+    const current=++syncVersion, task={};
+    syncPoll=null; syncCommand=task;
+    syncStart.disabled=syncStop.disabled=true;
+    try {
+      await request('/sync','POST',{action});
+      if (current===syncVersion && syncIsActive()) syncStatus.textContent='指令已发送，等待设备确认';
+    } catch (error) {
+      if (current===syncVersion && syncIsActive()) syncStatus.textContent=error.message || '同步指令未完成';
+    } finally {
+      if (syncCommand===task) syncCommand=null;
+    }
+  }
+  if (syncPanel) {
+    syncStart.onclick=()=>submitSync('start');
+    syncStop.onclick=()=>submitSync('stop');
+    setInterval(()=>{ if(!document.hidden) void refreshSync(); },1500);
+  }
   async function refreshPage() {
     if (model.loginPending) return;
     await state();
     if (model.signedIn!==true) return;
     if (model.page==='/') {
+      void refreshSync();
       if (!model.state || model.controlRevision!==model.state.playlistRevision) await controlPlaylist();
       if (!model.settings) await loadSettings(true);
     } else {

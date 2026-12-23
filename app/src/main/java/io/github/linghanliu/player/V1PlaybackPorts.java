@@ -36,6 +36,15 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private boolean pendingVisit, policyRefreshPending, adHoc, activeOnDemand;
     private int consumeHistoryFrom=-1;
 
+    private amp.http.PairedSyncControl.Selection syncCandidate;
+    amp.http.PairedSyncControl.Selection selectedForGroup() {
+        synchronized(lock) {
+            if(closed||adHoc||playback.getState().playId!=lastPlaybackId||syncCandidate==null) return null;
+            String actual=targetEntry==null?committedEntry:targetEntry;
+            return syncCandidate.entryId.equals(actual)?syncCandidate:null;
+        }
+    }
+
     V1PlaybackPorts(MediaPlaylistStore store, PlaybackController playback,V1SurfacePreview preview,AndroidStillImageValidator imageValidator) {
         this.store=store; this.playback=playback; this.preview=preview; this.imageValidator=imageValidator;
         playback.addListener(listener);
@@ -59,7 +68,11 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         }
     }
 
+    private volatile java.util.function.BooleanSupplier groupOwns=()->false;
+    void guardForGroup(java.util.function.BooleanSupplier guard){groupOwns=guard;}
+    private static boolean changesTransport(String action){return "play".equals(action)||"next".equals(action)||"previous".equals(action)||"pause".equals(action)||"resume".equals(action)||"stop".equals(action)||"seek".equals(action); }
     @Override public long submit(Routes.Command c) throws Routes.Failure {
+        if(changesTransport(c.action)&&groupOwns.getAsBoolean())throw new Routes.Failure(409,"sync_owns_player","Stop the synchronized session first.");
         synchronized(lock) {
             if (closed) throw new Routes.Failure(503, "unavailable", "Playback owner is closed.");
             for (Iterator<Map.Entry<Long,Receipt>> i=outcomes.entrySet().iterator(); outcomes.size()>=MAX_RECEIPTS && i.hasNext();) {
@@ -167,6 +180,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         synchronized(lock) {
             if (closed) { finish(id,false,"Playback owner is closed."); return; }
             try {
+                if(changesTransport(c.action)&&groupOwns.getAsBoolean()){finish(id,false,"Stop the synchronized session first.");return;}
                 boolean needsPlaylist=c.playlistRevision!=null || "play".equals(c.action)
                     || "next".equals(c.action) || "previous".equals(c.action);
                 MediaPlaylistStore.PlaybackSnapshot s=needsPlaylist?store.readPlaybackConfig():null;
@@ -258,6 +272,14 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         boolean animate=different && transition.action==PlaylistPolicy.Action.START;
         PlaylistPolicy.Media kind=null;
         for(PlaylistPolicy.Entry e:conf.entries) if(e.id.equals(item.entryId)) { kind=e.media;break; }
+        syncCandidate=null;
+        for(MediaPlaylistStore.MediaRecord r:store.media()) {
+            if(item.mediaId.equals(r.mediaId)){
+                syncCandidate=new amp.http.PairedSyncControl.Selection(item.entryId,
+                    kind==PlaylistPolicy.Media.VIDEO?r.sha256:null,kind==PlaylistPolicy.Media.VIDEO);
+                break;
+            }
+        }
         boolean image=kind==PlaylistPolicy.Media.STILL_IMAGE;
         if(image) {
             PlaybackController.Snapshot displayed=playback.getState();

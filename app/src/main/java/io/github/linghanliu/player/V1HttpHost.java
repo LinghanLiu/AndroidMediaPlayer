@@ -39,7 +39,13 @@ final class V1HttpHost implements AutoCloseable {
         this.context=context.getApplicationContext(); this.playback=playback; this.preview=preview;
     }
 
+    boolean groupOwnsPlayback(){return productionSync!=null&&productionSync.ownsPlayback();}
+    private volatile boolean groupForeground, groupSurface;
+    void groupForeground(boolean visible){groupForeground=visible;ProductionSync p=productionSync;if(p!=null)p.foreground(visible);}
+    void groupSurface(boolean valid){groupSurface=valid;ProductionSync p=productionSync;if(p!=null)p.surface(valid);}
+    void startConfiguredSync(){if((new File(context.getFilesDir(),"sync-peer/profile.properties").isFile()||new File(context.getFilesDir(),"sync-peer/enroll-lab-identity").isFile()))background.execute(() -> {try{ensurePorts();}catch(IOException blocked){}}); }
     void operatorStop() {
+        if(groupOwnsPlayback())return;
         if(closed) return;
         background.execute(() -> {
             if(closed) return;
@@ -49,6 +55,7 @@ final class V1HttpHost implements AutoCloseable {
     }
 
     void operatorOpen(String uri) {
+        if(groupOwnsPlayback())return;
         if(closed) return;
         background.execute(() -> {
             if(closed) return;
@@ -117,7 +124,7 @@ final class V1HttpHost implements AutoCloseable {
             } catch(IllegalArgumentException | IllegalStateException e) {
                 report(feedback,e.getMessage());
             } catch(IOException | GeneralSecurityException | SecurityException e) {
-                report(feedback,"Local web control did not start. Check device port 8083 and account storage.");
+                report(feedback,"Local web control did not start. Check device port 18083 and account storage.");
             }
         });
     }
@@ -145,7 +152,7 @@ final class V1HttpHost implements AutoCloseable {
                     Routes.Config configuration=new Routes.Config(Collections.singleton(origin),
                         permitted::equals,config.account,V1LanConfig.MAX_UPLOAD_BYTES,1,60L*60*1000);
                     closeServer();
-                    server=new LanHttpServer(new Routes(ports,configuration),
+                    server=new LanHttpServer(new Routes(ports,configuration,syncControl),
                         config.binding,V1LanConfig.PORT,4,10_000,300_000,identity.factory);
                     if(closed) { closeServer(); return; }
                     report(feedback,"Provisioned HTTPS: " + origin + " · permitted " + permitted);
@@ -160,37 +167,6 @@ final class V1HttpHost implements AutoCloseable {
         } catch(RejectedExecutionException e) {
             Arrays.fill(password,'\0');
         }
-    }
-
-    /** Isolated disposable APK only; exact private fixture paths and network scope, not in player builds. */
-    void startPrivateIpFixture(Feedback feedback) {
-        if(closed || !"io.github.linghanliu.player.v1iphttpslab".equals(context.getPackageName())) return;
-        background.execute(() -> {
-            final File folder=context.getNoBackupFilesDir();
-            final File key=new File(folder,"ip-lab-key.der"),leaf=new File(folder,"ip-lab-leaf.pem"),ca=new File(folder,"ip-lab-ca.pem");
-            if(!key.isFile() || !leaf.isFile() || !ca.isFile()) return;
-            try {
-                PasswordAccount account=V1LanConfig.readLanAccount(context);
-                V1LanConfig config=V1LanConfig.create("192.168.77.11","192.168.77.100",account,true);
-                V1TlsCredential.Endpoint identity=V1TlsCredential.fromIpLabFixture(key,leaf,ca,"192.168.77.11",config.binding);
-                if(closed) return;
-                ensurePorts();
-                String origin=identity.origin(V1LanConfig.PORT);
-                String permitted=config.peer.getHostAddress();
-                Routes.Config configuration=new Routes.Config(Collections.singleton(origin),
-                    permitted::equals,config.account,V1LanConfig.MAX_UPLOAD_BYTES,1,60L*60*1000);
-                closeServer();
-                server=new LanHttpServer(new Routes(ports,configuration),
-                    config.binding,V1LanConfig.PORT,4,10_000,300_000,identity.factory);
-                if(closed) { closeServer(); return; }
-                android.util.Log.i("AmpIpTlsLab","Direct HTTPS fixture listening");
-                report(feedback,"Isolated HTTPS fixture active");
-            } catch(Exception failed) {
-                closeServer();
-                android.util.Log.i("AmpIpTlsLab","Fixture unavailable: "+failed.getClass().getSimpleName()+" "+failed.getMessage());
-                report(feedback,"Isolated HTTPS fixture unavailable");
-            }
-        });
     }
 
     void disable(Feedback feedback) {
@@ -209,7 +185,7 @@ final class V1HttpHost implements AutoCloseable {
         Routes.Config configuration=new Routes.Config(Collections.singleton(v.origin),
                 peer -> permitted.equals(peer),v.account,V1LanConfig.MAX_UPLOAD_BYTES,1,20L*60*1000,permitted);
         closeServer();
-        server=new LanHttpServer(new Routes(ports,configuration),
+        server=new LanHttpServer(new Routes(ports,configuration,syncControl),
                 v.binding,V1LanConfig.PORT,4,10_000,300_000,ServerSocketFactory.getDefault());
         if(closed) { closeServer(); return; }
         report(feedback,"Windows localhost web control: " + v.origin + " · localhost only");
@@ -220,11 +196,15 @@ final class V1HttpHost implements AutoCloseable {
             MediaPlaylistStore store=new MediaPlaylistStore(new File(context.getFilesDir(),"amp-v1-store"),
                     V1LanConfig.MAX_UPLOAD_BYTES,V1LanConfig.STORAGE_QUOTA_BYTES);
             playerPorts=new V1PlaybackPorts(store,playback,preview,imageValidator);
+            productionSync=new ProductionSync(context,store,playerPorts,playback);
+            syncControl=new amp.http.PairedSyncControl(productionSync); playerPorts.guardForGroup(productionSync::ownsPlayback); productionSync.foreground(groupForeground); productionSync.surface(groupSurface);productionSync.boot();
             ports=new StorePlayerPorts(store,playerPorts,this::asset,AndroidStillImageDecoder.supported()?imageValidator:null);
         }
     }
 
     private StorePlayerPorts ports;
+    private volatile ProductionSync productionSync;
+    private amp.http.PairedSyncControl syncControl;
 
     private Routes.Response asset(String path) {
         final String file,mime;
@@ -233,6 +213,7 @@ final class V1HttpHost implements AutoCloseable {
             case "/playlist": file="playlist.html"; mime="text/html; charset=UTF-8"; break;
             case "/library": file="library.html"; mime="text/html; charset=UTF-8"; break;
             case "/assets/control.js": file="control.js"; mime="text/javascript; charset=UTF-8"; break;
+            case "/assets/sync-control.js": file="sync-control.js"; mime="text/javascript; charset=UTF-8"; break;
             case "/assets/control.css": file="control.css"; mime="text/css; charset=UTF-8"; break;
             default: return null;
         }
@@ -258,6 +239,8 @@ final class V1HttpHost implements AutoCloseable {
         closed=true;
         background.execute(() -> {
             closeServer();
+            if(syncControl!=null) {syncControl.close();syncControl=null;}
+            if(productionSync!=null) {productionSync.close();productionSync=null;}
             if(playerPorts!=null) { playerPorts.close(); playerPorts=null; }
             ports=null;
         });

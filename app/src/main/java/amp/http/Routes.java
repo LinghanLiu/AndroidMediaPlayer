@@ -14,7 +14,6 @@ import java.security.SecureRandom;
 import java.util.*;
 import java.util.concurrent.Semaphore;
 import java.util.function.Predicate;
-import java.util.function.LongSupplier;
 
 public final class Routes {
     public static final String BASE = "/api/v1";
@@ -25,30 +24,21 @@ public final class Routes {
     private static final int IMAGE_DURATION_MIN_MS = 250, IMAGE_DURATION_MAX_MS = 600_000, IMAGE_DURATION_DEFAULT_MS = 5_000;
     private static final int JSON_LIMIT = 256 * 1024, MAX_ITEMS = 10000;
     private final Ports ports;
+    private final SyncControlPorts syncControl;
     private final Config cfg;
     private final Semaphore uploads;
     private long lastPreviewRequest;
     private boolean previewRequested;
     private final Semaphore loginWorker = new Semaphore(1);
     private final SecureRandom random = new SecureRandom();
-    private static final long MAX_ACTIVE_SESSION_MS = 8L * 60 * 60 * 1000;
-    private final Map<String, Session> sessions = new LinkedHashMap<>();
-    private final LongSupplier sessionClock;
-    private static final class Session {
-        final long absoluteDeadline;
-        long idleDeadline;
-        Session(long now, long idleMs) {
-            absoluteDeadline = now + Math.max(idleMs, MAX_ACTIVE_SESSION_MS);
-            idleDeadline = now + idleMs;
-        }
-    }
+    private final Map<String, Long> sessions = new LinkedHashMap<>();
 
     public Routes(Ports ports, Config cfg) {
-        this(ports, cfg, Routes::millis);
+        this(ports,cfg,SyncControlPorts.DISABLED);
     }
 
-    Routes(Ports ports, Config cfg, LongSupplier sessionClock) {
-        this.sessionClock = Objects.requireNonNull(sessionClock);
+    public Routes(Ports ports, Config cfg, SyncControlPorts syncControl) {
+        this.syncControl = Objects.requireNonNull(syncControl);
         this.ports = Objects.requireNonNull(ports);
         this.cfg = Objects.requireNonNull(cfg);
         uploads = new Semaphore(cfg.concurrentUploads);
@@ -302,26 +292,10 @@ public final class Routes {
             throw fail(404,"not_found","Route not found.");
         }
         if ((BASE + "/session").equals(r.path)) return session(r, origin);
-        final String id = cookie(r);
-        if (!validSession(id)) throw signInRequired();
+        if (!validSession(cookie(r))) throw fail(401,"unauthorized","Sign in to the management console.");
         if (!"GET".equals(r.method) && !origin.equals(browserOrigin))
             throw fail(403,"origin_required","Browser mutations require a same-origin request.");
         String resource=r.path.substring(BASE.length());
-        if ("/session/activity".equals(resource)) {
-            if (!"POST".equals(r.method)) return method("POST");
-            if (r.query != null || r.contentLength > 0 || r.header("Transfer-Encoding") != null)
-                throw bad("This request takes no data.");
-            // A deliberate foreground action, not a timer-based read, can extend the idle limit.
-            if (!renewSession(id)) throw signInRequired();
-            return new Response(204,null,new byte[0]);
-        }
-        Response response = playerRequest(r,resource);
-        if (!"GET".equals(r.method) && response.status >= 200 && response.status < 300)
-            renewSession(id);  // Successful control only; a long request never revives a signed-out session.
-        return response;
-    }
-
-    private Response playerRequest(Request r, String resource) throws Failure, IOException {
         if(resource.startsWith("/media/") && !"/media/uploads".equals(resource)) {
             String mediaId=resource.substring("/media/".length());
             if(!mediaId.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
@@ -331,6 +305,7 @@ public final class Routes {
             return new Response(204,null,new byte[0]);
         }
         switch (resource) {
+            case "/sync": return sync(r);
             case "/player-settings":
                 if("GET".equals(r.method)) return playerSettingsResponse(ports.playerSettings());
                 if("PUT".equals(r.method)) return playerSettingsPut(r);
@@ -374,6 +349,49 @@ public final class Routes {
         }
     }
 
+
+    private Response sync(Request r) throws Failure, IOException {
+        if (!"GET".equals(r.method) && !"POST".equals(r.method)) return method("GET, POST");
+        if (r.query != null && !r.query.isEmpty()) throw bad("The sync route accepts no query fields.");
+        if ("GET".equals(r.method)) {
+            SyncControlPorts.Snapshot s = syncControl.snapshot();
+            if (s == null) throw fail(503,"sync_unavailable","Synchronization is unavailable.");
+            Map<String,Object> view = new LinkedHashMap<>();
+            boolean enabled = s.phase != SyncControlPorts.Phase.DISABLED;
+            view.put("enabled",enabled);
+            view.put("phase",s.phase.name().toLowerCase(Locale.ROOT));
+            view.put("role",s.role.name().toLowerCase(Locale.ROOT));
+            view.put("peerConfigured",s.peerConfigured);
+            view.put("peerConnected",s.peerConnected);
+            view.put("clockReady",s.clockReady);
+            view.put("prepared",s.prepared);
+            view.put("sessionActive",s.sessionActive);
+            return json(200,view);
+        }
+
+        JsonObject input = readObject(r,128);
+        if (input.size() != 1 || !input.has("action")) throw bad("Expected only a sync action.");
+        String value = string(input,"action",8);
+        SyncControlPorts.Action action;
+        if ("start".equals(value)) action = SyncControlPorts.Action.START;
+        else if ("stop".equals(value)) action = SyncControlPorts.Action.STOP;
+        else throw bad("Sync action must be start or stop.");
+
+        SyncControlPorts.Outcome outcome = syncControl.submit(action);
+        if (outcome == null) throw fail(503,"sync_unavailable","Synchronization is unavailable.");
+        switch (outcome) {
+            case ACCEPTED: return json(202,Collections.singletonMap("accepted",true));
+            case DISABLED: throw fail(503,"sync_disabled","Synchronization is disabled.");
+            case UNPAIRED: throw fail(409,"sync_unpaired","No synchronization peer is configured.");
+            case NOT_READY: throw fail(409,"sync_not_ready","Synchronization is not ready.");
+            case BUSY: throw fail(409,"sync_busy","A synchronization operation is already in progress.");
+            case ROLE_DENIED: throw fail(409,"sync_role","The local sync role cannot perform this action.");
+            case NO_SELECTED_MEDIA: throw fail(409,"sync_no_selected_media","Select a video before starting synchronization.");
+            case UNSUPPORTED_MEDIA: throw fail(409,"sync_unsupported_media","The selected media cannot be synchronized.");
+            default: throw fail(503,"sync_unavailable","Synchronization is unavailable.");
+        }
+    }
+
     private Response session(Request r, String origin) throws Failure, IOException {
         if (!"POST".equals(r.method) && !"DELETE".equals(r.method)) return method("POST, DELETE");
         if (!origin.equals(r.header("Origin"))) throw fail(403,"origin_required","Sign-in and sign-out require a same-origin request.");
@@ -397,7 +415,7 @@ public final class Routes {
                 try{valid=cfg.account.verify(username,password);}
                 catch(GeneralSecurityException e){throw fail(503,"auth_unavailable","Sign-in is temporarily unavailable.");}
                 synchronized(this) {
-                    long now=sessionClock.getAsLong();
+                    long now=millis();
                     if(!valid)throw fail(401,"invalid_credentials","Username or password is incorrect.");
                     purge(now);
                     sessions.remove(cookie(r));
@@ -405,14 +423,12 @@ public final class Routes {
                     byte[] bytes=new byte[32]; random.nextBytes(bytes);
                     StringBuilder hex=new StringBuilder(64);
                     for(byte b:bytes){hex.append(Character.forDigit((b >> 4)&15,16));hex.append(Character.forDigit(b&15,16));}
-                    id=hex.toString(); sessions.put(id,new Session(now,cfg.sessionTtlMs));
+                    id=hex.toString(); sessions.put(id,now+cfg.sessionTtlMs);
                 }
             } finally { loginWorker.release(); }
         } finally { Arrays.fill(password,'\0'); }
         Response response=json(200,Collections.singletonMap("authenticated",true));
-        // Cookie lifetime tracks the hard bound, while the server independently rejects idle sessions.
-        // Renewals never replace the cookie (no response-order race with logout or another sign-in).
-        response.headers.put("Set-Cookie",COOKIE+"="+id+"; Max-Age="+(Math.max(cfg.sessionTtlMs,MAX_ACTIVE_SESSION_MS)/1000)+suffix);
+        response.headers.put("Set-Cookie",COOKIE+"="+id+"; Max-Age="+(cfg.sessionTtlMs/1000)+suffix);
         return response;
     }
     private static String credential(JsonObject o,String key,int max) throws Failure {
@@ -423,27 +439,12 @@ public final class Routes {
         // Empty/oversize values are uniform invalid credentials, not passwords echoed in an error.
         return value.length()>max ? "" : value;
     }
-    private static Failure signInRequired() {
-        return fail(401,"unauthorized","Sign in to the management console.");
-    }
     private synchronized boolean validSession(String id) {
-        purge(sessionClock.getAsLong());
-        return id!=null && sessions.containsKey(id);
-    }
-    private synchronized boolean renewSession(String id) {
-        long now=sessionClock.getAsLong();
-        purge(now);
-        Session session=id==null ? null : sessions.get(id);
-        if (session==null) return false;
-        session.idleDeadline = Math.min(session.absoluteDeadline, now + cfg.sessionTtlMs);
-        return true;
+        purge(millis()); return id!=null && sessions.containsKey(id);
     }
     private void purge(long now) {
-        Iterator<Session> expires=sessions.values().iterator();
-        while(expires.hasNext()) {
-            Session session=expires.next();
-            if(session.idleDeadline<=now || session.absoluteDeadline<=now) expires.remove();
-        }
+        Iterator<Long> expires=sessions.values().iterator();
+        while(expires.hasNext()) if(expires.next()<=now) expires.remove();
     }
     private static String cookie(Request r) {
         String all=r.header("Cookie");

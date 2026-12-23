@@ -498,7 +498,38 @@ public final class PlaybackController implements AutoCloseable {
     }
 
     public long playOwned(String pathOrUri,LoopMode mode,AutoCloseable lease,boolean animateFromStillToVideo,int fadeMs) {
+        return enqueueVideo(pathOrUri,mode,lease,animateFromStillToVideo,fadeMs,true,()->true);
+    }
+
+    long prepareGroupOwned(String local, AutoCloseable hold, java.util.function.BooleanSupplier current) {
+        return enqueueVideo(local,LoopMode.NONE,hold,false,0,false,current);
+    }
+
+    long beginGroupOwned(long expected, java.util.function.Consumer<Runnable> guard) {
         return submit(id -> {
+            if (!syncOwned || syncStarted || playId!=expected || still || player==null || seekPending
+                    || (phase!=Phase.PAUSED && phase!=Phase.PREPARED)) {reject(id,"Group video is no longer prepared");return;}
+            guard.accept(() -> {
+                syncStarted=true;wantPlay=true;startId=id;
+                emit(id,EventType.ACCEPTED,null);
+                startCurrent();
+            });
+        });
+    }
+
+    long stopGroupOwned(long expected) {
+        return submit(id -> {
+            if (!syncOwned || playId!=expected) return;
+            if(switchEffects!=null) switchEffects.cut();
+            releaseSession();phase=Phase.STOPPED;position=duration=0;emit(id,EventType.STOPPED,null);
+        });
+    }
+
+    private boolean syncOwned,syncStarted;
+    private long enqueueVideo(String pathOrUri,LoopMode mode,AutoCloseable lease,boolean animateFromStillToVideo,int fadeMs,boolean autoStart,java.util.function.BooleanSupplier current) {
+        return submit(id -> {
+            if(!current.getAsBoolean()){closeLease(lease);reject(id,"Group connection retired");return;}
+            if(syncOwned&&autoStart){closeLease(lease);reject(id,"Stop synchronized playback first");return;}
             if (pathOrUri == null || pathOrUri.trim().isEmpty() || mode == null) {
                 closeLease(lease); reject(id, "A local path or URI and loop mode are required"); return;
             }
@@ -508,12 +539,13 @@ public final class PlaybackController implements AutoCloseable {
                 closeLease(lease); reject(id, "Only local paths, file:// or content:// sources are supported"); return;
             }
             replace(id,animateFromStillToVideo,true,fadeMs,() -> {
+            if(!current.getAsBoolean()){closeLease(lease);reject(id,"Group connection retired");return;}
             releaseSession();
             mediaLease=lease;
             long gen = generation;
             playId=id; startId=id; source=pathOrUri; requested=mode;
             effective=mode == LoopMode.CONTINUOUS ? LoopMode.STANDARD : mode;
-            position=duration=0; decoder=error=""; phase=Phase.PREPARING; wantPlay=true;
+            position=duration=0; decoder=error=""; phase=Phase.PREPARING; wantPlay=autoStart; syncOwned=!autoStart; syncStarted=false;
             emit(id, EventType.ACCEPTED, null);
             emit(id, EventType.PREPARING, null);
             main.postDelayed(() -> {
@@ -527,6 +559,7 @@ public final class PlaybackController implements AutoCloseable {
 
     public long pause() {
         return submit(id -> {
+            if(syncOwned){reject(id,"Stop synchronized playback first");return;}
             if(videoStill!=null && videoStill.bitmap!=null) {
                 pauseId=id;emit(id,EventType.ACCEPTED,null);interruptVideoStill(false);return;
             }
@@ -553,6 +586,7 @@ public final class PlaybackController implements AutoCloseable {
 
     public long resume() {
         return submit(id -> {
+            if(syncOwned){reject(id,"Stop synchronized playback first");return;}
             if(videoStill!=null && videoStill.bitmap!=null) {
                 interruptVideoStill(false);
             } else if(videoStill!=null) interruptVideoStill(true);
@@ -567,6 +601,7 @@ public final class PlaybackController implements AutoCloseable {
 
     public long stop() {
         return submit(id -> {
+            if(syncOwned){reject(id,"Stop synchronized playback first");return;}
             cancelVideoStill();
             if(switchEffects!=null) switchEffects.cut();
             emit(id, EventType.ACCEPTED, null);
@@ -577,6 +612,7 @@ public final class PlaybackController implements AutoCloseable {
 
     public long seek(long positionMs) {
         return submit(id -> {
+            if(syncOwned){reject(id,"Stop synchronized playback first");return;}
             if(videoStill!=null) interruptVideoStill(videoStill.play);
             if(switchEffects!=null) switchEffects.cut();
             if(still && stillClock!=null) {
@@ -935,7 +971,7 @@ public final class PlaybackController implements AutoCloseable {
             stillBitmap=null;
             stillClock=null;stillPosted=false;still=false;
         }
-        pendingVerified=continuousArmed=pendingLoaded=initStarted=videoPresent=audioOnly=rendered=wantPlay=sawOutputWhilePaused=seekPending=previewSeekPending=false;
+        syncOwned=syncStarted=false; pendingVerified=continuousArmed=pendingLoaded=initStarted=videoPresent=audioOnly=rendered=wantPlay=sawOutputWhilePaused=seekPending=previewSeekPending=false;
         pendingFile=null;
         final IjkMediaPlayer old=player;
         player=null;
