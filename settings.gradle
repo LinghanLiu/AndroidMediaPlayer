@@ -16,7 +16,7 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = 'AndroidMediaPlayerV1HttpC09D'
+rootProject.name = 'AndroidMediaPlayerV1HttpC10'
 include ':app'
 
 
