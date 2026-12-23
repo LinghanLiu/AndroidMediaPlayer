@@ -13,12 +13,12 @@ public final class PlaylistPolicy {
     private PlaylistPolicy() {}
 
     public enum Media { VIDEO, AUDIO, STILL_IMAGE }
-    public enum Mode { LIST, SINGLE, RETURN_FIRST, CUSTOM, ON_DEMAND }
-    public enum Action { START, REPEAT_CONTINUOUS, HOLD, NONE, STOP }
+    public enum Mode { LIST, SINGLE, RETURN_FIRST, CUSTOM }
+    public enum Action { START, REPEAT_CONTINUOUS, HOLD, NONE }
     public enum Reason {
         LIST_SUCCESSOR, SINGLE, RETURN_FIRST, CUSTOM_JUMP, CUSTOM_SUCCESSOR,
         MANUAL_JUMP, MANUAL_NEXT, HISTORY, MANUAL_PREDECESSOR,
-        EMPTY, STALE_CURRENT, INVALID_TARGET, ON_DEMAND
+        EMPTY, STALE_CURRENT, INVALID_TARGET
     }
 
     public static final class Entry {
@@ -60,7 +60,7 @@ public final class PlaylistPolicy {
 
     public static final class Transition {
         public final Action action;
-        /** Null for NONE and STOP. A STOP never changes the selected item. */
+        /** Null only for NONE. */
         public final String targetId;
         public final Reason reason;
         /** For HISTORY: truncate the supplied history from this index (inclusive) after success. */
@@ -96,9 +96,6 @@ public final class PlaylistPolicy {
                 return target == null
                     ? successor(config, current, Reason.CUSTOM_SUCCESSOR)
                     : start(target, Reason.CUSTOM_JUMP);
-            case ON_DEMAND:
-                // Explicit playback ended naturally. Stop without selecting any other item.
-                return new Transition(Action.STOP, null, Reason.ON_DEMAND, -1);
             default:
                 throw new AssertionError(config.mode);
         }

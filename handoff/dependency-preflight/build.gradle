@@ -1,0 +1,11 @@
+plugins { id 'java' }
+repositories { mavenCentral() }
+dependencies {
+    implementation 'com.yanzhenjie.apache:httpcore:4.4.16'
+    implementation 'com.google.code.gson:gson:2.13.2'
+}
+tasks.register('resolveV1HttpDeps') {
+    doLast {
+        configurations.runtimeClasspath.resolve().each { println it.name }
+    }
+}

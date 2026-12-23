@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>AndroidMediaPlayer · 设备控制</title>
+<link rel="stylesheet" href="/assets/control.css">
+<script defer src="/assets/control.js"></script>
+</head>
+<body>
+<header class="bar">
+  <div class="wrap bar-inner">
+    <a class="brand" href="/" data-route><span aria-hidden="true">▶</span> AndroidMediaPlayer</a>
+    <nav aria-label="页面">
+      <a href="/" data-route id="navControl">设备控制</a><a href="/playlist" data-route id="navPlaylist">播放列表</a>
+    <button id="logout" type="button" hidden>退出</button></nav>
+  </div>
+</header>
+<main class="wrap">
+<form id="auth" class="card auth" hidden>
+  <label for="token">设备访问密钥 <small>用于开启本设备的控制会话。</small></label>
+  <div class="inline"><input id="token" type="password" autocomplete="off" required><button class="primary">连接设备</button></div>
+<p id="authMessage" class="feedback" role="status" aria-live="polite"></p>
+</form>
+<section id="control" hidden>
+  <div class="intro"><div><p class="eyebrow">DEVICE REMOTE</p><h1>设备控制</h1><p>视频在设备上播放，本页仅发送指令。</p></div><span id="online" class="badge">连接中</span></div>
+  <div class="card">
+    <p class="eyebrow">当前播放</p><h2 id="now">等待设备回报</h2>
+    <div class="inline"><span id="status" class="badge">未取得状态</span><span id="blankNote" class="muted"></span></div>
+    <div class="timeline">
+      <label class="sr" for="seek">播放进度</label><input id="seek" type="range" min="0" max="0" value="0" disabled>
+      <div class="times"><span id="elapsed">–</span><span id="duration">–</span></div>
+    </div>
+    <div id="transport" class="btn-row">
+      <button data-action="previous">上一条</button><button data-action="pause">暂停</button><button data-action="resume">继续</button><button data-action="stop">停止</button><button data-action="next">下一条</button>
+    </div>
+  </div>
+  <div class="grid">
+    <div class="card"><h2>从列表播放</h2><label class="sr" for="pickEntry">选择播放条目</label><select id="pickEntry"></select><div class="btn-row"><button id="playEntry" class="primary">播放所选</button><button id="reloadControl">刷新设备</button></div></div>
+    <div class="card"><h2>播放设置</h2><div class="setting"><label for="volume">音量</label><output id="volumeText">–</output></div><input id="volume" type="range" min="0" max="100" value="0" disabled><div class="setting"><label for="controlMode">设备模式</label><select id="controlMode"></select></div><button id="blank" disabled>启用黑屏</button></div>
+  </div>
+  <p id="controlMessage" class="feedback" role="status" aria-live="polite"></p>
+</section>
+<section id="playlist" hidden>
+  <div class="intro"><div><p class="eyebrow">PLAYLIST EDITOR</p><h1>播放列表</h1><p>先入库，再挑选素材。编辑需保存后才会提交到设备。</p></div><a class="button" href="/" data-route>返回控制</a></div>
+  <div class="grid editor">
+    <div class="card">
+      <h2>素材库</h2>
+      <form id="uploadForm">
+        <label for="file">选择设备支持的视频文件</label><input type="file" id="file" required>
+        <div class="btn-row"><button type="submit" id="upload">上传入库</button><button type="button" id="reloadMedia">刷新素材</button></div>
+      </form>
+      <progress id="uploadProgress" hidden max="100"></progress>
+      <p id="mediaMessage" class="feedback" role="status" aria-live="polite"></p>
+      <ul id="mediaItems" class="items"></ul>
+    </div>
+    <div class="card">
+      <div class="setting"><h2>当前列表</h2><span id="dirty" class="badge">读取中</span></div>
+      <div class="setting"><label for="editMode">保存到列表的模式</label><select id="editMode" disabled></select></div>
+      <p class="muted">可拖动条目排序，手机上也可用上移、下移。移除条目不会删除素材。</p>
+      <ol id="listItems" class="items"></ol>
+      <div class="btn-row"><button id="save" class="primary">保存列表</button><button id="reloadPlaylist">重新读取设备列表</button></div>
+      <p id="listMessage" class="feedback" role="status" aria-live="polite"></p>
+    </div>
+  </div>
+</section>
+</main>
+</body>
+</html>

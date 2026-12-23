@@ -3,13 +3,9 @@ package io.github.linghanliu.player;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.text.Editable;
-import android.text.InputType;
-import android.text.method.PasswordTransformationMethod;
-import java.util.Arrays;
+import android.content.SharedPreferences;
 import android.widget.EditText;
 import android.graphics.Color;
-import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -26,14 +22,11 @@ import android.widget.TextView;
 public final class PlayerActivity extends Activity {
     private static final int PICK_MEDIA = 1401;
     private PlaybackController playback;
-    private V1SurfacePreview preview;
-    private V1Crossfade crossfade;
     private V1HttpHost lan;
     private TextView status;
-    private AlertDialog webControlDialog;
-    private String webActionMessage="";
     private View blankLayer;
     private LinearLayout controls;
+    private PlaybackController.LoopMode mode=PlaybackController.LoopMode.CONTINUOUS;
 
     public PlaybackController getPlaybackController() { return playback; }
 
@@ -41,55 +34,19 @@ public final class PlayerActivity extends Activity {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         playback=new PlaybackController(this);
-        preview=new V1SurfacePreview(playback);
-        lan=new V1HttpHost(this,playback,preview);
+        lan=new V1HttpHost(this,playback);
         FrameLayout root=new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         SurfaceView surface=new SurfaceView(this);
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
-        // Scale only the platform-composited video layer. Its Surface/producer/buffer
-        // dimensions do not change when the setting is toggled. The black root backs it.
-        final boolean[] fillVideo={false};
-        final double[] videoRatio={0d};
-        Runnable layoutVideo=() -> {
-            int w=surface.getWidth(),h=surface.getHeight();
-            if(w<1 || h<1) return;
-            DisplayGeometry.Bounds b=DisplayGeometry.fit(w,h,videoRatio[0],fillVideo[0]);
-            surface.setPivotX(w*0.5f);
-            surface.setPivotY(h*0.5f);
-            float sx=b.width/(float)w,sy=b.height/(float)h;
-            if(surface.getScaleX()!=sx) surface.setScaleX(sx);
-            if(surface.getScaleY()!=sy) surface.setScaleY(sy);
-            preview.setVideoAspect(fillVideo[0],videoRatio[0]);
-        };
-        surface.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> layoutVideo.run());
-        playback.setVideoGeometryListener((fill,ratio) -> {
-            fillVideo[0]=fill;videoRatio[0]=ratio;layoutVideo.run();
-        });
-        V1StillSurface stillSurface=new V1StillSurface(this);
-        root.addView(stillSurface,new FrameLayout.LayoutParams(-1,-1));
-        playback.setStillSurface(stillSurface,visible -> surface.setVisibility(visible?View.INVISIBLE:View.VISIBLE));
-        preview.setStillView(stillSurface);
-        stillSurface.setSurfaceChanged(preview::stillSurfaceChanged);
-        // SurfaceView may retain the last hardware frame after native release.
-        // This noninteractive ordinary View blacks playback only, with controls above it.
-        View stoppedCurtain=new View(this);
-        stoppedCurtain.setBackgroundColor(Color.BLACK);
-        stoppedCurtain.setVisibility(View.GONE);
-        root.addView(stoppedCurtain,new FrameLayout.LayoutParams(-1,-1));
-        V1MediaReveal mediaReveal=new V1MediaReveal(this);
-        root.addView(mediaReveal,new FrameLayout.LayoutParams(-1,-1));
-        crossfade=new V1Crossfade(this,stillSurface,preview,stoppedCurtain,mediaReveal);
-        root.addView(crossfade.plane,new FrameLayout.LayoutParams(-1,-1));
-        playback.setSwitchEffects(crossfade);
         blankLayer=new View(this);
         blankLayer.setBackgroundColor(Color.BLACK);
         blankLayer.setVisibility(View.GONE);
 
         surface.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(SurfaceHolder holder) { preview.setSurfaceView(surface); playback.setSurface(holder.getSurface()); }
-            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { preview.setSurfaceView(surface); }
-            @Override public void surfaceDestroyed(SurfaceHolder holder) { preview.setSurfaceView(null); playback.setSurface(null); }
+            @Override public void surfaceCreated(SurfaceHolder holder) { playback.setSurface(holder.getSurface()); }
+            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
+            @Override public void surfaceDestroyed(SurfaceHolder holder) { playback.setSurface(null); }
         });
 
         controls=new LinearLayout(this);
@@ -98,7 +55,7 @@ public final class PlayerActivity extends Activity {
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(0xc0000000);
         status.setPadding(16, 8, 16, 8);
-        status.setText("V1 C22 · Select a local sample");
+        status.setText("V1 · SurfaceView / IJK FFmpeg 9.1 · Select a local sample");
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout row=new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
@@ -113,7 +70,21 @@ public final class PlayerActivity extends Activity {
         button("Pause / resume", row, this::togglePause);
         button("Stop", row, lan::operatorStop);
         button("Blank", row, () -> playback.setBlank(!playback.getState().blank));
-        button("Web control", row, this::showWebManagement);
+        Button loop=button("Loop: continuous", row, () -> {
+            switch (mode) {
+                case CONTINUOUS: mode=PlaybackController.LoopMode.STANDARD; break;
+                case STANDARD: mode=PlaybackController.LoopMode.NONE; break;
+                default: mode=PlaybackController.LoopMode.CONTINUOUS;
+            }
+            for (int i=0; i<row.getChildCount(); i++) {
+                View v=row.getChildAt(i);
+                if ("loop".equals(v.getTag()))
+                    ((Button)v).setText("Loop: " + mode.name().toLowerCase(java.util.Locale.ROOT));
+            }
+            status.setText("Loop setting applies when opening the next source.");
+        });
+        loop.setTag("loop");
+        button("LAN setup", row, this::showLanSetup);
         controls.addView(row, new LinearLayout.LayoutParams(-1, -2));
         FrameLayout.LayoutParams placement=new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
         root.addView(controls, placement);
@@ -122,18 +93,10 @@ public final class PlayerActivity extends Activity {
         blankLayer.setOnClickListener(v -> playback.setBlank(false));
         setContentView(root);
         choose.requestFocus();
-        lan.observe(message -> updateWebControlDialog());
+        lan.restore(status::setText);
 
         playback.addListener(event -> {
             blankLayer.setVisibility(event.snapshot.blank ? View.VISIBLE : View.GONE);
-            if(event.type==PlaybackController.EventType.STOPPED) {
-                stoppedCurtain.setVisibility(View.VISIBLE);
-            } else if(event.snapshot.phase==PlaybackController.Phase.PLAYING &&
-                      (event.snapshot.videoOutputReady || event.snapshot.imageOutputReady)) {
-                // Never reveal a still-cached screen during preparation or an audio-only run.
-                stoppedCurtain.setVisibility(View.GONE);
-            }
-            crossfade.observe(event);
             if (event.type == PlaybackController.EventType.ACCEPTED) return;
             String loopStatus=event.snapshot.requestedLoop == PlaybackController.LoopMode.CONTINUOUS
                 && event.snapshot.effectiveLoop == PlaybackController.LoopMode.STANDARD
@@ -145,98 +108,52 @@ public final class PlayerActivity extends Activity {
         });
     }
 
-    private void showWebManagement() {
-        webControlDialog=new AlertDialog.Builder(this).setTitle("Web control")
-            .setMessage(webControlMessage())
-            .setPositiveButton("Set or change administrator account",(dialog,which) -> showAccountSetup())
-            .setNegativeButton("Close",null).create();
-        AlertDialog showing=webControlDialog;
-        showing.setOnDismissListener(d -> { if(webControlDialog==showing) webControlDialog=null; });
-        showing.show();
-    }
-
-    private String webControlMessage() {
-        return webActionMessage.isEmpty()?lan.managementStatus():lan.managementStatus()+"\n\n"+webActionMessage;
-    }
-    private void updateWebControlDialog() {
-        if(webControlDialog!=null && webControlDialog.isShowing()) webControlDialog.setMessage(webControlMessage());
-    }
-
-    private void showAccountSetup() {
-        LinearLayout fields=new LinearLayout(this);
-        fields.setOrientation(LinearLayout.VERTICAL);
-        fields.setPadding(24,8,24,8);
+    private void showLanSetup() {
+        SharedPreferences prefs=V1LanConfig.prefs(this);
+        String saved=prefs.getString("token","");
+        final String token=saved.matches("[A-Za-z0-9_-]{43}") ? saved : V1LanConfig.newToken();
+        LinearLayout layout=new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(24, 8, 24, 8);
         TextView note=new TextView(this);
-        note.setText("Choose a username and a unique password of 12–128 characters. Saving replaces the current web login and ends old sessions. A configured box reopens web control automatically.");
-        fields.addView(note);
-
-        EditText username=new EditText(this);
-        username.setHint("Management username");
-        username.setSingleLine(true);
-        username.setSaveEnabled(false);
-        username.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        username.setText(V1LanConfig.savedUsername(this));
-        fields.addView(username);
-        EditText password=maskedField("New password");
-        EditText confirmation=maskedField("Confirm password");
-        fields.addView(password);
-        fields.addView(confirmation);
-        TextView feedback=new TextView(this);
-        feedback.setTextColor(Color.rgb(180,32,32));
-        fields.addView(feedback);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Local web account")
-            .setView(fields).setPositiveButton("Save account",null)
-            .setNegativeButton("Cancel",null).create();
-        dialog.setOnDismissListener(d -> {password.getText().clear(); confirmation.getText().clear();});
-        dialog.show();
-        if(dialog.getWindow()!=null) dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String name=username.getText().toString();
-            if(!V1LanConfig.validUsername(name)) {
-                feedback.setText("Username: 1–64 letters/digits plus . _ @ -; first character must be a letter or digit.");
-                return;
-            }
-            int length=password.length();
-            if(length<12 || length>128 || confirmation.length()!=length) {
-                feedback.setText("Enter the same password twice (12–128 characters).");
-                return;
-            }
-            char[] proposed=readChars(password.getText());
-            char[] repeat=readChars(confirmation.getText());
-            boolean transfer=false;
-            try {
-                if(!Arrays.equals(proposed,repeat)) {
-                    feedback.setText("The passwords do not match.");
-                    return;
-                }
-                transfer=true;
-                webActionMessage="Saving the management account…";
-                lan.provision(name,proposed,message -> { webActionMessage=message; updateWebControlDialog(); });
-                dialog.dismiss();
-                showWebManagement();
-            } finally {
-                Arrays.fill(repeat,'\0');
-                if(!transfer) Arrays.fill(proposed,'\0');
-            }
+        note.setText("Use only an isolated private management network. One exact client IP may connect. Port: 8080.");
+        layout.addView(note);
+        EditText binding=new EditText(this);
+        binding.setHint("This device private IPv4");
+        binding.setSingleLine(true);
+        binding.setText(prefs.getString("binding",""));
+        layout.addView(binding);
+        EditText peer=new EditText(this);
+        peer.setHint("Allowed management client IPv4");
+        peer.setSingleLine(true);
+        peer.setText(prefs.getString("peer",""));
+        layout.addView(peer);
+        Button showToken=new Button(this);
+        showToken.setText("Show sign-in token");
+        TextView tokenValue=new TextView(this);
+        tokenValue.setVisibility(View.GONE);
+        layout.addView(showToken);
+        layout.addView(tokenValue);
+        showToken.setOnClickListener(v -> {
+            boolean show=tokenValue.getVisibility()!=View.VISIBLE;
+            tokenValue.setText(show?token:"");
+            tokenValue.setVisibility(show?View.VISIBLE:View.GONE);
+            showToken.setText(show?"Hide sign-in token":"Show sign-in token");
         });
+        AlertDialog dialog=new AlertDialog.Builder(this)
+            .setTitle("LAN control setup")
+            .setView(layout)
+            .setPositiveButton("Start", (d,w) -> lan.start(binding.getText().toString(),peer.getText().toString(),
+                token,status::setText))
+            .setNeutralButton("Disable", (d,w) -> lan.disable(status::setText))
+            .setNegativeButton("Cancel",null)
+            .create();
+
+        dialog.show();
+        if(dialog.getWindow()!=null)
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
     }
 
-    private EditText maskedField(String label) {
-        EditText field=new EditText(this);
-        field.setHint(label);
-        field.setSingleLine(true);
-        field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        field.setTransformationMethod(PasswordTransformationMethod.getInstance());
-        field.setSaveEnabled(false);
-        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        return field;
-    }
-
-    private static char[] readChars(Editable value) {
-        char[] result=new char[value.length()];
-        value.getChars(0,result.length,result,0);
-        return result;
-    }
     private static Button button(String title, LinearLayout row, Runnable callback) {
         Button b=new Button(row.getContext());
         b.setText(title);
@@ -248,7 +165,7 @@ public final class PlayerActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == PICK_MEDIA && result == RESULT_OK && data != null && data.getData() != null)
-            lan.operatorOpen(data.getData().toString());
+            lan.operatorOpen(data.getData().toString(), mode);
     }
 
     private void togglePause() {
@@ -276,32 +193,12 @@ public final class PlayerActivity extends Activity {
         }
     }
 
-    @Override protected void onResume() {
-        super.onResume();
-        if(preview!=null) preview.setForeground(true);
-        if(crossfade!=null) crossfade.setForeground(true);
-    }
-
-    @Override protected void onPause() {
-        if(crossfade!=null) crossfade.setForeground(false);
-        if(preview!=null) preview.setForeground(false);
-        super.onPause();
-    }
-
     @Override protected void onDestroy() {
-        if(webControlDialog!=null) webControlDialog.dismiss();
-        if(crossfade!=null) crossfade.close();
-        if(preview!=null) preview.close();
         if (lan != null) lan.close();
         if (playback != null) playback.close();
         super.onDestroy();
     }
 }
-
-
-
-
-
 
 
 
