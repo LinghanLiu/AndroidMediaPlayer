@@ -38,15 +38,25 @@ final class Rk3528VideoInput implements AutoCloseable {
     private int videoTexture;
     private Image staged;
     private final HardwareTextureCache cache;
+    private boolean described;
+    private final int requestedWidth,requestedHeight;
+    private final String scaleMode;
+    private int lastWidth,lastHeight,lastFormat;
 
     @RequiresApi(29)
-    Rk3528VideoInput(Runnable onFrame, Runnable onRetry, boolean fences, boolean cacheTextures, PlayerPerformanceMonitor metrics) {
+    Rk3528VideoInput(Runnable onFrame, Runnable onRetry, boolean fences, boolean cacheTextures,int width,int height,String scale, PlayerPerformanceMonitor metrics) {
         this.metrics=metrics; this.onRetry=onRetry;
+        requestedWidth=width;requestedHeight=height;scaleMode=scale;
         retirement=new ImageRetirement(fences,metrics);
         cache=cacheTextures&&Build.VERSION.SDK_INT>=33&&BufferId.available()?new HardwareTextureCache():null;
         // The RK codec negotiates linear, GPU-readable YUV for this consumer usage.
         // No encoder is created and no video pixels are copied through the CPU.
-        reader = ImageReader.newInstance(3840, 2160, ImageFormat.PRIVATE, fences ? 5 : 3,
+        if("RGA".equals(scale)) {
+            String probe=DownscaleNative.available?DownscaleNative.rgaAccess():"native probe unavailable";
+            metrics.scaler("RGA not active",probe);
+            Log.w("Downscale",probe+"; safe fallback to ImageReader without resize");
+        }
+        reader = ImageReader.newInstance(width, height, ImageFormat.PRIVATE, fences ? 5 : 3,
                 HardwareBuffer.USAGE_VIDEO_ENCODE | HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
         reader.setOnImageAvailableListener(r -> onFrame.run(), new Handler(Looper.getMainLooper()));
     }
@@ -81,6 +91,18 @@ final class Rk3528VideoInput implements AutoCloseable {
         long bind=metrics.begin();
         try (HardwareBuffer buffer = next.getHardwareBuffer()) {
             if (buffer == null) return current != null;
+            if(!described||lastWidth!=buffer.getWidth()||lastHeight!=buffer.getHeight()||lastFormat!=buffer.getFormat()){
+                described=true; lastWidth=buffer.getWidth();lastHeight=buffer.getHeight();lastFormat=buffer.getFormat();
+                Rect cr=next.getCropRect();
+                int stride=DownscaleNative.available?DownscaleNative.stride(buffer):-1;
+                String result=scaleMode.equals("NONE")?"baseline":scaleMode.equals("RGA")?"fallback: RGA inactive":
+                    lastWidth==requestedWidth&&lastHeight==requestedHeight?"matched Buffer size (scaling still needs pixel validation)":
+                    "request ignored: decoder provided different allocation";
+                metrics.buffer(next.getWidth()+"x"+next.getHeight(),lastWidth,lastHeight,lastFormat,cr.flattenToString(),stride,result);
+                Log.i("Downscale","Image "+next.getWidth()+"x"+next.getHeight()+" fmt="+next.getFormat()
+                    +" HardwareBuffer "+lastWidth+"x"+lastHeight+" format=0x"+Integer.toHexString(lastFormat)
+                    +" stride="+stride+" usage=0x"+Long.toHexString(buffer.getUsage())+" crop="+cr+" "+result);
+            }
             int imported=cache!=null&&Build.VERSION.SDK_INT>=33?cache.importTexture(buffer,videoTexture,metrics):0;
             if(imported!=0) videoTexture=imported;
             else {

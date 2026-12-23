@@ -1,0 +1,221 @@
+test-results\local\device\device-librga.so
+SHA256 a7d7502465841f975e0152db937a76c249a079e7a52071ba3c927ff39072591f
+embedded build 1.9.2_[0]
+Class:                             ELF64
+Machine:                           AArch64
+0x0000000000000001 (NEEDED)         Shared library: [liblog.so]
+0x0000000000000001 (NEEDED)         Shared library: [libui.so]
+0x0000000000000001 (NEEDED)         Shared library: [libutils.so]
+0x0000000000000001 (NEEDED)         Shared library: [libcutils.so]
+0x0000000000000001 (NEEDED)         Shared library: [libhardware.so]
+0x0000000000000001 (NEEDED)         Shared library: [libsync.so]
+0x0000000000000001 (NEEDED)         Shared library: [libc++.so]
+0x0000000000000001 (NEEDED)         Shared library: [libc.so]
+0x0000000000000001 (NEEDED)         Shared library: [libm.so]
+0x0000000000000001 (NEEDED)         Shared library: [libdl.so]
+0x000000000000000e (SONAME)         Library soname: [librga.so]
+Build ID: 446ea5cd2cd89e60eed6d541de80f386
+importbuffer_AHardwareBuffer defined
+wrapbuffer_AHardwareBuffer defined
+importbuffer_fd defined
+imsync defined
+releasebuffer_handle defined
+
+test-results\local\device\official-librga\libs\AndroidNdk\arm64-v8a\librga.a
+SHA256 93571910e829873cfe9821a7e9172d584b2ecae7665a92d8d206e3a1ada18bc2
+embedded build 1.10.6_[3]
+Class:                             ELF64
+Machine:                           AArch64
+Archive: DT_NEEDED not applicable
+importbuffer_AHardwareBuffer not defined
+wrapbuffer_AHardwareBuffer not defined
+importbuffer_fd defined
+imsync defined
+releasebuffer_handle defined
+
+test-results\local\device\official-librga\libs\AndroidNdk\arm64-v8a\librga.so
+SHA256 d0a7c20120601e010d5a84653d36d552156743f75da7d64e2161b96b19fe602b
+embedded build 1.10.6_[3]
+Class:                             ELF64
+Machine:                           AArch64
+0x0000000000000001 (NEEDED)       Shared library: [liblog.so]
+0x0000000000000001 (NEEDED)       Shared library: [libc++_shared.so]
+0x0000000000000001 (NEEDED)       Shared library: [libc.so]
+0x0000000000000001 (NEEDED)       Shared library: [libm.so]
+0x0000000000000001 (NEEDED)       Shared library: [libdl.so]
+0x000000000000000e (SONAME)       Library soname: [librga.so]
+importbuffer_AHardwareBuffer not defined
+wrapbuffer_AHardwareBuffer not defined
+importbuffer_fd defined
+imsync defined
+releasebuffer_handle defined
+
+test-results\local\device\official-librga\libs\AndroidNdk\armeabi-v7a\librga.a
+SHA256 397956275887fbbb476b541ac82c5da274e460a6dcf110287ea7d7aa8b9785a4
+embedded build 1.10.6_[3]
+Class:                             ELF32
+Machine:                           ARM
+Archive: DT_NEEDED not applicable
+importbuffer_AHardwareBuffer not defined
+wrapbuffer_AHardwareBuffer not defined
+importbuffer_fd defined
+imsync defined
+releasebuffer_handle defined
+
+test-results\local\device\official-librga\libs\AndroidNdk\armeabi-v7a\librga.so
+SHA256 797b57f2c52f22b13315bbe1896bb31e74833a9bee6488ae5ea8faba7672595e
+embedded build 1.10.6_[3]
+Class:                             ELF32
+Machine:                           ARM
+0x00000001 (NEEDED)       Shared library: [liblog.so]
+0x00000001 (NEEDED)       Shared library: [libc++_shared.so]
+0x00000001 (NEEDED)       Shared library: [libc.so]
+0x00000001 (NEEDED)       Shared library: [libm.so]
+0x00000001 (NEEDED)       Shared library: [libdl.so]
+0x0000000e (SONAME)       Library soname: [librga.so]
+importbuffer_AHardwareBuffer not defined
+wrapbuffer_AHardwareBuffer not defined
+importbuffer_fd defined
+imsync defined
+releasebuffer_handle defined
+
+test-results\local\device\official-librga\libs\Linux\gcc-aarch64\librga.a
+SHA256 853159434f487f1bd852db4c1d45eeb4a6b1629ba4c93f2cb2fbd5b20f11ec67
+embedded build 1.10.6_[3]
+Class:                             ELF64
+Machine:                           AArch64
+Archive: DT_NEEDED not applicable
+importbuffer_AHardwareBuffer not defined
+wrapbuffer_AHardwareBuffer not defined
+importbuffer_fd defined
+imsync defined
+releasebuffer_handle defined
+
+test-results\local\device\official-librga\libs\Linux\gcc-aarch64\librga.so
+SHA256 e150bda757fb5e8a649c429ec7cabaf851aa2a3be554ed494d5519e8790d943b
+embedded build 1.10.6_[3]
+Class:                             ELF64
+Machine:                           AArch64
+0x0000000000000001 (NEEDED)       Shared library: [libstdc++.so.6]
+0x0000000000000001 (NEEDED)       Shared library: [libm.so.6]
+0x0000000000000001 (NEEDED)       Shared library: [libgcc_s.so.1]
+0x0000000000000001 (NEEDED)       Shared library: [libpthread.so.0]
+0x0000000000000001 (NEEDED)       Shared library: [libc.so.6]
+0x000000000000000e (SONAME)       Library soname: [librga.so]
+importbuffer_AHardwareBuffer not defined
+wrapbuffer_AHardwareBuffer not defined
+importbuffer_fd defined
+imsync defined
+releasebuffer_handle defined
+
+test-results\local\device\official-librga\libs\Linux\gcc-armhf\librga.a
+SHA256 332a70b5e8f3af8c9e4126a617f11381531bf7def662ad52b1022ec862b4371a
+embedded build 1.10.6_[3]
+Class:                             ELF32
+Machine:                           ARM
+Archive: DT_NEEDED not applicable
+importbuffer_AHardwareBuffer not defined
+wrapbuffer_AHardwareBuffer not defined
+importbuffer_fd defined
+imsync defined
+releasebuffer_handle defined
+
+test-results\local\device\official-librga\libs\Linux\gcc-armhf\librga.so
+SHA256 8c2140e573f553bd1216252577b363e786cf6aa52eb84fcb55ef7ea3d385124c
+embedded build 1.10.6_[3]
+Class:                             ELF32
+Machine:                           ARM
+0x00000001 (NEEDED)       Shared library: [libstdc++.so.6]
+0x00000001 (NEEDED)       Shared library: [libm.so.6]
+0x00000001 (NEEDED)       Shared library: [libgcc_s.so.1]
+0x00000001 (NEEDED)       Shared library: [libpthread.so.0]
+0x00000001 (NEEDED)       Shared library: [libc.so.6]
+0x00000001 (NEEDED)       Shared library: [ld-linux-armhf.so.3]
+0x0000000e (SONAME)       Library soname: [librga.so]
+importbuffer_AHardwareBuffer not defined
+wrapbuffer_AHardwareBuffer not defined
+importbuffer_fd defined
+imsync defined
+releasebuffer_handle defined
+
+test-results\local\device\official-librga\libs\Linux\gcc-armhf-c\librga.a
+SHA256 fe469de56c3c3bbfeccefc27294b18d7efb68a29b3bfaa22f1dd835524bacd3e
+embedded build 1.10.6_[3]
+Class:                             ELF32
+Machine:                           ARM
+Archive: DT_NEEDED not applicable
+importbuffer_AHardwareBuffer not defined
+wrapbuffer_AHardwareBuffer not defined
+importbuffer_fd defined
+imsync defined
+releasebuffer_handle defined
+
+test-results\local\device\official-librga\libs\Linux\gcc-armhf-c\librga.so
+SHA256 d28052b70ad1fe03bb0bba7c85851befe38c6f7ea44866d8d6bed24b792e3aff
+embedded build 1.10.6_[3]
+Class:                             ELF32
+Machine:                           ARM
+0x00000001 (NEEDED)       Shared library: [libm.so.6]
+0x00000001 (NEEDED)       Shared library: [libpthread.so.0]
+0x00000001 (NEEDED)       Shared library: [libc.so.6]
+0x00000001 (NEEDED)       Shared library: [ld-linux-armhf.so.3]
+0x0000000e (SONAME)       Library soname: [librga.so]
+importbuffer_AHardwareBuffer not defined
+wrapbuffer_AHardwareBuffer not defined
+importbuffer_fd defined
+imsync defined
+releasebuffer_handle defined
+
+test-results\local\device\official-librga\libs\Linux\gcc-uclib-armhf\librga.a
+SHA256 12044939f4b38359ccf017cacb24426b1fcbda0ee068bf3eb5b9cf3b08821d98
+embedded build 1.10.6_[3]
+Class:                             ELF32
+Machine:                           ARM
+Archive: DT_NEEDED not applicable
+importbuffer_AHardwareBuffer not defined
+wrapbuffer_AHardwareBuffer not defined
+importbuffer_fd defined
+imsync defined
+releasebuffer_handle defined
+
+test-results\local\device\official-librga\libs\Linux\gcc-uclib-armhf\librga.so
+SHA256 7bfde5e08ee99a46d9a2003f040fea3d9be8fbe4d69b5ec035c5927aa0b421c6
+embedded build 1.10.6_[3]
+Class:                             ELF32
+Machine:                           ARM
+0x00000001 (NEEDED)       Shared library: [libstdc++.so.6]
+0x00000001 (NEEDED)       Shared library: [libgcc_s.so.1]
+0x00000001 (NEEDED)       Shared library: [libc.so.0]
+0x00000001 (NEEDED)       Shared library: [ld-uClibc.so.1]
+0x0000000e (SONAME)       Library soname: [librga.so]
+importbuffer_AHardwareBuffer not defined
+wrapbuffer_AHardwareBuffer not defined
+importbuffer_fd defined
+imsync defined
+releasebuffer_handle defined
+
+test-results\local\device\official-librga\libs\Linux\gcc-uclib-armhf-c\librga.a
+SHA256 810e0a88c72a9f29319c6164d5885f8e6bb4c35aa3518d4a2c6ce1a1042ef8b2
+embedded build 1.10.6_[3]
+Class:                             ELF32
+Machine:                           ARM
+Archive: DT_NEEDED not applicable
+importbuffer_AHardwareBuffer not defined
+wrapbuffer_AHardwareBuffer not defined
+importbuffer_fd defined
+imsync defined
+releasebuffer_handle defined
+
+test-results\local\device\official-librga\libs\Linux\gcc-uclib-armhf-c\librga.so
+SHA256 5345f98fc84a5c82481d68b9edf498e3832c02df171a08e93a55be2ba8364157
+embedded build 1.10.6_[3]
+Class:                             ELF32
+Machine:                           ARM
+0x00000001 (NEEDED)       Shared library: [libc.so.0]
+0x00000001 (NEEDED)       Shared library: [ld-uClibc.so.1]
+0x0000000e (SONAME)       Library soname: [librga.so]
+importbuffer_AHardwareBuffer not defined
+wrapbuffer_AHardwareBuffer not defined
+importbuffer_fd defined
+imsync defined
+releasebuffer_handle defined

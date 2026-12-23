@@ -68,7 +68,8 @@ public final class PlayerActivity extends Activity implements PlaybackEngine.Lis
 
         if (getIntent().getBooleanExtra("benchmark",false)) { mode=1; hidden=true; gridVisible=false; }
         FrameLayout root = new FrameLayout(this);
-        output = new WarpGLView(this, displayWidth, displayHeight, grid, metrics, getIntent().getStringExtra("video_input"),getIntent().getBooleanExtra("gpu_fence",false),getIntent().getBooleanExtra("texture_cache",false),
+        output = new WarpGLView(this, displayWidth, displayHeight, grid, metrics, getIntent().getStringExtra("video_input"),getIntent().getStringExtra("video_scale"),
+                getIntent().getBooleanExtra("benchmark",false)&&getIntent().getBooleanExtra("test_unqualified_surface",false),getIntent().getBooleanExtra("gpu_fence",false),getIntent().getBooleanExtra("texture_cache",false),
                 getIntent().getIntExtra("msaa",4),getIntent().getBooleanExtra("benchmark",false)&&getIntent().getBooleanExtra("mesh_bypass",false), (surface, closePrevious) -> runOnUiThread(() -> {
             long position = engine != null ? engine.getPosition() : 0;
             try { if (engine != null) release(); }

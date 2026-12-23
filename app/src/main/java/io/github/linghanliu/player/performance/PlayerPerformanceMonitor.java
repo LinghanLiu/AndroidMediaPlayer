@@ -59,6 +59,15 @@ public final class PlayerPerformanceMonitor implements AutoCloseable {
     public void sync(String name){if(enabled)sync=name;}
     public void ownedImages(int n){if(enabled)ownedImages=n;}
     public void egl(int samples,int buffers){if(enabled){eglSamples=samples;eglSampleBuffers=buffers;}}
+    private volatile String scaleMode="NONE",consumer="unavailable",imageSize="unavailable",crop="unavailable";
+    private volatile int bufferWidth,bufferHeight,bufferFormat,nativeStride;
+    private volatile String scaleStatus="unavailable",scaler="none";
+    public void scaler(String name,String status){scaler=name;scaleStatus=status;}
+    public void videoScale(String mode,int w,int h){scaleMode=mode;consumer=w+"x"+h;}
+    public void buffer(String image,int w,int h,int f,String c,int stride,String status){
+        imageSize=image;bufferWidth=w;bufferHeight=h;bufferFormat=f;crop=c;nativeStride=stride;
+        if(!"RGA".equals(scaleMode))scaleStatus=status;
+    }
     public void format(String info){if(enabled)format=info;}
     public void refresh(float hz){if(enabled)refresh=hz;}
     public void error(String e){if(enabled)error=e;}
@@ -77,6 +86,15 @@ public final class PlayerPerformanceMonitor implements AutoCloseable {
             row.put("engine",engine);row.put("decoder",decoder);row.put("source_format",format);
             row.put("ijk_engine_decode_fps",engineDecodeFps>=0?engineDecodeFps:"unavailable");
             row.put("ijk_engine_output_fps",engineOutputFps>=0?engineOutputFps:"unavailable");
+            row.put("scale_mode",scaleMode);row.put("consumer_requested_size",consumer);
+            row.put("image_size",imageSize);row.put("crop",crop);
+            row.put("hardware_buffer_width",bufferWidth>0?bufferWidth:"unavailable");
+            row.put("hardware_buffer_height",bufferHeight>0?bufferHeight:"unavailable");
+            row.put("hardware_buffer_format",bufferWidth>0?bufferFormat:"unavailable");
+            row.put("native_stride",nativeStride>0?nativeStride:"unavailable");
+            row.put("gpu_input_size",bufferWidth>0?bufferWidth+"x"+bufferHeight:"unavailable");
+            row.put("scale_status",scaleStatus);row.put("scaler",scaler);
+            row.put("rga_processing_ms","unavailable");
             row.put("input",input);row.put("sync",sync);row.put("last_latched_timestamp_ns",pts>0?pts:"unavailable");
             row.put("owned_images_not_queue_depth",ownedImages>=0?ownedImages:"unavailable");
             row.put("display_refresh_hz",refresh>0?refresh:"unavailable");

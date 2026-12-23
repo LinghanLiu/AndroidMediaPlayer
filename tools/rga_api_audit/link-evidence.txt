@@ -1,0 +1,53 @@
+official Android header compile exit=1
+FD positive control link exit=0
+AHB dynamic link exit=1
+AHB static link exit=1
+  Class:                             ELF64
+  Machine:                           AArch64
+                 U wrapbuffer_AHardwareBuffer(AHardwareBuffer*)
+                 U importbuffer_AHardwareBuffer(AHardwareBuffer*)
+-- /tmp/x98k-rga-audit/link/ahb-dynamic.log
+ld.lld: error: undefined symbol: importbuffer_AHardwareBuffer(AHardwareBuffer*)
+>>> referenced by probe.cpp
+>>>               /tmp/x98k-rga-audit/link/ahb.o:(audit_import)
+
+ld.lld: error: undefined symbol: wrapbuffer_AHardwareBuffer(AHardwareBuffer*)
+>>> referenced by probe.cpp
+>>>               /tmp/x98k-rga-audit/link/ahb.o:(audit_wrap)
+clang++: error: linker command failed with exit code 1 (use -v to see invocation)
+-- /tmp/x98k-rga-audit/link/ahb-static.log
+ld.lld: error: undefined symbol: importbuffer_AHardwareBuffer(AHardwareBuffer*)
+>>> referenced by probe.cpp
+>>>               /tmp/x98k-rga-audit/link/ahb.o:(audit_import)
+
+ld.lld: error: undefined symbol: wrapbuffer_AHardwareBuffer(AHardwareBuffer*)
+>>> referenced by probe.cpp
+>>>               /tmp/x98k-rga-audit/link/ahb.o:(audit_wrap)
+clang++: error: linker command failed with exit code 1 (use -v to see invocation)
+-- /tmp/x98k-rga-audit/link/fd.log
+-- /tmp/x98k-rga-audit/link/official-header.log
+In file included from /tmp/x98k-rga-audit/probe.cpp:13:
+/tmp/x98k-rga-audit/sdk/include/im2d_expand.h:27:10: fatal error: 'ui/GraphicBuffer.h' file not found
+   27 | #include <ui/GraphicBuffer.h>
+      |          ^~~~~~~~~~~~~~~~~~~~
+1 error generated.
+
+  Class:                             ELF64
+  Machine:                           AArch64
+  0x0000000000000001 (NEEDED)       Shared library: [libmediandk.so]
+  0x0000000000000001 (NEEDED)       Shared library: [libc++_shared.so]
+  0x0000000000000001 (NEEDED)       Shared library: [libm.so]
+  0x0000000000000001 (NEEDED)       Shared library: [libdl.so]
+  0x0000000000000001 (NEEDED)       Shared library: [libc.so]
+                 U AImage_getHardwareBuffer
+0000000000001660 T audit_aimage_handle
+            printf("check failed\n"); \
+        } \
+        __ret; \
+    })
+IM_C_API IM_STATUS imcheck_t(const rga_buffer_t src, const rga_buffer_t dst, const rga_buffer_t pat,
+                             const im_rect src_rect, const im_rect dst_rect, const im_rect pat_rect, const int mode_usage);
+/* Compatible with the legacy symbol */
+IM_C_API void rga_check_perpare(rga_buffer_t *src, rga_buffer_t *dst, rga_buffer_t *pat,
+                                im_rect *src_rect, im_rect *dst_rect, im_rect *pat_rect, int mode_usage);
+

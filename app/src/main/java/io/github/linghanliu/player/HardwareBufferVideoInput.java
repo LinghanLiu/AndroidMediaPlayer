@@ -10,9 +10,9 @@ import io.github.linghanliu.player.performance.PlayerPerformanceMonitor;
 final class HardwareBufferVideoInput implements VideoFrameSource {
     private final int texture;
     private final Rk3528VideoInput reader;
-    HardwareBufferVideoInput(int texture,Runnable onFrame,Runnable onRetry,boolean fences,boolean cache,PlayerPerformanceMonitor metrics) {
+    HardwareBufferVideoInput(int texture,Runnable onFrame,Runnable onRetry,boolean fences,boolean cache,int width,int height,String scale,PlayerPerformanceMonitor metrics) {
         this.texture=texture;
-        reader=new Rk3528VideoInput(onFrame,onRetry,fences,cache,metrics);
+        reader=new Rk3528VideoInput(onFrame,onRetry,fences,cache,width,height,scale,metrics);
         metrics.input(cache&&android.os.Build.VERSION.SDK_INT>=33&&BufferId.available()?"IMAGE_READER_TEXTURE_CACHE":"IMAGE_READER");
     }
     @Override public Surface surface(){return reader.surface();}

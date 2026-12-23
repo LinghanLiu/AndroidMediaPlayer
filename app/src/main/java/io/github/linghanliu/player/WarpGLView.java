@@ -53,6 +53,8 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private final AtomicBoolean frameAvailable = new AtomicBoolean();
     private VideoFrameSource input;
     private final boolean useImageReader, useFences, textureCache;
+    private final String requestedScale;
+    private final int consumerWidth,consumerHeight;
     private boolean hasVideoFrame;
     private final float[] textureMatrix = new float[16];
     private int bufferColumns=-1, bufferRows=-1;
@@ -66,7 +68,7 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private int triangleCount, lineVertexCount;
 
     WarpGLView(Context context, int displayWidth, int displayHeight, WarpGrid grid,
-               PlayerPerformanceMonitor metrics, String requestedInput, boolean useFences, boolean textureCache, int msaa, boolean bypass, SurfaceListener listener) {
+               PlayerPerformanceMonitor metrics, String requestedInput, String scale, boolean allowUnqualifiedSurface, boolean useFences, boolean textureCache, int msaa, boolean bypass, SurfaceListener listener) {
         super(context);
         this.displayWidth = displayWidth;
         this.displayHeight = displayHeight;
@@ -75,8 +77,28 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
         this.metrics = metrics;
         this.useFences=useFences;this.textureCache=textureCache;
         this.bypass=bypass; flatGrid=bypass?new WarpGrid(displayWidth,displayHeight,2,2):null;
-        useImageReader=Build.VERSION.SDK_INT>=29 && !"SURFACE_TEXTURE".equalsIgnoreCase(requestedInput)
-                && ("IMAGE_READER".equalsIgnoreCase(requestedInput)||Rk3528VideoInput.isRequired());
+        String candidate=scale==null?"NONE":scale.toUpperCase(java.util.Locale.ROOT);
+        if(!candidate.equals("NONE")&&!candidate.equals("MEDIACODEC_IMAGEREADER")
+            &&!candidate.equals("MEDIACODEC_SURFACE")&&!candidate.equals("RGA")){
+            android.util.Log.w("Downscale","Unknown mode "+candidate+"; using V2 baseline");candidate="NONE";
+        }
+        requestedScale=candidate;
+        boolean blockedSurface=Rk3528VideoInput.isRequired()&&!allowUnqualifiedSurface
+                && (candidate.equals("MEDIACODEC_SURFACE")||"SURFACE_TEXTURE".equalsIgnoreCase(requestedInput));
+        boolean sizeRequest=candidate.startsWith("MEDIACODEC_")&&Build.VERSION.SDK_INT>=29&&!blockedSurface;
+        consumerWidth=sizeRequest?1920:3840;
+        consumerHeight=sizeRequest?1080:2160;
+        useImageReader=blockedSurface || Build.VERSION.SDK_INT>=29 && !candidate.equals("MEDIACODEC_SURFACE")
+                && (candidate.equals("MEDIACODEC_IMAGEREADER")||candidate.equals("RGA")
+                ||(!"SURFACE_TEXTURE".equalsIgnoreCase(requestedInput)
+                && ("IMAGE_READER".equalsIgnoreCase(requestedInput)||Rk3528VideoInput.isRequired())));
+        metrics.videoScale(requestedScale,consumerWidth,consumerHeight);
+        if(blockedSurface) {
+            metrics.scaler("none","SurfaceTexture unqualified on RK3528: using ImageReader");
+            android.util.Log.w("Downscale","SurfaceTexture not qualified on this model; using ImageReader");
+        }
+        if(!candidate.equals("NONE")&&Build.VERSION.SDK_INT<29)
+            android.util.Log.w("Downscale","Requested mode requires API 29; using original input");
         setEGLContextClientVersion(2);
         setEGLConfigChooser(new AntialiasConfigChooser(msaa==0||msaa==2?msaa:4));
         setPreserveEGLContextOnPause(true);
@@ -115,8 +137,8 @@ final class WarpGLView extends GLSurfaceView implements GLSurfaceView.Renderer {
         VideoFrameSource previous=input;
         frameAvailable.set(false);
         if (useImageReader && Build.VERSION.SDK_INT >= 29) input=new HardwareBufferVideoInput(textureId,this::onVideoFrame,
-                ()->postDelayed(this::retryVideoFrame,4),useFences,textureCache,metrics);
-        else input=new SurfaceTextureVideoInput(textureId,3840,2160,this::onVideoFrame,metrics);
+                ()->postDelayed(this::retryVideoFrame,4),useFences,textureCache,consumerWidth,consumerHeight,requestedScale,metrics);
+        else input=new SurfaceTextureVideoInput(textureId,consumerWidth,consumerHeight,this::onVideoFrame,metrics);
         listener.onSurfaceReady(input.surface(),()->{if(previous!=null)previous.close();});
         hasVideoFrame = false;
         GLES20.glClearColor(0f, 0f, 0f, 1f);
