@@ -105,7 +105,7 @@ public final class PlayerActivity extends Activity {
     }
 
     private void showWebManagement() {
-        String[] alternatives={"Set or change the local account", "Import server PKCS#12 for HTTPS", "Start Windows localhost control", "Stop the web listener"};
+        String[] alternatives={"Set or change the local account", "Import server PKCS#12 for HTTPS", "Start Windows localhost control", "Stop the web listener", "Arm one localhost login timing", "Cancel localhost login timing"};
         new AlertDialog.Builder(this).setTitle("Web management")
             .setItems(alternatives,(dialog,which) -> {
                 if(which==0) showAccountSetup();
@@ -118,7 +118,13 @@ public final class PlayerActivity extends Activity {
                         lan.startLocalTest(status::setText);
                     })
                     .setNegativeButton("Cancel",null).show();
-                else lan.disable(status::setText);
+                else if(which==3) lan.disable(status::setText);
+                else if(which==4) new AlertDialog.Builder(this)
+                    .setTitle("One-time Windows localhost login timing")
+                    .setMessage("Arm only in an agreed test window. The next eligible normal login on localhost is measured once; only stage times and result code are sent to Android logs. Do not sign in from a different tab until the test finishes.")
+                    .setPositiveButton("Arm one timing sample",(d,w) -> lan.armLocalAuthTiming(status::setText))
+                    .setNegativeButton("Cancel",null).show();
+                else if(which==5) lan.cancelLocalAuthTiming(status::setText);
             }).setNegativeButton("Close",null).show();
     }
 

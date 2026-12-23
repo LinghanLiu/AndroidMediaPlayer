@@ -109,10 +109,16 @@ public final class Routes {
         public final String method, path, query, peer, scheme;
         public final long contentLength;
         public final InputStream body;
+        final AuthDiagnostics.Context authDiagnostics;
         private final Map<String,String> headers = new HashMap<>();
         /** Peer and scheme come from actual connection; never forwarded request headers. -1 = unknown length. */
         public Request(String method, String path, String query, String peer, String scheme,
                        Map<String,String> headers, long contentLength, InputStream body) {
+            this(method,path,query,peer,scheme,headers,contentLength,body,null);
+        }
+        Request(String method,String path,String query,String peer,String scheme,Map<String,String> headers,
+                long contentLength,InputStream body,AuthDiagnostics.Context authDiagnostics) {
+            this.authDiagnostics=authDiagnostics;
             this.method=method; this.path=path; this.query=query; this.peer=peer; this.scheme=scheme;
             this.body=body; this.contentLength=contentLength;
             for (Map.Entry<String,String> h : headers.entrySet()) this.headers.put(h.getKey().toLowerCase(Locale.ROOT), h.getValue());
@@ -335,19 +341,22 @@ public final class Routes {
             Response response=new Response(204,null,new byte[0]);
             response.headers.put("Set-Cookie",COOKIE+"=; Max-Age=0"+suffix); return response;
         }
-        JsonObject credentials=readObject(r,4096);
+        AuthDiagnostics.Trace trace=r.authDiagnostics==null?null:r.authDiagnostics.claim();
+        JsonObject credentials=readObject(r,4096,trace);
         if(credentials.size()!=2 || !credentials.has("username") || !credentials.has("password"))
             throw bad("Expected username and password.");
         String username=credential(credentials,"username",64);
         char[] password=credential(credentials,"password",128).toCharArray();
         String id;
+        long cookieAt=0;
         try {
             // Run one costly derivation at a time without holding the session lock.
             if(!loginWorker.tryAcquire())throw fail(503,"auth_busy","Sign-in is temporarily busy.");
             try {
                 boolean valid;
-                try{valid=cfg.account.verify(username,password);}
+                try{valid=cfg.account.verify(username,password,trace);}
                 catch(GeneralSecurityException e){throw fail(503,"auth_unavailable","Sign-in is temporarily unavailable.");}
+                if(trace!=null && valid)cookieAt=System.nanoTime();
                 synchronized(this) {
                     long now=millis();
                     if(!valid)throw fail(401,"invalid_credentials","Username or password is incorrect.");
@@ -363,6 +372,7 @@ public final class Routes {
         } finally { Arrays.fill(password,'\0'); }
         Response response=json(200,Collections.singletonMap("authenticated",true));
         response.headers.put("Set-Cookie",COOKIE+"="+id+"; Max-Age="+(cfg.sessionTtlMs/1000)+suffix);
+        if(trace!=null)trace.end(AuthDiagnostics.Phase.SESSION_COOKIE,cookieAt);
         return response;
     }
     private static String credential(JsonObject o,String key,int max) throws Failure {
@@ -531,18 +541,24 @@ public final class Routes {
     }
 
     private static JsonObject readObject(Request r) throws Failure, IOException {
-        return readObject(r,JSON_LIMIT);
+        return readObject(r,JSON_LIMIT,null);
     }
-    private static JsonObject readObject(Request r,int limit) throws Failure, IOException {
+    private static JsonObject readObject(Request r,int limit,AuthDiagnostics.Trace trace) throws Failure, IOException {
         requireType(r,"application/json");
         if(r.contentLength>limit) throw fail(413,"body_too_large","JSON exceeds the body limit.");
         ByteArrayOutputStream out=new ByteArrayOutputStream();
         byte[] b=new byte[4096]; int n;
-        while((n=r.body.read(b))!=-1) {
-            if(out.size()+n>limit) throw fail(413,"body_too_large","JSON exceeds the body limit.");
-            out.write(b,0,n);
+        long bodyAt=trace==null?0:System.nanoTime();
+        try {
+            while((n=r.body.read(b))!=-1) {
+                if(out.size()+n>limit) throw fail(413,"body_too_large","JSON exceeds the body limit.");
+                out.write(b,0,n);
+            }
+            if(r.contentLength>=0 && out.size()!=r.contentLength) throw bad("Incomplete JSON body.");
+        } finally {
+            if(trace!=null)trace.end(AuthDiagnostics.Phase.SOCKET_BODY,bodyAt);
         }
-        if(r.contentLength>=0 && out.size()!=r.contentLength) throw bad("Incomplete JSON body.");
+        long parseAt=trace==null?0:System.nanoTime();
         try {
             String s=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(out.toByteArray())).toString();
             JsonReader reader=new JsonReader(new StringReader(s)); reader.setStrictness(Strictness.STRICT);
@@ -550,6 +566,7 @@ public final class Routes {
             if(reader.peek()!=JsonToken.END_DOCUMENT || !value.isJsonObject()) throw bad("Expected a JSON object.");
             return value.getAsJsonObject();
         } catch (IOException | IllegalStateException | NumberFormatException e) { throw bad("Invalid JSON."); }
+        finally { if(trace!=null)trace.end(AuthDiagnostics.Phase.JSON_PARSE,parseAt); }
     }
     private static JsonElement readElement(JsonReader in,int depth) throws IOException, Failure {
         if(depth>12) throw bad("JSON nesting is too deep.");
