@@ -28,6 +28,7 @@ public final class PlayerActivity extends Activity {
     private static final int PICK_TLS = 1402;
     private PlaybackController playback;
     private V1SurfacePreview preview;
+    private V1Crossfade crossfade;
     private V1HttpHost lan;
     private TextView status;
     private View blankLayer;
@@ -75,6 +76,9 @@ public final class PlayerActivity extends Activity {
         stoppedCurtain.setBackgroundColor(Color.BLACK);
         stoppedCurtain.setVisibility(View.GONE);
         root.addView(stoppedCurtain,new FrameLayout.LayoutParams(-1,-1));
+        crossfade=new V1Crossfade(this,surface,stillSurface,preview,stoppedCurtain);
+        root.addView(crossfade.plane,new FrameLayout.LayoutParams(-1,-1));
+        playback.setSwitchEffects(crossfade);
         blankLayer=new View(this);
         blankLayer.setBackgroundColor(Color.BLACK);
         blankLayer.setVisibility(View.GONE);
@@ -91,7 +95,7 @@ public final class PlayerActivity extends Activity {
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(0xc0000000);
         status.setPadding(16, 8, 16, 8);
-        status.setText("V1 C12 · Web control is off · Select a local sample");
+        status.setText("V1 C16 · Web control is off · Select a local sample");
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout row=new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
@@ -125,6 +129,7 @@ public final class PlayerActivity extends Activity {
                 // Never reveal a still-cached screen during preparation or an audio-only run.
                 stoppedCurtain.setVisibility(View.GONE);
             }
+            crossfade.observe(event);
             if (event.type == PlaybackController.EventType.ACCEPTED) return;
             String loopStatus=event.snapshot.requestedLoop == PlaybackController.LoopMode.CONTINUOUS
                 && event.snapshot.effectiveLoop == PlaybackController.LoopMode.STANDARD
@@ -328,14 +333,17 @@ public final class PlayerActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if(preview!=null) preview.setForeground(true);
+        if(crossfade!=null) crossfade.setForeground(true);
     }
 
     @Override protected void onPause() {
+        if(crossfade!=null) crossfade.setForeground(false);
         if(preview!=null) preview.setForeground(false);
         super.onPause();
     }
 
     @Override protected void onDestroy() {
+        if(crossfade!=null) crossfade.close();
         if(preview!=null) preview.close();
         if (lan != null) lan.close();
         if (playback != null) playback.close();

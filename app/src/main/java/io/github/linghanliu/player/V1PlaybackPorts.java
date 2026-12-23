@@ -248,6 +248,9 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         }
         MediaPlaylistStore.Item item=item(s.playlist,transition.targetId);
         if(item==null) throw new IOException("Unresolved playlist entry");
+        MediaPlaylistStore.Item previous=item(s.playlist,committedEntry);
+        boolean different=previous==null || !previous.mediaId.equals(item.mediaId);
+        boolean animate=different && transition.action==PlaylistPolicy.Action.START;
         boolean image=false;
         for(PlaylistPolicy.Entry e:conf.entries) if(e.id.equals(item.entryId)) {
             image=e.media==PlaylistPolicy.Media.STILL_IMAGE;break;
@@ -264,7 +267,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                 } catch(IOException | RuntimeException invalid) {
                     held.close();throw invalid;
                 }
-            });
+            },animate);
             if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);
             return;
         }
@@ -275,7 +278,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             adHoc=false; activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND; targetEntry=item.entryId; pendingVisit=true; consumeHistoryFrom=transition.consumeHistoryFrom;
             failureStatus=null;
             applyDisplay(s);
-            lastPlaybackId=playback.playOwned(lease.file.getAbsolutePath(),loopFor(s,item.entryId),lease);
+            lastPlaybackId=playback.playOwned(lease.file.getAbsolutePath(),loopFor(s,item.entryId),lease,animate);
             submitted=true;
             if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);
         } finally {
