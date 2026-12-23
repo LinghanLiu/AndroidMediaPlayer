@@ -157,7 +157,7 @@ public final class MediaPlaylistStore {
 
     public static final class UploadException extends IOException {
         private static final long serialVersionUID = 1L;
-        public enum Reason { TOO_LARGE, QUOTA, LENGTH_MISMATCH, EMPTY, INVALID_IMAGE }
+        public enum Reason { TOO_LARGE, QUOTA, LENGTH_MISMATCH, EMPTY, INVALID_IMAGE, IMAGE_DIMENSIONS_EXCEEDED }
         public final Reason reason;
         private UploadException(Reason reason) {
             super(reason.name());
@@ -266,6 +266,8 @@ public final class MediaPlaylistStore {
                         if (dimensions == null) throw new IOException("No decoded image");
                         width = dimensions.width;
                         height = dimensions.height;
+                    } catch (ImagePayload.DimensionsExceeded oversized) {
+                        throw new UploadException(UploadException.Reason.IMAGE_DIMENSIONS_EXCEEDED, oversized);
                     } catch (IOException | RuntimeException invalidImage) {
                         throw new UploadException(UploadException.Reason.INVALID_IMAGE, invalidImage);
                     }

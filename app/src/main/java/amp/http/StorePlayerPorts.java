@@ -77,7 +77,17 @@ public final class StorePlayerPorts implements Routes.Ports {
             switch(e.reason) {
                 case TOO_LARGE: throw new Routes.Failure(413,"upload_too_large","Upload exceeds the media store limit.");
                 case QUOTA: throw new Routes.Failure(507,"media_quota","Media store quota is exhausted.");
-                case INVALID_IMAGE: throw new Routes.Failure(415,"invalid_image","Use a supported, decodable PNG or JPEG image.");
+                case IMAGE_DIMENSIONS_EXCEEDED:
+                    ImagePayload.DimensionsExceeded bounds=(ImagePayload.DimensionsExceeded)e.getCause();
+                    boolean axis = bounds.width>ImagePayload.MAX_AXIS || bounds.height>ImagePayload.MAX_AXIS;
+                    boolean area = (long)bounds.width*bounds.height>ImagePayload.MAX_PIXELS;
+                    String limit = axis && area ? "单边尺寸和总像素均超限" : axis ? "单边尺寸超限" : "总像素超限";
+                    throw new Routes.Failure(422,"image_dimensions_exceeded",
+                        "图片尺寸 "+bounds.width+" × "+bounds.height+" 像素，"+limit+"。宽、高各不能超过 "+
+                        ImagePayload.MAX_AXIS+" 像素，总像素不能超过 "+ImagePayload.MAX_PIXELS+
+                        "。请缩小图片或拆成多张再上传。");
+                case INVALID_IMAGE: throw new Routes.Failure(415,"invalid_image",
+                    "无法解码图片。文件可能已损坏、截断，或实际内容不是支持的静态 PNG/JPEG。请重新导出后上传。");
                 default: throw new Routes.Failure(400,"invalid_upload","File is empty or its length did not match.");
             }
         } catch(Routes.UploadLimit | EOFException e) { throw e; }

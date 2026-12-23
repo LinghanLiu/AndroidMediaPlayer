@@ -1,0 +1,27 @@
+{
+  "apk_metadata": "D:\\Unity\\Project\\AndroidMediaPlayer-v1-http-c14\\build\\integration\\AndroidMediaPlayer-V1-c14-image-failure-6ee02d958ea4.apk",
+  "apk_sha256": "6ee02d958ea4223651a71ae562d27cd03f6268867adb597567ffda23311b574c",
+  "apk_bytes": 5787392,
+  "prior_sha256": "f82a9f12f70879645d4733ee5ae8993143fc3683ac66b9310b508bd094c5a321",
+  "changed_members": {
+    "AndroidManifest.xml": "8a2f59e5efb84bc9614869adb7fe24b0a295fd229162c79540049eb1b995e77d",
+    "classes3.dex": "21c182c3ffa030ac40f5f3fdbb878df7390b035b3fdff72f45688f11b925812d",
+    "classes4.dex": "372185994fd463ede95e3e4351d3621d897b1d56fdade33408b7dd1bf64fe15c",
+    "classes5.dex": "2d63b528c92b6dc5ef3d0d33d65349ee08c785e6aad4f613b617d1c890443333"
+  },
+  "unchanged_assets": {
+    "assets/control.css": "a019c8b2ca225c9d1952b91105b7872c94965db7796423233ff70cf5e4caebe7",
+    "assets/control.js": "bcbeb62a85dbdcf3d5243a858d19ad449146c3b2ec4fddb767b6688980a5bb70",
+    "assets/index.html": "be0f297aae5e7d63cdddef618fa64b82bb016980b8d2017468808d5eda41e028",
+    "assets/library.html": "f48b4521fcc7f254e024ff5177404f6742260bd36be0dbf27ff2dc9080c869d5",
+    "assets/licenses/openssl-3.5.10.txt": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+    "assets/playlist.html": "f48b4521fcc7f254e024ff5177404f6742260bd36be0dbf27ff2dc9080c869d5"
+  },
+  "unchanged_libraries": {
+    "lib/arm64-v8a/libamp_password_native.so": "bf1680731c59f08e862f4d8955f5ec799b67a4f30d34587701cd5e2eac6662a2",
+    "lib/arm64-v8a/libijkffmpeg.so": "976267bf96679ecf94b5da9fa95dcf7f0fb53790eec72ed607d19c1e8c94bd19",
+    "lib/arm64-v8a/libijkplayer.so": "e2e744b8eb86fa089160da6ba7ca6e5a80d599778968ab4abf7240a6f7a3c048",
+    "lib/arm64-v8a/libijksdl.so": "3323672b187ec20364f35fc27268d4cb4cfddb6fb6379100645e4417e735604d"
+  },
+  "installed": false
+}

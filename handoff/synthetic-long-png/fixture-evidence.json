@@ -1,0 +1,22 @@
+{
+  "01-superlong-2790x14834.png": {
+    "bytes": 159895,
+    "SHA256": "f10ac737a7f5e0ee36927911893854013e183e80a2b60a730b49b6faaae11ff4"
+  },
+  "03-reduced-1500x7975.png": {
+    "bytes": 54973,
+    "SHA256": "337b032a57d39690bfec41305b8dafd03ced1d483e8e7735f3325d645a0a18ad"
+  },
+  "02-truncated-valid-dimensions.png": {
+    "bytes": 36,
+    "SHA256": "8f6aeeef9910616a3eb3b9de04f40b60c1ee15364ca2286a98a1ce416b032a0b"
+  },
+  "05-overlong-corrupt-crc.png": {
+    "bytes": 159895,
+    "SHA256": "beab77f6b4fe2f8ed3434dfc48eb008940721ccb4fef41396fb37041c04dd017"
+  },
+  "04-area-only-5000x4000.png": {
+    "bytes": 68771,
+    "SHA256": "ea31ca3826de62cd167a571a91c9dd8187a8583e5d6744831da8d77ba29b13b6"
+  }
+}

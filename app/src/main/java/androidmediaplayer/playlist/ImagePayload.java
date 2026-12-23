@@ -13,12 +13,23 @@ public final class ImagePayload {
         Dimensions decode(File stagedFile, Format identifiedFormat) throws IOException;
     }
 
+    /** A positive source size that exceeds the same fixed bounds, not a generic decode error. */
+    public static final class DimensionsExceeded extends IOException {
+        private static final long serialVersionUID = 1L;
+        public final int width, height;
+        private DimensionsExceeded(int width, int height) {
+            super("Image dimensions exceed allowed decoding bounds");
+            this.width = width;
+            this.height = height;
+        }
+    }
+
     public static final class Dimensions {
         public final int width, height;
         public Dimensions(int width, int height) throws IOException {
-            if (width <= 0 || height <= 0 || width > MAX_AXIS || height > MAX_AXIS
-                    || (long) width * height > MAX_PIXELS) {
-                throw new IOException("Image dimensions exceed allowed decoding bounds");
+            if (width <= 0 || height <= 0) throw new IOException("Invalid image dimensions");
+            if (width > MAX_AXIS || height > MAX_AXIS || (long) width * height > MAX_PIXELS) {
+                throw new DimensionsExceeded(width, height);
             }
             this.width = width;
             this.height = height;
@@ -53,6 +64,7 @@ public final class ImagePayload {
 
     private static void inspectPng(RandomAccessFile input, long size) throws IOException {
         boolean seenHeader = false, seenData = false;
+        DimensionsExceeded oversized = null;
         byte[] buffer = new byte[16 * 1024];
         while (input.getFilePointer() + 12 <= size) {
             long length = input.readInt() & 0xffffffffL;
@@ -65,7 +77,11 @@ public final class ImagePayload {
             if (!seenHeader && (type != 0x49484452 || length != 13)) throw new IOException("Missing PNG IHDR");
             if (type == 0x49484452) {
                 if (seenHeader || length != 13) throw new IOException("Invalid PNG IHDR");
-                new Dimensions(input.readInt(), input.readInt());
+                int width=input.readInt(), height=input.readInt();
+                try { new Dimensions(width, height); }
+                catch(DimensionsExceeded positiveOversize) { oversized=positiveOversize; }
+                // Verify the bounded PNG container before reporting a size from
+                // an otherwise corrupt or truncated header. No pixel decode here.
                 input.seek(start);
                 seenHeader = true;
             }
@@ -83,6 +99,7 @@ public final class ImagePayload {
                 if (!seenData || length != 0 || input.getFilePointer() != size) {
                     throw new IOException("Invalid PNG terminator");
                 }
+                if(oversized!=null) throw oversized;
                 return;
             }
         }
