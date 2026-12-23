@@ -76,9 +76,7 @@ public final class PlayerActivity extends Activity {
         stoppedCurtain.setBackgroundColor(Color.BLACK);
         stoppedCurtain.setVisibility(View.GONE);
         root.addView(stoppedCurtain,new FrameLayout.LayoutParams(-1,-1));
-        V1MediaReveal mediaReveal=new V1MediaReveal(this);
-        root.addView(mediaReveal,new FrameLayout.LayoutParams(-1,-1));
-        crossfade=new V1Crossfade(this,stillSurface,preview,stoppedCurtain,mediaReveal);
+        crossfade=new V1Crossfade(this,stillSurface,preview,stoppedCurtain);
         root.addView(crossfade.plane,new FrameLayout.LayoutParams(-1,-1));
         playback.setSwitchEffects(crossfade);
         blankLayer=new View(this);
@@ -97,7 +95,7 @@ public final class PlayerActivity extends Activity {
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(0xc0000000);
         status.setPadding(16, 8, 16, 8);
-        status.setText("V1 C20.4 · Web control is off · Select a local sample");
+        status.setText("V1 C20 · Web control is off · Select a local sample");
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout row=new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
