@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 
 /** C06 custom credentials and an explicit one-peer LAN configuration. No cross-package migration. */
 final class V1LanConfig {
-    static final int PORT=8083;
+    static final int PORT=8443;
     static final long MAX_UPLOAD_BYTES=1024L * 1024 * 1024;
     static final long STORAGE_QUOTA_BYTES=4L * MAX_UPLOAD_BYTES;
     private static final String PREFS="v1_c03_management_private";
@@ -208,6 +208,7 @@ final class V1LanConfig {
         catch (UnknownHostException impossible) { throw new AssertionError(impossible); }
     }
 }
+
 
 
 

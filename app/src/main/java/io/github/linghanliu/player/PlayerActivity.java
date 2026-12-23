@@ -97,7 +97,7 @@ public final class PlayerActivity extends Activity {
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(0xc0000000);
         status.setPadding(16, 8, 16, 8);
-        status.setText("V1 C21.1 · Web control is off · Select a local sample");
+        status.setText("V1 C21.2 Dev · Web control is off · Select a local sample");
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout row=new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
@@ -121,6 +121,7 @@ public final class PlayerActivity extends Activity {
         blankLayer.setOnClickListener(v -> playback.setBlank(false));
         setContentView(root);
         choose.requestFocus();
+        lan.startPrivateIpFixture(status::setText);
 
         playback.addListener(event -> {
             blankLayer.setVisibility(event.snapshot.blank ? View.VISIBLE : View.GONE);

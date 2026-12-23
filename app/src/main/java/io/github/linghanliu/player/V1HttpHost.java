@@ -162,6 +162,37 @@ final class V1HttpHost implements AutoCloseable {
         }
     }
 
+    /** Isolated disposable APK only; exact private fixture paths and network scope, not in player builds. */
+    void startPrivateIpFixture(Feedback feedback) {
+        if(closed || !"io.github.linghanliu.player.v1iphttpslab".equals(context.getPackageName())) return;
+        background.execute(() -> {
+            final File folder=context.getNoBackupFilesDir();
+            final File key=new File(folder,"ip-lab-key.der"),leaf=new File(folder,"ip-lab-leaf.pem"),ca=new File(folder,"ip-lab-ca.pem");
+            if(!key.isFile() || !leaf.isFile() || !ca.isFile()) return;
+            try {
+                PasswordAccount account=V1LanConfig.readLanAccount(context);
+                V1LanConfig config=V1LanConfig.create("192.168.77.11","192.168.77.100",account,true);
+                V1TlsCredential.Endpoint identity=V1TlsCredential.fromIpLabFixture(key,leaf,ca,"192.168.77.11",config.binding);
+                if(closed) return;
+                ensurePorts();
+                String origin=identity.origin(V1LanConfig.PORT);
+                String permitted=config.peer.getHostAddress();
+                Routes.Config configuration=new Routes.Config(Collections.singleton(origin),
+                    permitted::equals,config.account,V1LanConfig.MAX_UPLOAD_BYTES,1,60L*60*1000);
+                closeServer();
+                server=new LanHttpServer(new Routes(ports,configuration),
+                    config.binding,V1LanConfig.PORT,4,10_000,300_000,identity.factory);
+                if(closed) { closeServer(); return; }
+                android.util.Log.i("AmpIpTlsLab","Direct HTTPS fixture listening");
+                report(feedback,"Isolated HTTPS fixture active");
+            } catch(Exception failed) {
+                closeServer();
+                android.util.Log.i("AmpIpTlsLab","Fixture unavailable: "+failed.getClass().getSimpleName()+" "+failed.getMessage());
+                report(feedback,"Isolated HTTPS fixture unavailable");
+            }
+        });
+    }
+
     void disable(Feedback feedback) {
         if(closed) return;
         background.execute(() -> {

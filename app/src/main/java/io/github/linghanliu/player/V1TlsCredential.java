@@ -81,6 +81,50 @@ final class V1TlsCredential {
         } finally { Arrays.fill(password,'\0'); }
     }
 
+    /** Isolated lab only: validates the existing certificate rules without the broken PKCS#12 container provider. */
+    static Endpoint fromIpLabFixture(java.io.File keyFile,java.io.File leafFile,java.io.File caFile,String originHost,InetAddress binding)
+            throws IOException,GeneralSecurityException {
+        String host=canonicalHost(originHost);
+        if(!host.equals(binding.getHostAddress())) throw new GeneralSecurityException("Mismatched IP fixture binding.");
+        byte[] encoded=java.nio.file.Files.readAllBytes(keyFile.toPath());
+        final PrivateKey key;
+        try {
+            key=java.security.KeyFactory.getInstance("RSA").generatePrivate(new java.security.spec.PKCS8EncodedKeySpec(encoded));
+        } finally {
+            Arrays.fill(encoded,(byte)0);
+            java.nio.file.Files.deleteIfExists(keyFile.toPath());
+        }
+        java.security.cert.CertificateFactory certificates=java.security.cert.CertificateFactory.getInstance("X.509");
+        final X509Certificate[] chain;
+        try(InputStream leaf=new java.io.FileInputStream(leafFile); InputStream ca=new java.io.FileInputStream(caFile)) {
+            chain=new X509Certificate[]{(X509Certificate)certificates.generateCertificate(leaf),
+                (X509Certificate)certificates.generateCertificate(ca)};
+        }
+        validateChain(chain);
+        if(!hasExactSan(chain[0],host,true)) throw new GeneralSecurityException("Missing exact IP SAN.");
+        if(!((java.security.interfaces.RSAKey)chain[0].getPublicKey()).getModulus().equals(
+                ((java.security.interfaces.RSAKey)key).getModulus()))
+            throw new GeneralSecurityException("The fixture private key does not belong to the server certificate.");
+        javax.net.ssl.X509ExtendedKeyManager km=new javax.net.ssl.X509ExtendedKeyManager() {
+            @Override public String[] getServerAliases(String type,java.security.Principal[] issuers) {
+                return "RSA".equals(type)?new String[]{"fixture"}:null;
+            }
+            @Override public String chooseServerAlias(String type,java.security.Principal[] issuers,java.net.Socket socket) {
+                return "RSA".equals(type)?"fixture":null;
+            }
+            @Override public String chooseEngineServerAlias(String type,java.security.Principal[] issuers,javax.net.ssl.SSLEngine engine) {
+                return "RSA".equals(type)?"fixture":null;
+            }
+            @Override public X509Certificate[] getCertificateChain(String alias) { return "fixture".equals(alias)?chain.clone():null; }
+            @Override public PrivateKey getPrivateKey(String alias) { return "fixture".equals(alias)?key:null; }
+            @Override public String[] getClientAliases(String type,java.security.Principal[] issuers) { return null; }
+            @Override public String chooseClientAlias(String[] types,java.security.Principal[] issuers,java.net.Socket socket) { return null; }
+        };
+        SSLContext ssl=SSLContext.getInstance("TLS");
+        ssl.init(new javax.net.ssl.KeyManager[]{km},null,null);
+        return new Endpoint(host,new ModernServerSockets(ssl.getServerSocketFactory()));
+    }
+
     private static String canonicalHost(String value) {
         if(value==null || !value.equals(value.trim()) || value.length()>253)
             throw new IllegalArgumentException("Enter a host name without scheme, spaces or port.");
