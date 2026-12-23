@@ -77,9 +77,12 @@ public final class PasswordAccount {
 
     /** Same derivation path for wrong usernames and wrong passwords of valid shape. */
     boolean verify(String username, char[] password) throws GeneralSecurityException {
+        return verify(username,password,null);
+    }
+    boolean verify(String username, char[] password,AuthDiagnostics.Trace trace) throws GeneralSecurityException {
         if(username==null || !USER.matcher(username).matches() ||
                 !validPassword(password,localFactory?1:12))return false;
-        byte[] candidate=derive(password,salt,iterations);
+        byte[] candidate=derive(password,salt,iterations,trace);
         try {
             return MessageDigest.isEqual(verifier,candidate) & MessageDigest.isEqual(usernameField,usernameField(username));
         } finally { Arrays.fill(candidate,(byte)0); }
@@ -98,9 +101,28 @@ public final class PasswordAccount {
         return Arrays.copyOf(username.getBytes(StandardCharsets.US_ASCII),64);
     }
     private static byte[] derive(char[] password,byte[] salt,int iterations)throws GeneralSecurityException {
+        return derive(password,salt,iterations,null);
+    }
+    private static byte[] derive(char[] password,byte[] salt,int iterations,AuthDiagnostics.Trace trace)
+            throws GeneralSecurityException {
         PBEKeySpec spec=new PBEKeySpec(password,salt,iterations,KEY_BYTES*8);
         try {
-            byte[] bytes=SecretKeyFactory.getInstance(ALGORITHM).generateSecret(spec).getEncoded();
+            long lookupAt=trace==null?0:System.nanoTime();
+            SecretKeyFactory factory;
+            try { factory=SecretKeyFactory.getInstance(ALGORITHM); }
+            finally { if(trace!=null)trace.end(AuthDiagnostics.Phase.PROVIDER_LOOKUP,lookupAt); }
+            byte[] bytes;
+            long cpuAt=trace==null?-1:trace.nowCpu();
+            long deriveAt=trace==null?0:System.nanoTime();
+            try { bytes=factory.generateSecret(spec).getEncoded(); }
+            finally {
+                if(trace!=null){
+                    trace.end(AuthDiagnostics.Phase.DERIVE,deriveAt);
+                    trace.cpuEnd(cpuAt);
+                }
+            }
+            // Read provider identity only AFTER successful derivation, to avoid changing provider fallback semantics.
+            if(trace!=null)trace.provider(factory.getProvider().getName());
             if(bytes==null || bytes.length!=KEY_BYTES)throw new GeneralSecurityException("Unexpected verifier length.");
             return bytes;
         } finally { spec.clearPassword(); }
