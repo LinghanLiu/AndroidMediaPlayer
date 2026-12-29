@@ -27,6 +27,7 @@ public final class Routes {
     private final Ports ports;
     private final Config cfg;
     private final Semaphore uploads;
+    private final Semaphore previewStreams = new Semaphore(2);
     private long lastPreviewRequest;
     private boolean previewRequested;
     private final Semaphore loginWorker = new Semaphore(1);
@@ -34,12 +35,32 @@ public final class Routes {
     private static final long MAX_ACTIVE_SESSION_MS = 8L * 60 * 60 * 1000;
     private final Map<String, Session> sessions = new LinkedHashMap<>();
     private final LongSupplier sessionClock;
+    private File sessionFile;
+
+    public Routes(Ports ports, Config cfg, File sessionFile) throws IOException {
+        this(ports,cfg);
+        this.sessionFile=sessionFile;
+        if(sessionFile.isFile()) for(String id:java.nio.file.Files.readAllLines(sessionFile.toPath(),StandardCharsets.US_ASCII)) {
+            if(id.matches("[0-9a-f]{64}") && sessions.size()<32) sessions.put(id,new Session(0,cfg.sessionTtlMs));
+        }
+    }
+
+    private synchronized void saveSessions() throws IOException {
+        if(sessionFile==null)return;
+        File staging=new File(sessionFile.getPath()+".tmp");
+        try(FileOutputStream out=new FileOutputStream(staging)) {
+            for(String id:sessions.keySet())out.write((id+"\n").getBytes(StandardCharsets.US_ASCII));
+            out.getFD().sync();
+        }
+        java.nio.file.Files.move(staging.toPath(),sessionFile.toPath(),
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    }
     private static final class Session {
         final long absoluteDeadline;
         long idleDeadline;
         Session(long now, long idleMs) {
-            absoluteDeadline = now + Math.max(idleMs, MAX_ACTIVE_SESSION_MS);
-            idleDeadline = now + idleMs;
+            absoluteDeadline = Long.MAX_VALUE;
+            idleDeadline = Long.MAX_VALUE;
         }
     }
 
@@ -55,6 +76,22 @@ public final class Routes {
     }
 
     /** Store owns atomic compare-and-set and quotas. Player owns ordering and snapshots. */
+    public static final class MediaStream implements AutoCloseable {
+        public final File file;
+        public final String contentType;
+        private final AutoCloseable lease;
+        public MediaStream(File file, String contentType, AutoCloseable lease) {
+            this.file = file;
+            this.contentType = contentType;
+            this.lease = lease;
+        }
+        @Override public void close() {
+            if (lease != null) {
+                try { lease.close(); } catch (Exception ignored) { }
+            }
+        }
+    }
+
     public interface Ports {
         State state() throws Failure;
         List<Media> media() throws Failure;
@@ -63,13 +100,137 @@ public final class Routes {
         Playlist playlist() throws Failure;
         Playlist replacePlaylist(long expectedRevision, List<Entry> entries) throws Failure;
         PlayerSettings playerSettings() throws Failure;
+        default PlayerSettings replacePlayerSettings(long expectedRevision, String repeatMode, Map<String,String> customNext,
+                                             Integer imageDurationMs, String displayMode, Integer transitionDurationMs,
+                                             Boolean autoPlay) throws Failure {
+            return replacePlayerSettings(expectedRevision, repeatMode, customNext, imageDurationMs, displayMode, transitionDurationMs);
+        }
         PlayerSettings replacePlayerSettings(long expectedRevision, String repeatMode, Map<String,String> customNext,
                                              Integer imageDurationMs, String displayMode, Integer transitionDurationMs) throws Failure;
         Storage storage() throws Failure;
         void deleteMedia(String id) throws Failure;
+        default MediaStream openMediaStream(String id) throws Failure {
+            throw new Failure(404, "not_found", "Media stream is unavailable.");
+        }
         /** Capture trigger, not a synchronous wait. Actual media generation is owned by the player. */
         default void requestPreview() throws Failure {}
         default PreviewFrame previewFrame() throws Failure { return null; }
+        default JsonObject syncStatus() throws Failure { return null; }
+        default JsonObject updateSync(String role, int groupId, String masterHost) throws Failure {
+            throw new Failure(501, "sync_unavailable", "Multi-box sync is unavailable.");
+        }
+        default JsonObject ndiStatus() throws Failure {
+            throw new Failure(501, "ndi_unavailable", "NDI discovery is unavailable.");
+        }
+        default JsonObject ndiScan() throws Failure {
+            throw new Failure(501, "ndi_unavailable", "NDI discovery is unavailable.");
+        }
+        default JsonObject ndiBind(String ndiName, String name, String host, int port) throws Failure {
+            throw new Failure(501, "ndi_unavailable", "NDI discovery is unavailable.");
+        }
+        default JsonObject ndiUnbind(String id) throws Failure {
+            throw new Failure(501, "ndi_unavailable", "NDI discovery is unavailable.");
+        }
+        default void ndiPlay(String ndiName, String host, int port) throws Failure {
+            throw new Failure(501, "ndi_unavailable", "NDI playback is unavailable.");
+        }
+        default Media addNdiMedia(String displayName, String ndiName, String host, int port) throws Failure {
+            throw new Failure(501, "ndi_unavailable", "NDI library integration is unavailable.");
+        }
+        default Media createWelcome(String displayName, JsonObject config) throws Failure {
+            throw new Failure(501, "welcome_unavailable", "Welcome banner programs are unavailable.");
+        }
+        default JsonObject getWelcome(String mediaId) throws Failure {
+            throw new Failure(501, "welcome_unavailable", "Welcome banner programs are unavailable.");
+        }
+        default Media updateWelcome(String mediaId, String displayName, JsonObject config) throws Failure {
+            throw new Failure(501, "welcome_unavailable", "Welcome banner programs are unavailable.");
+        }
+        default JsonObject castStatus() throws Failure {
+            throw new Failure(501, "cast_unavailable", "Screen cast is unavailable.");
+        }
+        default JsonObject castUpdate(String deviceName, Boolean airplayEnabled, Boolean miracastEnabled, Boolean dlnaEnabled) throws Failure {
+            throw new Failure(501, "cast_unavailable", "Screen cast is unavailable.");
+        }
+        default JsonObject castStop() throws Failure {
+            throw new Failure(501, "cast_unavailable", "Screen cast is unavailable.");
+        }
+        default JsonObject clusterDevices() throws Failure {
+            throw new Failure(501, "cluster_unavailable", "LAN discovery is unavailable.");
+        }
+        default JsonObject clusterScan() throws Failure {
+            throw new Failure(501, "cluster_unavailable", "LAN discovery is unavailable.");
+        }
+        default JsonObject networkStatus() throws Failure {
+            throw new Failure(501, "network_unavailable", "Network manager is unavailable.");
+        }
+        default JsonObject networkUpdateAp(Boolean enabled, Boolean autoEnabled, String ssid, String password) throws Failure {
+            throw new Failure(501, "network_unavailable", "Network manager is unavailable.");
+        }
+        default JsonObject networkWifiScan() throws Failure {
+            throw new Failure(501, "network_unavailable", "Network manager is unavailable.");
+        }
+        default JsonObject networkWifiConnect(String ssid, String security, String password) throws Failure {
+            throw new Failure(501, "network_unavailable", "Network manager is unavailable.");
+        }
+        default JsonObject systemHealth() throws Failure {
+            throw new Failure(501, "system_unavailable", "System health is unavailable.");
+        }
+        default JsonObject systemExportConfig() throws Failure {
+            throw new Failure(501, "system_unavailable", "Config export is unavailable.");
+        }
+        default JsonObject systemImportConfig(JsonObject bundle) throws Failure {
+            throw new Failure(501, "system_unavailable", "Config import is unavailable.");
+        }
+        default long systemEstimateFullBackupBytes() throws Failure { return 0L; }
+        default void systemExportFullBackup(OutputStream out) throws IOException, Failure {
+            throw new Failure(501, "system_unavailable", "Full backup is unavailable.");
+        }
+        default JsonObject systemRestoreBackup(long length, InputStream body) throws IOException, Failure {
+            throw new Failure(501, "system_unavailable", "Backup restore is unavailable.");
+        }
+        default JsonObject systemReset() throws Failure {
+            throw new Failure(501, "system_unavailable", "Factory reset is unavailable.");
+        }
+        default JsonObject systemUpgradeApk(long length, InputStream body) throws IOException, Failure {
+            throw new Failure(501, "system_unavailable", "OTA upgrade is unavailable.");
+        }
+        default JsonObject systemReboot() throws Failure {
+            throw new Failure(501, "system_unavailable", "Remote reboot is unavailable.");
+        }
+        default JsonObject projectionStatus(String peerHost) throws Failure {
+            throw new Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionUpdate(String peerHost, JsonObject patch) throws Failure {
+            throw new Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionReset(String peerHost) throws Failure {
+            throw new Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionUploadScalable(String peerHost, String filename, long length, InputStream body) throws IOException, Failure {
+            throw new Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionClearScalable(String peerHost) throws Failure {
+            throw new Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionUploadMask(String peerHost, String filename, long length, InputStream body) throws IOException, Failure {
+            throw new Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionClearMask(String peerHost) throws Failure {
+            throw new Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default void projectionExportFile(String peerHost, OutputStream out) throws IOException, Failure {
+            throw new Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionCluster() throws Failure {
+            throw new Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionGroupLayout(JsonObject req) throws Failure {
+            throw new Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionGroupAction(JsonObject req) throws Failure {
+            throw new Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
         long submit(Command command) throws Failure;
         JsonObject commandResult(long commandId) throws Failure;
         /** Map only known bundle resources; do not treat path as a disk path. */
@@ -88,13 +249,13 @@ public final class Routes {
                       long maxUploadBytes, int concurrentUploads, long sessionTtlMs) {
             this(origins,permittedPeer,account,maxUploadBytes,concurrentUploads,sessionTtlMs,null);
         }
-        /** For an isolated one-peer fixture using disposable credentials only. Never configure this for real users. */
+        /** HTTP account login; * permits any client without an IP setup step. */
         public Config(Set<String> origins, Predicate<String> permittedPeer, PasswordAccount account,
                       long maxUploadBytes, int concurrentUploads, long sessionTtlMs, String cleartextTestPeer) {
             if(origins.isEmpty() || maxUploadBytes <= 0 || concurrentUploads < 1 ||
                     sessionTtlMs < 1000 || sessionTtlMs > 86400000L)
                 throw new IllegalArgumentException("explicit LAN origins, account and bounded limits required");
-            if(cleartextTestPeer!=null && !cleartextTestPeer.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}|[a-fA-F0-9]*:[a-fA-F0-9:]+"))
+            if(cleartextTestPeer!=null && !"*".equals(cleartextTestPeer) && !cleartextTestPeer.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}|[a-fA-F0-9]*:[a-fA-F0-9:]+"))
                 throw new IllegalArgumentException("plaintext fixture requires one exact peer IP");
             int http=0;
             for(String origin : origins) {
@@ -102,7 +263,7 @@ public final class Routes {
                     throw new IllegalArgumentException("invalid origin");
                 if(origin.startsWith("http://"))http++;
             }
-            if(http>0 && (cleartextTestPeer==null || origins.size()!=1))
+            if(http>0 && (cleartextTestPeer==null || (!"*".equals(cleartextTestPeer) && origins.size()!=1)))
                 throw new IllegalArgumentException("plaintext allowed only for one explicitly configured test origin and peer");
             if(http==0 && cleartextTestPeer!=null)
                 throw new IllegalArgumentException("plaintext fixture requires a matching HTTP origin");
@@ -138,12 +299,22 @@ public final class Routes {
         }
         public String header(String name) { return headers.get(name.toLowerCase(Locale.ROOT)); }
     }
+    public interface StreamWriter {
+        void write(OutputStream out) throws IOException;
+    }
     public static final class Response {
         public final int status;
         public final byte[] body;
+        public final StreamWriter stream;
         public final Map<String,String> headers = new LinkedHashMap<>();
         public Response(int status, String type, byte[] body) {
-            this.status=status; this.body=body;
+            this(status,type,body,null);
+        }
+        public Response(int status, String type, StreamWriter stream) {
+            this(status,type,new byte[0],stream);
+        }
+        private Response(int status, String type, byte[] body, StreamWriter stream) {
+            this.status=status; this.body=body; this.stream=stream;
             if (type != null) headers.put("Content-Type", type);
             headers.put("Cache-Control", "no-store");
             headers.put("X-Content-Type-Options", "nosniff");
@@ -157,20 +328,36 @@ public final class Routes {
         public Failure(int status, String code, String details) { super(details); this.status=status; this.code=code; }
     }
     public static final class State {
-        public final String status, entryId, mode, repeatMode, mediaKind;
+        public final String status, entryId, mode, repeatMode, mediaKind, videoDecoder;
         public final long positionMs, durationMs, stateSeq, playlistRevision;
         public final int volume;
         public final boolean blank;
+        public final Double outputFps, decodeFps;
+        public final Integer displayWidth, displayHeight;
         public State(String status, String entryId, long positionMs, long durationMs, int volume,
                      String mode, long stateSeq, long playlistRevision, boolean blank) {
-            this(status,entryId,positionMs,durationMs,volume,mode,stateSeq,playlistRevision,blank,null);
+            this(status,entryId,positionMs,durationMs,volume,mode,stateSeq,playlistRevision,blank,null,null,null,null,null,null);
         }
         public State(String status, String entryId, long positionMs, long durationMs, int volume,
                      String mode, long stateSeq, long playlistRevision, boolean blank, String mediaKind) {
+            this(status,entryId,positionMs,durationMs,volume,mode,stateSeq,playlistRevision,blank,mediaKind,null,null,null,null,null);
+        }
+        public State(String status, String entryId, long positionMs, long durationMs, int volume,
+                     String mode, long stateSeq, long playlistRevision, boolean blank, String mediaKind,
+                     Double outputFps, Double decodeFps, String videoDecoder) {
+            this(status,entryId,positionMs,durationMs,volume,mode,stateSeq,playlistRevision,blank,mediaKind,outputFps,decodeFps,videoDecoder,null,null);
+        }
+        public State(String status, String entryId, long positionMs, long durationMs, int volume,
+                     String mode, long stateSeq, long playlistRevision, boolean blank, String mediaKind,
+                     Double outputFps, Double decodeFps, String videoDecoder,
+                     Integer displayWidth, Integer displayHeight) {
             this.mediaKind=checkedMediaKind(mediaKind);
             this.status=status; this.entryId=entryId; this.mode=mode; this.repeatMode=mode; this.positionMs=positionMs;
             this.durationMs=durationMs; this.volume=volume; this.stateSeq=stateSeq;
             this.playlistRevision=playlistRevision; this.blank=blank;
+            this.outputFps=outputFps; this.decodeFps=decodeFps;
+            this.videoDecoder=videoDecoder!=null && !videoDecoder.isEmpty() ? videoDecoder : null;
+            this.displayWidth=displayWidth; this.displayHeight=displayHeight;
         }
     }
     public static final class Entry {
@@ -182,14 +369,18 @@ public final class Routes {
     }
     public static final class Media {
         public final String id, name, mediaKind;
-        public final long size;
+        public final long size, modifiedAtMs;
         // Verifies full wire consumption without advertising it as managed disk usage.
         private final transient long receivedUploadBytes;
         public Media(String id, String name, long size) {this(id,name,size,null);}
-        public Media(String id, String name, long size, String mediaKind) {this(id,name,size,mediaKind,size);}
+        public Media(String id, String name, long size, String mediaKind) {this(id,name,size,mediaKind,size,0L);}
         Media(String id, String name, long size, String mediaKind, long receivedUploadBytes) {
+            this(id,name,size,mediaKind,receivedUploadBytes,0L);
+        }
+        public Media(String id, String name, long size, String mediaKind, long receivedUploadBytes, long modifiedAtMs) {
             this.id=id;this.name=name;this.size=size;this.mediaKind=checkedMediaKind(mediaKind);
             this.receivedUploadBytes=receivedUploadBytes;
+            this.modifiedAtMs=modifiedAtMs;
         }
     }
     public static final class Playlist {
@@ -204,18 +395,23 @@ public final class Routes {
         public final String repeatMode, displayMode;
         public final Map<String,String> customNext;
         public final int imageDurationMs,transitionDurationMs;
+        public final boolean autoPlay;
         public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext) {
             this(revision,repeatMode,customNext,IMAGE_DURATION_DEFAULT_MS);
         }
         public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext,int imageDurationMs) {
-            this(revision,repeatMode,customNext,imageDurationMs,"source");
+            this(revision,repeatMode,customNext,imageDurationMs,"window");
         }
         public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext,int imageDurationMs,String displayMode) {
-            this(revision,repeatMode,customNext,imageDurationMs,displayMode,DevicePlayerSettingsStore.DEFAULT_TRANSITION_DURATION_MS);
+            this(revision,repeatMode,customNext,imageDurationMs,displayMode,DevicePlayerSettingsStore.DEFAULT_TRANSITION_DURATION_MS,DevicePlayerSettingsStore.DEFAULT_AUTO_PLAY);
         }
         public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext,int imageDurationMs,String displayMode,int transitionDurationMs) {
+            this(revision,repeatMode,customNext,imageDurationMs,displayMode,transitionDurationMs,DevicePlayerSettingsStore.DEFAULT_AUTO_PLAY);
+        }
+        public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext,int imageDurationMs,String displayMode,int transitionDurationMs,boolean autoPlay) {
             if(!DevicePlayerSettingsStore.validTransitionDuration(transitionDurationMs)) throw new IllegalArgumentException("invalid transition duration");
             this.transitionDurationMs=transitionDurationMs;
+            this.autoPlay=autoPlay;
             if(imageDurationMs<IMAGE_DURATION_MIN_MS || imageDurationMs>IMAGE_DURATION_MAX_MS)
                 throw new IllegalArgumentException("invalid image duration");
             if(!DISPLAY_MODES.contains(displayMode)) throw new IllegalArgumentException("invalid display mode");
@@ -253,7 +449,7 @@ public final class Routes {
         }
     }
     private static String checkedMediaKind(String kind){
-        if(kind!=null && !"video".equals(kind) && !"image".equals(kind) && !"audio".equals(kind))
+        if(kind!=null && !"video".equals(kind) && !"image".equals(kind) && !"audio".equals(kind) && !"ndi".equals(kind) && !"welcome".equals(kind))
             throw new IllegalArgumentException("unknown media kind");
         return kind;
     }
@@ -281,8 +477,8 @@ public final class Routes {
 
     private Response route(Request r) throws Failure, IOException {
         String origin = r.scheme + "://" + r.header("Host");
-        if(!supportsScheme(r.scheme) || ("http".equals(r.scheme) && !cfg.cleartextTestPeer.equals(r.peer)))
-            throw fail(403,"transport_denied","Management credentials require HTTPS.");
+        if(!supportsScheme(r.scheme) || ("http".equals(r.scheme) && !"*".equals(cfg.cleartextTestPeer) && !cfg.cleartextTestPeer.equals(r.peer)))
+            throw fail(403,"transport_denied","Use the configured HTTP management address.");
         if (!cfg.permittedPeer.test(r.peer) || !cfg.origins.contains(origin)) throw fail(403,"lan_denied","Management access denied.");
         String browserOrigin = r.header("Origin");
         if (browserOrigin != null && !origin.equals(browserOrigin)) throw fail(403,"origin_denied","Request must be same origin.");
@@ -315,22 +511,155 @@ public final class Routes {
             if (!renewSession(id)) throw signInRequired();
             return new Response(204,null,new byte[0]);
         }
-        Response response = playerRequest(r,resource);
+        Response response = playerRequest(r,resource,id);
         if (!"GET".equals(r.method) && response.status >= 200 && response.status < 300)
             renewSession(id);  // Successful control only; a long request never revives a signed-out session.
         return response;
     }
 
-    private Response playerRequest(Request r, String resource) throws Failure, IOException {
+    private Response playerRequest(Request r, String resource, String sessionId) throws Failure, IOException {
         if(resource.startsWith("/media/") && !"/media/uploads".equals(resource)) {
-            String mediaId=resource.substring("/media/".length());
-            if(!mediaId.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+            String rest=resource.substring("/media/".length());
+            if(rest.endsWith("/stream")) {
+                String mediaId=rest.substring(0, rest.length() - "/stream".length());
+                if(!mediaId.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+                    throw fail(404,"not_found","Media resource not found.");
+                if(!"GET".equals(r.method)) return method("GET");
+                return mediaStream(r, mediaId);
+            }
+            if(!rest.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
                 throw fail(404,"not_found","Media resource not found.");
             if(!"DELETE".equals(r.method)) return method("DELETE");
-            ports.deleteMedia(mediaId);
+            ports.deleteMedia(rest);
             return new Response(204,null,new byte[0]);
         }
+        if(resource.startsWith("/welcome/")) {
+            String mediaId=resource.substring("/welcome/".length());
+            if(!mediaId.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+                throw fail(404,"not_found","Welcome program not found.");
+            if("GET".equals(r.method)) return json(200, ports.getWelcome(mediaId));
+            if("PUT".equals(r.method)) return welcomePut(r, mediaId);
+            return method("GET, PUT");
+        }
+        if(resource.startsWith("/ndi/bindings/")) {
+            String bindId=resource.substring("/ndi/bindings/".length());
+            if(!bindId.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+                throw fail(404,"not_found","NDI binding not found.");
+            if(!"DELETE".equals(r.method)) return method("DELETE");
+            return json(200, ports.ndiUnbind(bindId));
+        }
         switch (resource) {
+            case "/cast":
+                if(!"GET".equals(r.method)) return method("GET");
+                return json(200, ports.castStatus());
+            case "/cast/config":
+                if(!"POST".equals(r.method)) return method("POST");
+                return castConfigPost(r);
+            case "/cast/stop":
+                if(!"POST".equals(r.method)) return method("POST");
+                return json(200, ports.castStop());
+            case "/cluster/devices":
+                if(!"GET".equals(r.method)) return method("GET");
+                return json(200, ports.clusterDevices());
+            case "/cluster/scan":
+                if(!"POST".equals(r.method)) return method("POST");
+                return json(200, ports.clusterScan());
+            case "/network/status":
+                if(!"GET".equals(r.method)) return method("GET");
+                return json(200, ports.networkStatus());
+            case "/network/ap":
+                if(!"POST".equals(r.method)) return method("POST");
+                return networkApPost(r);
+            case "/network/wifi/scan":
+                if(!"GET".equals(r.method)) return method("GET");
+                return json(200, ports.networkWifiScan());
+            case "/network/wifi/connect":
+                if(!"POST".equals(r.method)) return method("POST");
+                return networkWifiConnectPost(r);
+            case "/system/health":
+                if(!"GET".equals(r.method)) return method("GET");
+                return json(200, ports.systemHealth());
+            case "/system/config/export":
+                if(!"GET".equals(r.method)) return method("GET");
+                Response exp = json(200, ports.systemExportConfig());
+                exp.headers.put("Content-Disposition", "attachment; filename=\"zhibo-config.json\"");
+                return exp;
+            case "/system/config/import":
+                if(!"POST".equals(r.method)) return method("POST");
+                return json(200, ports.systemImportConfig(readObject(r, 256 * 1024)));
+            case "/system/backup/full":
+                if(!"GET".equals(r.method)) return method("GET");
+                long estBytes = ports.systemEstimateFullBackupBytes();
+                Response fullZip = new Response(200, "application/zip", out -> {
+                    try { ports.systemExportFullBackup(out); }
+                    catch (Failure f) { throw new IOException(f.getMessage()); }
+                });
+                fullZip.headers.put("Content-Disposition", "attachment; filename=\"zhibo-full-backup.zip\"");
+                if (estBytes > 0) fullZip.headers.put("X-Estimated-Bytes", Long.toString(estBytes));
+                return fullZip;
+            case "/system/restore":
+                if(!"POST".equals(r.method)) return method("POST");
+                return systemRestorePost(r);
+            case "/system/reset":
+                if(!"POST".equals(r.method)) return method("POST");
+                return json(200, ports.systemReset());
+            case "/system/upgrade":
+                if(!"POST".equals(r.method)) return method("POST");
+                return systemUpgradePost(r);
+            case "/system/reboot":
+                if(!"POST".equals(r.method)) return method("POST");
+                return json(202, ports.systemReboot());
+            case "/projection":
+                if("GET".equals(r.method)) return json(200, ports.projectionStatus(queryParam(r.query, "host")));
+                if("PUT".equals(r.method) || "POST".equals(r.method)) return json(200, ports.projectionUpdate(queryParam(r.query, "host"), readObject(r, 128 * 1024)));
+                return method("GET, PUT");
+            case "/projection/reset":
+                if(!"POST".equals(r.method)) return method("POST");
+                return json(200, ports.projectionReset(queryParam(r.query, "host")));
+            case "/projection/scalable":
+                if("POST".equals(r.method)) return projectionScalablePost(r);
+                if("DELETE".equals(r.method)) return json(200, ports.projectionClearScalable(queryParam(r.query, "host")));
+                return method("POST, DELETE");
+            case "/projection/mask":
+                if("POST".equals(r.method)) return projectionMaskPost(r);
+                if("DELETE".equals(r.method)) return json(200, ports.projectionClearMask(queryParam(r.query, "host")));
+                return method("POST, DELETE");
+            case "/projection/export":
+                if(!"GET".equals(r.method)) return method("GET");
+                String expHost = queryParam(r.query, "host");
+                Response projExp = new Response(200, "text/plain; charset=UTF-8", out -> {
+                    try { ports.projectionExportFile(expHost, out); }
+                    catch (Failure f) { throw new IOException(f.getMessage()); }
+                });
+                projExp.headers.put("Content-Disposition", "attachment; filename=\"zhibo-projection-1920x1080.txt\"");
+                return projExp;
+            case "/projection/cluster":
+                if(!"GET".equals(r.method)) return method("GET");
+                return json(200, ports.projectionCluster());
+            case "/projection/group/layout":
+                if(!"POST".equals(r.method)) return method("POST");
+                return json(200, ports.projectionGroupLayout(readObject(r, 64 * 1024)));
+            case "/projection/group/action":
+                if(!"POST".equals(r.method)) return method("POST");
+                return json(200, ports.projectionGroupAction(readObject(r, 64 * 1024)));
+            case "/welcome":
+                if(!"POST".equals(r.method)) return method("POST");
+                return welcomePost(r);
+            case "/ndi":
+                if(!"GET".equals(r.method)) return method("GET");
+                return json(200, ports.ndiStatus());
+            case "/ndi/scan":
+                if(!"POST".equals(r.method)) return method("POST");
+                return json(200, ports.ndiScan());
+            case "/ndi/bindings":
+                if(!"POST".equals(r.method)) return method("POST");
+                return ndiBindPost(r);
+            case "/ndi/play":
+                if(!"POST".equals(r.method)) return method("POST");
+                return ndiPlayPost(r);
+            case "/ndi/to-library":
+                if(!"POST".equals(r.method)) return method("POST");
+                return ndiToLibraryPost(r);
             case "/player-settings":
                 if("GET".equals(r.method)) return playerSettingsResponse(ports.playerSettings());
                 if("PUT".equals(r.method)) return playerSettingsPut(r);
@@ -341,6 +670,9 @@ public final class Routes {
             case "/preview.jpg":
                 if(!"GET".equals(r.method)) return method("GET");
                 return preview();
+            case "/preview.mjpeg":
+                if(!"GET".equals(r.method)) return method("GET");
+                return previewStream(sessionId);
             case "/state":
                 if (!"GET".equals(r.method)) return method("GET");
                 return json(200, ports.state());
@@ -357,6 +689,14 @@ public final class Routes {
                     return playlistResponse(p);
                 }
                 if ("PUT".equals(r.method)) return playlistPut(r);
+                return method("GET, PUT");
+            case "/sync":
+                if ("GET".equals(r.method)) {
+                    JsonObject sync = ports.syncStatus();
+                    if (sync == null) throw fail(503, "sync_unavailable", "Multi-box sync is unavailable.");
+                    return json(200, sync);
+                }
+                if ("PUT".equals(r.method)) return syncPut(r);
                 return method("GET, PUT");
             case "/playback":
                 if ("GET".equals(r.method)) {
@@ -379,7 +719,7 @@ public final class Routes {
         if (!origin.equals(r.header("Origin"))) throw fail(403,"origin_required","Sign-in and sign-out require a same-origin request.");
         String suffix="; Path=/api/v1; HttpOnly; SameSite=Strict" + ("https".equals(r.scheme) ? "; Secure" : "");
         if ("DELETE".equals(r.method)) {
-            synchronized(this) { sessions.remove(cookie(r)); }
+            synchronized(this) { sessions.remove(cookie(r)); saveSessions(); }
             Response response=new Response(204,null,new byte[0]);
             response.headers.put("Set-Cookie",COOKIE+"=; Max-Age=0"+suffix); return response;
         }
@@ -405,14 +745,13 @@ public final class Routes {
                     byte[] bytes=new byte[32]; random.nextBytes(bytes);
                     StringBuilder hex=new StringBuilder(64);
                     for(byte b:bytes){hex.append(Character.forDigit((b >> 4)&15,16));hex.append(Character.forDigit(b&15,16));}
-                    id=hex.toString(); sessions.put(id,new Session(now,cfg.sessionTtlMs));
+                    id=hex.toString(); sessions.put(id,new Session(now,cfg.sessionTtlMs)); saveSessions();
                 }
             } finally { loginWorker.release(); }
         } finally { Arrays.fill(password,'\0'); }
         Response response=json(200,Collections.singletonMap("authenticated",true));
-        // Cookie lifetime tracks the hard bound, while the server independently rejects idle sessions.
-        // Renewals never replace the cookie (no response-order race with logout or another sign-in).
-        response.headers.put("Set-Cookie",COOKIE+"="+id+"; Max-Age="+(Math.max(cfg.sessionTtlMs,MAX_ACTIVE_SESSION_MS)/1000)+suffix);
+        // Remember this browser across page loads and service/device restarts, until explicit logout.
+        response.headers.put("Set-Cookie",COOKIE+"="+id+"; Max-Age="+(365L*24*60*60)+suffix);
         return response;
     }
     private static String credential(JsonObject o,String key,int max) throws Failure {
@@ -435,7 +774,7 @@ public final class Routes {
         purge(now);
         Session session=id==null ? null : sessions.get(id);
         if (session==null) return false;
-        session.idleDeadline = Math.min(session.absoluteDeadline, now + cfg.sessionTtlMs);
+        session.idleDeadline = Long.MAX_VALUE;
         return true;
     }
     private void purge(long now) {
@@ -507,6 +846,187 @@ public final class Routes {
         }
     }
 
+    private Response ndiBindPost(Request r) throws Failure, IOException {
+        JsonObject input = readObject(r);
+        String ndiName = string(input, "ndiName", 160);
+        String name = input.has("name") && !input.get("name").isJsonNull() ? string(input, "name", 120) : ndiName;
+        String host = input.has("host") && !input.get("host").isJsonNull() ? string(input, "host", 80) : "";
+        int port = 0;
+        if (input.has("port") && !input.get("port").isJsonNull()) {
+            long p = integer(input, "port");
+            if (p < 0 || p > 65535) throw bad("Invalid NDI port.");
+            port = (int) p;
+        }
+        return json(200, ports.ndiBind(ndiName, name, host, port));
+    }
+
+    private Response ndiPlayPost(Request r) throws Failure, IOException {
+        JsonObject input = readObject(r);
+        String ndiName = string(input, "ndiName", 160);
+        String host = input.has("host") && !input.get("host").isJsonNull() ? string(input, "host", 80) : "";
+        int port = 0;
+        if (input.has("port") && !input.get("port").isJsonNull()) {
+            long p = integer(input, "port");
+            if (p < 0 || p > 65535) throw bad("Invalid NDI port.");
+            port = (int) p;
+        }
+        ports.ndiPlay(ndiName, host, port);
+        return json(202, Collections.singletonMap("accepted", true));
+    }
+
+    private Response syncPut(Request r) throws Failure, IOException {
+        JsonObject input = readObject(r, 4096);
+        String role = string(input, "role", 16);
+        if (!"standalone".equals(role) && !"master".equals(role) && !"slave".equals(role))
+            throw bad("role must be standalone, master, or slave.");
+        long g = integer(input, "groupId");
+        if (g < 1 || g > 99) throw bad("groupId must be between 1 and 99.");
+        String masterHost = "";
+        if (input.has("masterHost") && !input.get("masterHost").isJsonNull()) {
+            JsonElement mh = input.get("masterHost");
+            if (!mh.isJsonPrimitive() || !mh.getAsJsonPrimitive().isString()) throw bad("Invalid masterHost.");
+            masterHost = mh.getAsString().trim();
+            if (masterHost.length() > 64) throw bad("masterHost is too long.");
+        }
+        return json(200, ports.updateSync(role, (int) g, masterHost));
+    }
+
+    private Response castConfigPost(Request r) throws Failure, IOException {
+        JsonObject input = readObject(r);
+        String name = input.has("deviceName") && input.get("deviceName").isJsonPrimitive()
+            ? input.get("deviceName").getAsString().trim() : null;
+        Boolean ap = input.has("airplayEnabled") && input.get("airplayEnabled").isJsonPrimitive()
+            ? input.get("airplayEnabled").getAsBoolean() : null;
+        Boolean mc = input.has("miracastEnabled") && input.get("miracastEnabled").isJsonPrimitive()
+            ? input.get("miracastEnabled").getAsBoolean() : null;
+        Boolean dl = input.has("dlnaEnabled") && input.get("dlnaEnabled").isJsonPrimitive()
+            ? input.get("dlnaEnabled").getAsBoolean() : null;
+        return json(200, ports.castUpdate(name, ap, mc, dl));
+    }
+
+    private Response networkApPost(Request r) throws Failure, IOException {
+        JsonObject input = readObject(r);
+        Boolean enabled = input.has("enabled") && input.get("enabled").isJsonPrimitive()
+            ? input.get("enabled").getAsBoolean() : null;
+        Boolean auto = input.has("autoEnabled") && input.get("autoEnabled").isJsonPrimitive()
+            ? input.get("autoEnabled").getAsBoolean() : null;
+        String ssid = input.has("ssid") && input.get("ssid").isJsonPrimitive()
+            ? input.get("ssid").getAsString().trim() : null;
+        String password = input.has("password") && input.get("password").isJsonPrimitive()
+            ? input.get("password").getAsString().trim() : null;
+        return json(200, ports.networkUpdateAp(enabled, auto, ssid, password));
+    }
+
+    private Response networkWifiConnectPost(Request r) throws Failure, IOException {
+        JsonObject input = readObject(r);
+        String ssid = string(input, "ssid", 64).trim();
+        if (ssid.isEmpty()) throw bad("Wi-Fi SSID is required.");
+        String security = input.has("security") && input.get("security").isJsonPrimitive()
+            ? input.get("security").getAsString().trim() : "WPA";
+        String password = input.has("password") && input.get("password").isJsonPrimitive()
+            ? input.get("password").getAsString() : "";
+        return json(200, ports.networkWifiConnect(ssid, security, password));
+    }
+
+    private Response systemUpgradePost(Request r) throws Failure, IOException {
+        if (r.contentLength <= 0) throw bad("Expected non-empty APK body.");
+        if (!uploads.tryAcquire()) throw fail(503, "upgrade_busy", "Another upload is already in progress.");
+        try {
+            return json(202, ports.systemUpgradeApk(r.contentLength, r.body));
+        } finally {
+            uploads.release();
+        }
+    }
+
+    private Response systemRestorePost(Request r) throws Failure, IOException {
+        if (r.contentLength <= 0) throw bad("Expected non-empty backup file.");
+        if (!uploads.tryAcquire()) throw fail(503, "restore_busy", "Another upload is already in progress.");
+        try {
+            return json(200, ports.systemRestoreBackup(r.contentLength, r.body));
+        } finally {
+            uploads.release();
+        }
+    }
+
+    private static String queryParam(String query, String key) {
+        if (query == null || query.isEmpty()) return null;
+        String prefix = key + "=";
+        for (String pair : query.split("&")) {
+            if (pair.startsWith(prefix)) {
+                try {
+                    String decoded = java.net.URLDecoder.decode(pair.substring(prefix.length()), "UTF-8").trim();
+                    if (!decoded.isEmpty()) return decoded;
+                } catch (IllegalArgumentException | java.io.UnsupportedEncodingException ignored) { }
+            }
+        }
+        return null;
+    }
+
+    private Response projectionScalablePost(Request r) throws Failure, IOException {
+        if (r.contentLength <= 0) throw bad("请上传非空的融合配置文件。");
+        if (r.contentLength > 160L * 1024L * 1024L) throw fail(413, "too_large", "融合配置文件过大（上限 160 MB）。");
+        if (!uploads.tryAcquire()) throw fail(503, "upload_busy", "当前已有上传任务正在处理，请稍后再试。");
+        String fileName = queryParam(r.query, "name");
+        if (fileName == null || fileName.isEmpty()) fileName = "scalable.ol";
+        String peerHost = queryParam(r.query, "host");
+        try {
+            return json(200, ports.projectionUploadScalable(peerHost, fileName, r.contentLength, r.body));
+        } finally {
+            uploads.release();
+        }
+    }
+
+    private Response projectionMaskPost(Request r) throws Failure, IOException {
+        if (r.contentLength <= 0) throw bad("请上传非空的遮罩图片。");
+        if (r.contentLength > 32L * 1024L * 1024L) throw fail(413, "too_large", "遮罩图片过大（上限 32 MB）。");
+        if (!uploads.tryAcquire()) throw fail(503, "upload_busy", "当前已有上传任务正在处理，请稍后再试。");
+        String fileName = queryParam(r.query, "name");
+        if (fileName == null || fileName.isEmpty()) fileName = "mask.png";
+        String peerHost = queryParam(r.query, "host");
+        try {
+            return json(200, ports.projectionUploadMask(peerHost, fileName, r.contentLength, r.body));
+        } finally {
+            uploads.release();
+        }
+    }
+
+    private Response welcomePost(Request r) throws Failure, IOException {
+        JsonObject input = readObject(r, 256 * 1024);
+        String name = string(input, "name", 200).trim();
+        if (name.isEmpty()) throw bad("Expected welcome program name.");
+        JsonElement cfgEl = input.get("config");
+        if (cfgEl == null || !cfgEl.isJsonObject()) throw bad("Expected welcome config object.");
+        return json(201, ports.createWelcome(name, cfgEl.getAsJsonObject()));
+    }
+
+    private Response welcomePut(Request r, String mediaId) throws Failure, IOException {
+        JsonObject input = readObject(r, 256 * 1024);
+        String name = string(input, "name", 200).trim();
+        if (name.isEmpty()) throw bad("Expected welcome program name.");
+        JsonElement cfgEl = input.get("config");
+        if (cfgEl == null || !cfgEl.isJsonObject()) throw bad("Expected welcome config object.");
+        return json(200, ports.updateWelcome(mediaId, name, cfgEl.getAsJsonObject()));
+    }
+
+    private Response ndiToLibraryPost(Request r) throws Failure, IOException {
+        JsonObject input = readObject(r);
+        String ndiName = input.has("ndiName") && input.get("ndiName").isJsonPrimitive()
+            ? input.get("ndiName").getAsString().trim() : "";
+        String displayName = input.has("name") && input.get("name").isJsonPrimitive()
+            ? input.get("name").getAsString().trim() : "";
+        String host = input.has("host") && input.get("host").isJsonPrimitive()
+            ? input.get("host").getAsString().trim() : "";
+        int port = 0;
+        if (input.has("port") && input.get("port").isJsonPrimitive() && input.get("port").getAsJsonPrimitive().isNumber()) {
+            long p = integer(input, "port");
+            if (p > 0 && p <= 65535) port = (int) p;
+        }
+        if (ndiName.isEmpty() && host.isEmpty()) throw bad("Expected ndiName or host.");
+        if (displayName.isEmpty()) displayName = ndiName.isEmpty() ? ("NDI " + host) : ndiName;
+        if (displayName.length() > 200) displayName = displayName.substring(0, 200);
+        return json(201, ports.addNdiMedia(displayName, ndiName, host, port));
+    }
+
     private Response playlistPut(Request r) throws Failure, IOException {
         long revision=match(r,"playlist");
         JsonObject input=readObject(r);
@@ -528,10 +1048,11 @@ public final class Routes {
     private Response playerSettingsPut(Request r) throws Failure, IOException {
         long revision=match(r,"player settings");
         JsonObject input=readObject(r);
-        boolean durationProvided=input.has("imageDurationMs"), displayProvided=input.has("displayMode"), transitionProvided=input.has("transitionDurationMs");
-        if(input.size()!=(2+(durationProvided?1:0)+(displayProvided?1:0)+(transitionProvided?1:0))
+        boolean durationProvided=input.has("imageDurationMs"), displayProvided=input.has("displayMode"),
+                transitionProvided=input.has("transitionDurationMs"), autoPlayProvided=input.has("autoPlay");
+        if(input.size()!=(2+(durationProvided?1:0)+(displayProvided?1:0)+(transitionProvided?1:0)+(autoPlayProvided?1:0))
                 || !input.has("repeatMode") || !input.has("customNext"))
-            throw bad("Player settings require repeatMode and customNext; imageDurationMs, displayMode and transitionDurationMs are optional.");
+            throw bad("Player settings require repeatMode and customNext; imageDurationMs, displayMode, transitionDurationMs and autoPlay are optional.");
         String display=null;
         if(displayProvided) {
             display=string(input,"displayMode",8);
@@ -551,6 +1072,13 @@ public final class Routes {
                 throw bad("transitionDurationMs must be 0, 400, or 1000.");
             transition=(int)ms;
         }
+        Boolean autoPlay=null;
+        if(autoPlayProvided) {
+            JsonElement ap=input.get("autoPlay");
+            if(!ap.isJsonPrimitive() || !ap.getAsJsonPrimitive().isBoolean())
+                throw bad("autoPlay must be a boolean.");
+            autoPlay=ap.getAsBoolean();
+        }
         String mode=mode(input,"repeatMode");
         JsonElement custom=input.get("customNext");
         if(!custom.isJsonObject() || custom.getAsJsonObject().size()>MAX_ITEMS) throw bad("Invalid customNext mapping.");
@@ -561,7 +1089,7 @@ public final class Routes {
                     || !validId(v.getAsString())) throw bad("Invalid customNext entry identifier.");
             next.put(e.getKey(),v.getAsString());
         }
-        return playerSettingsResponse(ports.replacePlayerSettings(revision,mode,next,duration,display,transition));
+        return playerSettingsResponse(ports.replacePlayerSettings(revision,mode,next,duration,display,transition,autoPlay));
     }
     private static long match(Request r,String subject) throws Failure {
         String match=r.header("If-Match");
@@ -578,9 +1106,71 @@ public final class Routes {
     }
     private Response playerSettingsResponse(PlayerSettings s) {
         Map<String,Object> payload=new LinkedHashMap<>();
-        payload.put("repeatMode",s.repeatMode);payload.put("customNext",s.customNext);payload.put("imageDurationMs",s.imageDurationMs);payload.put("displayMode",s.displayMode);payload.put("transitionDurationMs",s.transitionDurationMs);
+        payload.put("repeatMode",s.repeatMode);payload.put("customNext",s.customNext);payload.put("imageDurationMs",s.imageDurationMs);payload.put("displayMode",s.displayMode);payload.put("transitionDurationMs",s.transitionDurationMs);payload.put("autoPlay",s.autoPlay);
         return versioned(json(200,payload),s.revision);
     }
+    private Response mediaStream(Request r, String mediaId) throws Failure {
+        final MediaStream ms = ports.openMediaStream(mediaId);
+        long total = ms.file != null && ms.file.isFile() ? ms.file.length() : -1L;
+        if (total <= 0L) {
+            ms.close();
+            throw fail(404, "media_not_found", "Media file is unavailable.");
+        }
+        long start = 0L;
+        long end = total - 1L;
+        boolean partial = false;
+        String range = r.header("Range");
+        if (range != null && range.startsWith("bytes=")) {
+            String spec = range.substring(6).trim();
+            int comma = spec.indexOf(',');
+            if (comma >= 0) spec = spec.substring(0, comma).trim();
+            int dash = spec.indexOf('-');
+            if (dash >= 0) {
+                try {
+                    String sPart = spec.substring(0, dash).trim();
+                    String ePart = spec.substring(dash + 1).trim();
+                    if (sPart.isEmpty()) {
+                        long suffix = Long.parseLong(ePart);
+                        start = Math.max(0L, total - suffix);
+                    } else {
+                        start = Long.parseLong(sPart);
+                        if (!ePart.isEmpty()) end = Math.min(total - 1L, Long.parseLong(ePart));
+                    }
+                    if (start < 0L || start >= total || end < start) {
+                        ms.close();
+                        Response err = new Response(416, "text/plain; charset=UTF-8", new byte[0]);
+                        err.headers.put("Content-Range", "bytes */" + total);
+                        return err;
+                    }
+                    partial = true;
+                } catch (NumberFormatException ignored) { }
+            }
+        }
+        final long streamStart = start;
+        final long streamLen = end - start + 1L;
+        Response res = new Response(partial ? 206 : 200, ms.contentType, out -> {
+            try (MediaStream held = ms; java.io.RandomAccessFile raf = new java.io.RandomAccessFile(held.file, "r")) {
+                raf.seek(streamStart);
+                byte[] buf = new byte[65536];
+                long remaining = streamLen;
+                while (remaining > 0L) {
+                    int n = raf.read(buf, 0, (int) Math.min(buf.length, remaining));
+                    if (n < 0) break;
+                    out.write(buf, 0, n);
+                    remaining -= n;
+                }
+                out.flush();
+            }
+        });
+        res.headers.put("Accept-Ranges", "bytes");
+        res.headers.put("Content-Length", Long.toString(streamLen));
+        res.headers.put("Cache-Control", "private, max-age=300");
+        if (partial) {
+            res.headers.put("Content-Range", "bytes " + streamStart + "-" + end + "/" + total);
+        }
+        return res;
+    }
+
     private Response preview() throws Failure {
         if(claimPreviewRequest(System.nanoTime())) ports.requestPreview();
         PreviewFrame frame=ports.previewFrame();
@@ -593,8 +1183,47 @@ public final class Routes {
         if(frame.mediaKind!=null)r.headers.put("X-Preview-Media-Kind",frame.mediaKind);
         return r;
     }
+    private Response previewStream(String sessionId) throws Failure {
+        if (!previewStreams.tryAcquire()) throw fail(503,"preview_busy","Too many active preview streams.");
+        return new Response(200,"multipart/x-mixed-replace; boundary=ampframe",out -> {
+            long lastCapturedAt=Long.MIN_VALUE;
+            long lastSessionCheck=System.nanoTime();
+            try {
+                while (!Thread.currentThread().isInterrupted()) {
+                    long now=System.nanoTime();
+                    if (now-lastSessionCheck>=5_000_000_000L) {
+                        lastSessionCheck=now;
+                        if (!validSession(sessionId)) break;
+                    }
+                    try {
+                        if (claimPreviewRequest(now)) ports.requestPreview();
+                        PreviewFrame frame=ports.previewFrame();
+                        if (frame!=null && frame.capturedAtNs!=lastCapturedAt) {
+                            long age=System.nanoTime()-frame.capturedAtNs;
+                            if (age>=0 && age<=2_000_000_000L) {
+                                byte[] header=("--ampframe\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                        +frame.jpeg.length+"\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
+                                out.write(header);
+                                out.write(frame.jpeg);
+                                out.write('\r');
+                                out.write('\n');
+                                out.flush();
+                                lastCapturedAt=frame.capturedAtNs;
+                            }
+                        }
+                    } catch (Failure ignored) {
+                        // Transient unavailable state; keep waiting until playback resumes or client disconnects.
+                    }
+                    try { Thread.sleep(40L); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+                }
+            } finally {
+                previewStreams.release();
+            }
+        });
+    }
     private synchronized boolean claimPreviewRequest(long now) {
-        if(previewRequested && now-lastPreviewRequest<1_000_000_000L)return false;
+        if(previewRequested && now-lastPreviewRequest<100_000_000L)return false;
         previewRequested=true;lastPreviewRequest=now;return true;
     }
 

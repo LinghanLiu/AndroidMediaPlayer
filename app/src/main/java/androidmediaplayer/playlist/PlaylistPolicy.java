@@ -12,7 +12,7 @@ import java.util.Objects;
 public final class PlaylistPolicy {
     private PlaylistPolicy() {}
 
-    public enum Media { VIDEO, AUDIO, STILL_IMAGE }
+    public enum Media { VIDEO, AUDIO, STILL_IMAGE, NDI_STREAM, WELCOME_BANNER }
     public enum Mode { LIST, SINGLE, RETURN_FIRST, CUSTOM, ON_DEMAND }
     public enum Action { START, REPEAT_CONTINUOUS, HOLD, NONE, STOP }
     public enum Reason {
@@ -93,9 +93,13 @@ public final class PlaylistPolicy {
                 return current == 0 ? repeat(first, Reason.RETURN_FIRST) : start(first.id, Reason.RETURN_FIRST);
             case CUSTOM:
                 String target = config.customNext.get(currentId);
-                return target == null
-                    ? successor(config, current, Reason.CUSTOM_SUCCESSOR)
-                    : start(target, Reason.CUSTOM_JUMP);
+                if (target == null) {
+                    return new Transition(Action.STOP, null, Reason.CUSTOM_SUCCESSOR, -1);
+                }
+                if (target.equals(currentId)) {
+                    return repeat(config.entries.get(current), Reason.CUSTOM_JUMP);
+                }
+                return start(target, Reason.CUSTOM_JUMP);
             case ON_DEMAND:
                 // Explicit playback ended naturally. Stop without selecting any other item.
                 return new Transition(Action.STOP, null, Reason.ON_DEMAND, -1);
@@ -147,7 +151,8 @@ public final class PlaylistPolicy {
     }
 
     private static Transition repeat(Entry entry, Reason reason) {
-        Action action = entry.media == Media.STILL_IMAGE ? Action.HOLD : Action.REPEAT_CONTINUOUS;
+        Action action = (entry.media == Media.STILL_IMAGE || entry.media == Media.WELCOME_BANNER)
+            ? Action.HOLD : Action.REPEAT_CONTINUOUS;
         return new Transition(action, entry.id, reason, -1);
     }
 

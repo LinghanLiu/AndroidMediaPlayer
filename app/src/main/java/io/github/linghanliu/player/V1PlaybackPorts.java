@@ -1,11 +1,13 @@
 package io.github.linghanliu.player;
 
+import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import androidmediaplayer.playlist.MediaPlaylistStore;
 import androidmediaplayer.playlist.PlaylistPolicy;
 import amp.http.Routes;
 import amp.http.StorePlayerPorts;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -20,11 +22,29 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private static final int MAX_RECEIPTS=256;
     private static final long COMMAND_TIMEOUT_MS=75_000L;
     private final Handler owner=new Handler(Looper.getMainLooper());
+    private final Context appContext;
     private final MediaPlaylistStore store;
     private final PlaybackController playback;
     private final V1SurfacePreview preview;
     private final AndroidStillImageValidator imageValidator;
     private final WebPlaybackDisplayGate displayGate;
+    private final MultiBoxSync sync;
+    private final NdiDiscoveryManager ndi;
+    private final ScreenCastManager cast;
+    private final LanDiscoveryManager discovery;
+    private final EmergencyApManager emergencyAp;
+    private final java.io.File projectionFile;
+    private final java.io.File scalableLutFile;
+    private final java.io.File projectionMaskFile;
+    private final ProjectionConfig projectionConfig;
+    private final ClusterProjectionChannel clusterProjection;
+    private final android.os.Handler projectionSaveHandler;
+    private final Runnable projectionSaveTask;
+    private volatile ScalableMeshParser.LutData scalableLut;
+    private volatile android.graphics.Bitmap projectionMaskBitmap;
+    private volatile java.util.function.Consumer<ProjectionConfig> projectionListener;
+    private volatile java.util.function.Consumer<ScalableMeshParser.LutData> scalableLutListener;
+    private volatile java.util.function.Consumer<android.graphics.Bitmap> projectionMaskListener;
     private final Object lock=new Object();
     private final LinkedHashMap<Long,Receipt> outcomes=new LinkedHashMap<>();
     private final Map<Long,NativeCommand> nativeCommands=new HashMap<>();
@@ -34,31 +54,389 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private long nextCommand, stateSeq, lastPlaybackId, committedPlayId;
     private final DeferredPlaybackEof eof=new DeferredPlaybackEof();
     private String committedEntry, targetEntry, failureStatus;
-    private boolean pendingVisit, policyRefreshPending, adHoc, activeOnDemand;
+    private boolean pendingVisit, policyRefreshPending, adHoc, activeOnDemand, autoStartAttempted;
     private int consumeHistoryFrom=-1;
+    private volatile Map<String,Integer> playlistIndexCache=java.util.Collections.emptyMap();
+    private volatile long cachedPlaylistVersion=-1L;
+    private volatile String cachedRepeatMode="list_loop";
 
-    V1PlaybackPorts(MediaPlaylistStore store, PlaybackController playback,V1SurfacePreview preview,
+    V1PlaybackPorts(Context context, MediaPlaylistStore store, PlaybackController playback,V1SurfacePreview preview,
                     AndroidStillImageValidator imageValidator,WebPlaybackDisplayGate displayGate) {
+        this.appContext=context.getApplicationContext();
         this.displayGate=displayGate;
         this.store=store; this.playback=playback; this.preview=preview; this.imageValidator=imageValidator;
+        this.sync=new MultiBoxSync(context, new MultiBoxSync.Host() {
+            @Override public PlaybackController.Snapshot snapshot() { return playback.getState(); }
+            @Override public int currentPlaylistIndex() { return resolveCurrentPlaylistIndex(); }
+            @Override public boolean syncPlayIndex(int index) { return jumpToPlaylistIndex(index); }
+            @Override public void syncPause() { playback.pause(); }
+            @Override public void syncResume() { playback.resume(); }
+            @Override public void syncStop() { synchronized(lock) { if(!closed) stopActive(0,"Synced stop from master."); } }
+            @Override public void syncSeek(long positionMs) { playback.seek(positionMs); }
+            @Override public void syncBlank(boolean blank) { playback.setBlank(blank); }
+            @Override public void onSyncRoleChanged(boolean syncActive) {
+                playback.setSyncRenderClock(syncActive, syncActive ? sync : null);
+            }
+        });
+        this.ndi=new NdiDiscoveryManager(context);
+        this.cast=new ScreenCastManager(context, new AirPlayReceiver.Host() {
+            @Override public void onAirPlayMirrorStart(String clientInfo) {
+                owner.post(() -> {
+                    synchronized (lock) {
+                        if (closed) return;
+                        cancelWork("Superseded by AirPlay mirroring.");
+                        eof.committed(); eof.start();
+                        adHoc = true; activeOnDemand = false; pendingVisit = false;
+                        targetEntry = null; committedEntry = null; committedPlayId = 0; failureStatus = null;
+                        lastPlaybackId = playback.beginExternalMirror(clientInfo);
+                    }
+                });
+            }
+            @Override public void onAirPlayMirrorStop() {
+                owner.post(() -> playback.endExternalMirror());
+            }
+            @Override public void onAirPlayVideoSize(int width, int height) {
+                playback.updateExternalMirrorSize(width, height);
+            }
+            @Override public void onAirPlayUrlPlay(String url) {
+                owner.post(() -> {
+                    synchronized (lock) {
+                        if (closed) return;
+                        cancelWork("Superseded by AirPlay video.");
+                        eof.committed(); eof.start();
+                        adHoc = true; targetEntry = null; committedEntry = null;
+                        lastPlaybackId = playback.playRemoteUrl(url, "AirPlay 视频");
+                    }
+                });
+            }
+            @Override public android.view.Surface acquireMirrorSurface() {
+                return playback.currentSurface();
+            }
+        }, new MiracastSinkManager.Host() {
+            @Override public void onMiracastMirrorStart(String label) {
+                owner.post(() -> {
+                    synchronized (lock) {
+                        if (closed) return;
+                        cancelWork("Superseded by Miracast mirroring.");
+                        eof.committed(); eof.start();
+                        adHoc = true; activeOnDemand = false; pendingVisit = false;
+                        targetEntry = null; committedEntry = null; committedPlayId = 0; failureStatus = null;
+                        lastPlaybackId = playback.beginExternalMirror(label);
+                    }
+                });
+            }
+            @Override public void onMiracastVideoSize(int width, int height) {
+                playback.updateExternalMirrorSize(width, height);
+            }
+            @Override public android.view.Surface acquireMirrorSurface() {
+                return playback.currentSurface();
+            }
+            @Override public void onMiracastStopped() {
+                owner.post(() -> playback.endExternalMirror());
+            }
+        }, new DlnaCastReceiver.Host() {
+            @Override public void onDlnaPlayUrl(String url, String title) {
+                owner.post(() -> {
+                    synchronized (lock) {
+                        if (closed) return;
+                        cancelWork("Superseded by DLNA cast.");
+                        eof.committed(); eof.start();
+                        adHoc = true; targetEntry = null; committedEntry = null;
+                        lastPlaybackId = playback.playRemoteUrl(url, title);
+                    }
+                });
+            }
+            @Override public void onDlnaPause() { playback.pause(); }
+            @Override public void onDlnaResume() { playback.resume(); }
+            @Override public void onDlnaStop() { synchronized (lock) { if (!closed) stopActive(0, "Stopped by DLNA."); } }
+            @Override public void onDlnaSeek(long positionMs) { playback.seek(positionMs); }
+            @Override public void onDlnaVolume(int percent) { playback.setVolume(percent / 100f); }
+            @Override public long dlnaPositionMs() { return playback.getState().positionMs; }
+            @Override public long dlnaDurationMs() { return playback.getState().durationMs; }
+            @Override public String dlnaTransportState() {
+                if (!adHoc) return "STOPPED";
+                PlaybackController.Phase ph = playback.getState().phase;
+                if (ph == PlaybackController.Phase.PLAYING) return "PLAYING";
+                if (ph == PlaybackController.Phase.PAUSED) return "PAUSED_PLAYBACK";
+                if (ph == PlaybackController.Phase.PREPARING || ph == PlaybackController.Phase.PREPARED || ph == PlaybackController.Phase.STARTING) return "TRANSITIONING";
+                return "STOPPED";
+            }
+        });
+        int[] initDisp = currentDisplaySize();
+        this.cast.startConfigured(initDisp[0], initDisp[1]);
+        this.playback.setSurfaceChangeListener(this.cast::attachMirrorSurface);
+        this.discovery = new LanDiscoveryManager(context, new LanDiscoveryManager.Host() {
+            @Override public String deviceName() { return cast.deviceName(); }
+            @Override public String playbackPhase() {
+                PlaybackController.Snapshot s = playback.getState();
+                return s != null && s.phase != null ? s.phase.name() : "STOPPED";
+            }
+            @Override public int webPort() { return V1LanConfig.PORT; }
+            @Override public MultiBoxSync.Status syncStatus() { return currentSyncStatus(); }
+        });
+        this.discovery.start();
+        this.emergencyAp = new EmergencyApManager(context);
+        this.emergencyAp.start();
+        this.projectionFile = new java.io.File(this.appContext.getFilesDir(), "projection_config.json");
+        android.os.HandlerThread saveThread = new android.os.HandlerThread("AMP-proj-save");
+        saveThread.start();
+        this.projectionSaveHandler = new android.os.Handler(saveThread.getLooper());
+        this.projectionSaveTask = this::saveProjectionDeferred;
+        this.scalableLutFile = new java.io.File(this.appContext.getFilesDir(), "scalable_lut.bin");
+        this.projectionMaskFile = new java.io.File(this.appContext.getFilesDir(), "projection_mask.png");
+        this.projectionConfig = ProjectionConfig.load(this.projectionFile);
+        this.scalableLut = ScalableMeshParser.loadBinary(this.scalableLutFile);
+        if (this.scalableLut == null && this.projectionConfig.scalableLoaded) {
+            this.projectionConfig.scalableLoaded = false;
+            this.projectionConfig.scalableName = "";
+            this.projectionConfig.scalableWidth = 0;
+            this.projectionConfig.scalableHeight = 0;
+            if ("scalable".equals(this.projectionConfig.mode)) this.projectionConfig.mode = "grid";
+        }
+        if (this.projectionMaskFile.isFile()) {
+            this.projectionMaskBitmap = android.graphics.BitmapFactory.decodeFile(this.projectionMaskFile.getAbsolutePath());
+        }
+        if (this.projectionMaskBitmap == null && this.projectionConfig.maskLoaded) {
+            this.projectionConfig.maskLoaded = false;
+            this.projectionConfig.maskName = "";
+        }
+        this.clusterProjection = new ClusterProjectionChannel(new ClusterProjectionChannel.Handler() {
+            @Override public JsonObject onGet() throws Exception { return projectionStatus(null); }
+            @Override public JsonObject onPut(JsonObject patch) throws Exception { return projectionUpdate(null, patch); }
+            @Override public JsonObject onReset() throws Exception { return projectionReset(null); }
+            @Override public JsonObject onUploadScalable(String filename, byte[] data) throws Exception {
+                return projectionUploadScalable(null, filename, data.length, new java.io.ByteArrayInputStream(data));
+            }
+            @Override public JsonObject onClearScalable() throws Exception { return projectionClearScalable(null); }
+            @Override public JsonObject onUploadMask(String filename, byte[] data) throws Exception {
+                return projectionUploadMask(null, filename, data.length, new java.io.ByteArrayInputStream(data));
+            }
+            @Override public JsonObject onClearMask() throws Exception { return projectionClearMask(null); }
+            @Override public JsonObject onSetSync(JsonObject spec) throws Exception {
+                String role = spec.has("role") ? spec.get("role").getAsString() : "slave";
+                int gid = spec.has("groupId") ? spec.get("groupId").getAsInt() : 1;
+                String mh = spec.has("masterHost") ? spec.get("masterHost").getAsString() : "";
+                return updateSync(role, gid, mh);
+            }
+        });
+        this.clusterProjection.start();
+        playback.setSyncRenderClock(sync.isSyncActive(), sync.isSyncActive() ? sync : null);
         playback.addListener(listener);
         configurationChanged(); // Read the persisted display mode also before a first Web play.
+    }
+
+    private void cacheSnapshotMeta(MediaPlaylistStore.PlaybackSnapshot s) {
+        if (s == null) return;
+        cachePlaylistIndices(s.playlist);
+        if (s.playlist != null) cachedPlaylistVersion = s.playlist.playlistVersion;
+        if (s.settings != null) cachedRepeatMode = MediaPlaylistStore.modeName(s.settings.repeatMode);
+    }
+
+    private void cachePlaylistIndices(MediaPlaylistStore.Snapshot playlist) {
+        if (playlist == null || playlist.items == null) return;
+        HashMap<String,Integer> map = new HashMap<>(playlist.items.size() * 2 + 1);
+        for (int i = 0; i < playlist.items.size(); i++) {
+            map.put(playlist.items.get(i).entryId, i);
+        }
+        playlistIndexCache = map;
+    }
+
+    private int resolveCurrentPlaylistIndex() {
+        String active;
+        synchronized(lock) {
+            if(closed) return -1;
+            active=targetEntry!=null ? targetEntry : committedEntry;
+        }
+        if(active==null) return -1;
+        Integer idx=playlistIndexCache.get(active);
+        return idx!=null ? idx : -1;
+    }
+
+    private boolean jumpToPlaylistIndex(int index) {
+        synchronized(lock) {
+            if(closed || index<0 || displayGate.lease()==null) return false;
+            try {
+                MediaPlaylistStore.PlaybackSnapshot s=store.readPlaybackConfig();
+                cachePlaylistIndices(s.playlist);
+                if(index>=s.playlist.items.size()) return false;
+                String targetId=s.playlist.items.get(index).entryId;
+                follow(s,s.policy,PlaylistPolicy.jump(s.policy,targetId),0);
+                return true;
+            } catch(IOException | RuntimeException e) {
+                android.util.Log.w("MultiBoxSync","Could not jump to synced playlist index "+index,e);
+                return false;
+            }
+        }
+    }
+
+    @Override public JsonObject syncStatus() {
+        return toSyncJson(sync.status());
+    }
+
+    @Override public JsonObject updateSync(String role, int groupId, String masterHost) throws Routes.Failure {
+        try {
+            return toSyncJson(sync.updateConfig(role, groupId, masterHost));
+        } catch(IOException e) {
+            throw new Routes.Failure(503, "sync_save_failed", "Could not persist sync configuration.");
+        }
+    }
+
+    @Override public JsonObject castStatus() { return cast.statusJson(); }
+
+    @Override public JsonObject castUpdate(String deviceName, Boolean airplayEnabled, Boolean miracastEnabled, Boolean dlnaEnabled) throws Routes.Failure {
+        try {
+            int[] d = currentDisplaySize();
+            return cast.updateConfig(deviceName, airplayEnabled, miracastEnabled, dlnaEnabled, d[0], d[1]);
+        } catch (IOException e) {
+            throw new Routes.Failure(503, "cast_save_failed", "Could not save screen cast configuration.");
+        }
+    }
+
+    @Override public JsonObject castStop() {
+        synchronized (lock) {
+            if (!closed) stopActive(0, "Stopped cast session.");
+        }
+        return cast.statusJson();
+    }
+
+    @Override public JsonObject ndiStatus() {
+        return ndi.statusJson();
+    }
+
+    @Override public JsonObject ndiScan() {
+        ndi.triggerScan();
+        return ndi.statusJson();
+    }
+
+    @Override public JsonObject ndiBind(String ndiName, String name, String host, int port) throws Routes.Failure {
+        try {
+            return ndi.addBinding(ndiName, name, host, port);
+        } catch (IllegalArgumentException e) {
+            throw new Routes.Failure(400, "invalid_ndi", e.getMessage());
+        } catch (IOException e) {
+            throw new Routes.Failure(503, "ndi_save_failed", "Could not persist NDI binding.");
+        }
+    }
+
+    @Override public JsonObject ndiUnbind(String id) throws Routes.Failure {
+        try {
+            return ndi.removeBinding(id);
+        } catch (IOException e) {
+            throw new Routes.Failure(503, "ndi_save_failed", "Could not persist NDI binding.");
+        }
+    }
+
+    @Override public void welcomeUpdated(String mediaId) {
+        if (mediaId == null) return;
+        owner.post(() -> {
+            synchronized (lock) {
+                if (closed || displayGate.lease() == null) return;
+                String activeEntry = targetEntry != null ? targetEntry : committedEntry;
+                if (activeEntry == null) return;
+                try {
+                    MediaPlaylistStore.PlaybackSnapshot s = store.readPlaybackConfig();
+                    cacheSnapshotMeta(s);
+                    MediaPlaylistStore.Item cur = item(s.playlist, activeEntry);
+                    if (cur != null && mediaId.equals(cur.mediaId)) {
+                        follow(s, s.policy, PlaylistPolicy.jump(s.policy, activeEntry), 0);
+                    }
+                } catch (IOException | RuntimeException e) {
+                    android.util.Log.w("V1Playback", "Could not live-refresh edited welcome banner", e);
+                }
+            }
+        });
+    }
+
+    @Override public void ndiPlay(String ndiName, String host, int port) throws Routes.Failure {
+        displayGate.requireLease();
+        String url = (host != null && !host.isEmpty()) ? (port > 0 ? host + ":" + port : host) : "";
+        owner.post(() -> {
+            synchronized (lock) {
+                if (closed || displayGate.lease() == null) return;
+                cast.disconnectActiveMirroring();
+                cancelWork("Superseded by live NDI playback.");
+                eof.committed();
+                eof.start();
+                adHoc = true;
+                activeOnDemand = false;
+                pendingVisit = false;
+                targetEntry = null;
+                committedEntry = null;
+                committedPlayId = 0;
+                failureStatus = null;
+                lastPlaybackId = playback.playNdi(ndiName, url);
+            }
+        });
+    }
+
+    private static JsonObject toSyncJson(MultiBoxSync.Status st) {
+        JsonObject o=new JsonObject();
+        o.addProperty("role", st.role);
+        o.addProperty("groupId", st.groupId);
+        o.addProperty("masterHost", st.masterHost);
+        o.addProperty("masterIp", st.masterIp);
+        o.addProperty("clockSynced", st.clockSynced);
+        o.addProperty("rttMs", st.rttMs);
+        o.addProperty("driftMs", st.driftMs);
+        o.addProperty("speed", Math.round(st.speed * 1000.0) / 1000.0);
+        JsonArray peers=new JsonArray();
+        for(MultiBoxSync.PeerInfo p : st.peers) {
+            JsonObject po=new JsonObject();
+            po.addProperty("id", p.id);
+            po.addProperty("ip", p.ip);
+            po.addProperty("phase", p.phase);
+            po.addProperty("index", p.index);
+            po.addProperty("driftMs", p.driftMs);
+            po.addProperty("ageMs", p.ageMs);
+            peers.add(po);
+        }
+        o.add("peers", peers);
+        return o;
+    }
+
+    private int[] currentDisplaySize() {
+        try {
+            android.hardware.display.DisplayManager dm = appContext.getSystemService(android.hardware.display.DisplayManager.class);
+            android.view.Display d = dm != null ? dm.getDisplay(android.view.Display.DEFAULT_DISPLAY) : null;
+            if (d != null) {
+                android.view.Display.Mode m = d.getMode();
+                if (m != null && m.getPhysicalWidth() > 0 && m.getPhysicalHeight() > 0) {
+                    return new int[]{m.getPhysicalWidth(), m.getPhysicalHeight()};
+                }
+            }
+        } catch (RuntimeException ignored) { }
+        android.util.DisplayMetrics metrics = appContext.getResources().getDisplayMetrics();
+        int w = metrics != null && metrics.widthPixels > 0 ? metrics.widthPixels : 1920;
+        int h = metrics != null && metrics.heightPixels > 0 ? metrics.heightPixels : 1080;
+        return new int[]{w, h};
     }
 
     @Override public Routes.State state() throws Routes.Failure {
         synchronized(lock) {
             if (closed) throw new Routes.Failure(503, "unavailable", "Playback owner is closed.");
             try {
-                MediaPlaylistStore.PlaybackSnapshot snapshot=store.readPlaybackConfig();
+                long playlistVer = cachedPlaylistVersion;
+                String repeatMode = cachedRepeatMode;
+                if (playlistVer < 0L) {
+                    MediaPlaylistStore.PlaybackSnapshot snapshot=store.readPlaybackConfig();
+                    cacheSnapshotMeta(snapshot);
+                    playlistVer = cachedPlaylistVersion;
+                    repeatMode = cachedRepeatMode;
+                }
                 if(displayGate.lease()==null)
-                    return WebPlaybackDisplayGate.unavailable(++stateSeq,snapshot.playlist.playlistVersion,
-                        MediaPlaylistStore.modeName(snapshot.settings.repeatMode));
+                    return WebPlaybackDisplayGate.unavailable(++stateSeq,playlistVer,repeatMode);
                 PlaybackController.Snapshot p=playback.getState();
                 String active=p.playId == lastPlaybackId && lastPlaybackId > 0
                     ? (targetEntry != null ? targetEntry : committedEntry) : null;
+                boolean activeVideo = ("video".equals(p.mediaKind) || "ndi".equals(p.mediaKind)) && p.phase == PlaybackController.Phase.PLAYING;
+                Double outFps = activeVideo ? Math.round(p.outputFps * 10.0) / 10.0 : null;
+                Double decFps = activeVideo ? Math.round(p.decodeFps * 10.0) / 10.0 : null;
+                String decoderName = activeVideo && p.videoDecoder != null && !p.videoDecoder.isEmpty() ? p.videoDecoder : null;
+                int[] disp = currentDisplaySize();
                 return new Routes.State(failureStatus == null ? p.phase.name().toLowerCase(Locale.ROOT) : "error",
                     active, p.positionMs, p.durationMs, Math.round(100f*p.volume),
-                    MediaPlaylistStore.modeName(snapshot.settings.repeatMode), ++stateSeq, snapshot.playlist.playlistVersion, p.blank, p.mediaKind);
+                    repeatMode, ++stateSeq, playlistVer,
+                    p.blank, p.mediaKind, outFps, decFps, decoderName, disp[0], disp[1]);
             } catch(IOException e) {
                 throw new Routes.Failure(503, "unavailable", "Playlist storage is unavailable.");
             }
@@ -99,6 +477,30 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         }
     }
 
+    /** Auto-start the persisted playlist once when the display first becomes ready after boot/launch. */
+    void autoStartIfIdle() {
+        owner.post(() -> {
+            synchronized(lock) {
+                if(closed || autoStartAttempted || displayGate.lease()==null) return;
+                if(sync.isSlave()) return; // Slave follows Master's UDP heartbeat instead of starting locally.
+                if(playback.getState().phase!=PlaybackController.Phase.IDLE) {
+                    autoStartAttempted=true;
+                    return;
+                }
+                try {
+                    MediaPlaylistStore.PlaybackSnapshot s=store.readPlaybackConfig();
+                    cacheSnapshotMeta(s);
+                    autoStartAttempted=true;
+                    if(!s.playlist.items.isEmpty() && s.settings.autoPlay) {
+                        follow(s,s.policy,PlaylistPolicy.jump(s.policy,s.playlist.items.get(0).entryId),0);
+                    }
+                } catch(IOException | RuntimeException e) {
+                    android.util.Log.w("V1Playback","Auto-start on boot failed",e);
+                }
+            }
+        });
+    }
+
     /** Use the same queue for local transport that can supersede an automatic playlist transition. */
     void operatorStop() {
         owner.post(() -> {
@@ -109,10 +511,66 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         });
     }
 
+    void operatorPlay() {
+        owner.post(() -> {
+            synchronized(lock) {
+                if(closed || displayGate.lease()==null) return;
+                try {
+                    MediaPlaylistStore.PlaybackSnapshot s=store.readPlaybackConfig();
+                    cachePlaylistIndices(s.playlist);
+                    String active=targetEntry!=null?targetEntry:committedEntry;
+                    String requested=item(s.playlist,active)!=null ? active
+                        : (s.playlist.items.isEmpty()?null:s.playlist.items.get(0).entryId);
+                    if(requested!=null) follow(s,s.policy,PlaylistPolicy.jump(s.policy,requested),0);
+                } catch(IOException | RuntimeException ignored) { }
+            }
+        });
+    }
+
+    void operatorNext() {
+        owner.post(() -> {
+            synchronized(lock) {
+                if(closed || displayGate.lease()==null) return;
+                try {
+                    MediaPlaylistStore.PlaybackSnapshot s=store.readPlaybackConfig();
+                    cachePlaylistIndices(s.playlist);
+                    follow(s,s.policy,PlaylistPolicy.next(s.policy,targetEntry!=null?targetEntry:committedEntry),0);
+                } catch(IOException | RuntimeException ignored) { }
+            }
+        });
+    }
+
+    void operatorPrevious() {
+        owner.post(() -> {
+            synchronized(lock) {
+                if(closed || displayGate.lease()==null) return;
+                try {
+                    MediaPlaylistStore.PlaybackSnapshot s=store.readPlaybackConfig();
+                    cachePlaylistIndices(s.playlist);
+                    follow(s,s.policy,PlaylistPolicy.previous(s.policy,targetEntry!=null?targetEntry:committedEntry,history),0);
+                } catch(IOException | RuntimeException ignored) { }
+            }
+        });
+    }
+
+    MultiBoxSync.Status currentSyncStatus() {
+        return sync.status();
+    }
+
+    MultiBoxSync.Status cycleSyncRole() throws IOException {
+        MultiBoxSync.Status cur = sync.status();
+        String nextRole;
+        if ("standalone".equals(cur.role)) nextRole = "master";
+        else if ("master".equals(cur.role)) nextRole = "slave";
+        else nextRole = "standalone";
+        return sync.updateConfig(nextRole, cur.groupId, cur.masterHost);
+    }
+
     void operatorOpen(String uri,String imageMime) {
         owner.post(() -> {
             synchronized(lock) {
                 if(closed) return;
+                cast.disconnectActiveMirroring();
                 cancelWork("Superseded by playback from a local file.");
                 eof.committed();eof.start();
                 adHoc=true; activeOnDemand=false; pendingVisit=false; targetEntry=null; committedEntry=null;committedPlayId=0;
@@ -138,14 +596,35 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             synchronized(lock) {
                 if (closed) return;
                 policyRefreshPending=true;
-                try { applyDisplay(store.readPlaybackConfig()); }
-                catch(IOException failure) { android.util.Log.w("V1Playback","Could not apply display settings"); }
+                try {
+                    MediaPlaylistStore.PlaybackSnapshot s=store.readPlaybackConfig();
+                    applyDisplay(s);
+                    // If the currently playing entry was removed from the saved playlist, release it
+                    // immediately and switch to the first remaining item (or stop if empty) so the
+                    // media file can be deleted cleanly from the library without a stale lease.
+                    if (!adHoc && lastPlaybackId > 0 && playback.getState().playId == lastPlaybackId) {
+                        PlaybackController.Phase ph = playback.getState().phase;
+                        if (ph != PlaybackController.Phase.STOPPED && ph != PlaybackController.Phase.IDLE) {
+                            String active = targetEntry != null ? targetEntry : committedEntry;
+                            if (active != null && item(s.playlist, active) == null) {
+                                if (!s.playlist.items.isEmpty() && displayGate.lease() != null && !sync.isSlave()) {
+                                    follow(s, s.policy, PlaylistPolicy.jump(s.policy, s.playlist.items.get(0).entryId), 0);
+                                } else {
+                                    stopActive(0, "Current entry removed from playlist.");
+                                }
+                                policyRefreshPending = false;
+                                return;
+                            }
+                        }
+                    }
+                } catch(IOException failure) { android.util.Log.w("V1Playback","Could not apply display settings"); }
                 reconcileActiveLoop();
             }
         });
     }
 
     private void applyDisplay(MediaPlaylistStore.PlaybackSnapshot s) {
+        cacheSnapshotMeta(s);
         playback.setFillWindow(s.settings.displayMode==androidmediaplayer.playlist.DevicePlayerSettingsStore.DisplayMode.WINDOW);
     }
 
@@ -219,10 +698,12 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                     case "pause":
                         track(playback.pause(),id,PlaybackController.EventType.PAUSED); break;
                     case "resume":
+                        sync.anchorMasterAtPosition(playback.getState().positionMs, false);
                         track(playback.resume(),id,PlaybackController.EventType.PLAYING); break;
                     case "stop":
                         stopActive(id,"Superseded by Stop."); break;
                     case "seek":
+                        sync.anchorMasterAtPosition(c.positionMs, false);
                         track(playback.seek(c.positionMs),id,PlaybackController.EventType.SEEKED); break;
                     case "volume":
                         track(playback.setVolume(c.volume/100f),id,PlaybackController.EventType.VOLUME_CHANGED); break;
@@ -248,6 +729,8 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
 
     /** Must hold lock on the owner. All explicit and natural Stop paths use the same actual release. */
     private void stopActive(long receipt,String detail) {
+        cast.disconnectActiveMirroring();
+        autoStartAttempted=true;
         eof.stop();
         cancelWork(detail);
         pendingVisit=false;
@@ -272,6 +755,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             if(receipt!=0) finish(receipt,true,null);
             return;
         }
+        cast.disconnectActiveMirroring();
         MediaPlaylistStore.Item item=item(s.playlist,transition.targetId);
         if(item==null) throw new IOException("Unresolved playlist entry");
         MediaPlaylistStore.Item previous=item(s.playlist,committedEntry);
@@ -280,6 +764,29 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         PlaylistPolicy.Media kind=null;
         for(PlaylistPolicy.Entry e:conf.entries) if(e.id.equals(item.entryId)) { kind=e.media;break; }
         boolean image=kind==PlaylistPolicy.Media.STILL_IMAGE;
+        if(kind==PlaylistPolicy.Media.WELCOME_BANNER) {
+            PlaybackController.Snapshot displayed=playback.getState();
+            boolean animateStill=transition.action==PlaylistPolicy.Action.START &&
+                StillChangePolicy.allow(different,displayed.playId,committedPlayId,
+                    displayed.imageOutputReady && !displayed.blank);
+            final int[] disp=currentDisplaySize();
+            eof.start();
+            cancelWork("Superseded by a new playback item.");
+            adHoc=false;activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND;targetEntry=item.entryId;pendingVisit=true;consumeHistoryFrom=transition.consumeHistoryFrom;
+            failureStatus=null;
+            applyDisplay(s);
+            lastPlaybackId=playback.playWelcome(s.settings.imageDurationMs,() -> {
+                MediaPlaylistStore.MediaHold held=store.holdMedia(item.mediaId);
+                try {
+                    android.graphics.Bitmap bmp=WelcomeBannerRenderer.renderBitmap(store, held.file, disp[0], disp[1]);
+                    return new PlaybackController.StillInput(bmp, held);
+                } catch(IOException | RuntimeException invalid) {
+                    held.close();throw invalid;
+                }
+            },animateStill,s.settings.transitionDurationMs);
+            if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);
+            return;
+        }
         if(image) {
             PlaybackController.Snapshot displayed=playback.getState();
             boolean animateStill=transition.action==PlaylistPolicy.Action.START &&
@@ -303,6 +810,29 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);
             return;
         }
+        if(kind==PlaylistPolicy.Media.NDI_STREAM) {
+            MediaPlaylistStore.MediaHold lease=store.holdMedia(item.mediaId);
+            boolean submitted=false;
+            try {
+                String raw=new String(java.nio.file.Files.readAllBytes(lease.file.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+                JsonObject spec=com.google.gson.JsonParser.parseString(raw).getAsJsonObject();
+                String ndiName=spec.has("ndiName") && spec.get("ndiName").isJsonPrimitive() ? spec.get("ndiName").getAsString() : "";
+                String host=spec.has("host") && spec.get("host").isJsonPrimitive() ? spec.get("host").getAsString() : "";
+                int port=spec.has("port") && spec.get("port").isJsonPrimitive() ? spec.get("port").getAsInt() : 0;
+                String url=(host!=null && !host.isEmpty()) ? (port>0 ? host+":"+port : host) : "";
+                cancelWork("Superseded by a new playback item.");
+                adHoc=false; activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND; targetEntry=item.entryId; pendingVisit=true; consumeHistoryFrom=transition.consumeHistoryFrom;
+                failureStatus=null;
+                applyDisplay(s);
+                eof.start();
+                lastPlaybackId=playback.playNdiOwned(ndiName, url, lease);
+                submitted=true;
+                if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);
+            } finally {
+                if(!submitted) lease.close();
+            }
+            return;
+        }
         MediaPlaylistStore.MediaHold lease=store.holdMedia(item.mediaId);
         boolean submitted=false;
         try {
@@ -311,6 +841,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             failureStatus=null;
             applyDisplay(s);
             eof.start();
+            sync.anchorMasterAtPosition(0L, true);
             lastPlaybackId=playback.playOwned(lease.file.getAbsolutePath(),loopFor(s,item.entryId),lease,animate && kind==PlaylistPolicy.Media.VIDEO,s.settings.transitionDurationMs);
             submitted=true;
             if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);
@@ -326,10 +857,12 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
 
     private static PlaybackController.LoopMode loopFor(MediaPlaylistStore.PlaybackSnapshot s,String id) {
         if(item(s.playlist,id)==null) return PlaybackController.LoopMode.NONE;
-        return (s.settings.repeatMode==PlaylistPolicy.Mode.SINGLE ||
-                (s.settings.repeatMode==PlaylistPolicy.Mode.RETURN_FIRST &&
-                 s.playlist.items.get(0).entryId.equals(id)))
-            ? PlaybackController.LoopMode.CONTINUOUS : PlaybackController.LoopMode.NONE;
+        boolean selfLoop = s.settings.repeatMode==PlaylistPolicy.Mode.SINGLE
+            || (s.settings.repeatMode==PlaylistPolicy.Mode.RETURN_FIRST
+                && s.playlist.items.get(0).entryId.equals(id))
+            || (s.settings.repeatMode==PlaylistPolicy.Mode.CUSTOM
+                && id.equals(s.settings.customNext.get(id)));
+        return selfLoop ? PlaybackController.LoopMode.CONTINUOUS : PlaybackController.LoopMode.NONE;
     }
     private static PlaybackController.LoopMode adHocLoop(MediaPlaylistStore.PlaybackSnapshot s) {
         return s.settings.repeatMode==PlaylistPolicy.Mode.SINGLE
@@ -339,6 +872,11 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private void onNativeEvent(PlaybackController.Event event) {
         synchronized(lock) {
             if (closed || displayGate.lease()==null) return;
+            if (event.type==PlaybackController.EventType.PLAYING || event.type==PlaybackController.EventType.PAUSED
+                    || event.type==PlaybackController.EventType.STOPPED || event.type==PlaybackController.EventType.SEEKED
+                    || event.type==PlaybackController.EventType.BLANK_CHANGED) {
+                sync.notifyMasterStateChanged();
+            }
 
             NativeCommand n=nativeCommands.get(event.commandId);
             if(n!=null && (event.type==n.completion || event.type==PlaybackController.EventType.ERROR)) {
@@ -385,9 +923,19 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                     pendingVisit=false;
                 }
             } else if(event.type==PlaybackController.EventType.COMPLETED && event.commandId==lastPlaybackId) {
+                if (sync.isSlave()) return; // Slave follows Master's playlist index instead of local auto-advance.
                 final long ended=lastPlaybackId;
                 owner.post(() -> naturalEnd(ended));
             }
+        }
+        if (event.type == PlaybackController.EventType.PLAYING
+                || event.type == PlaybackController.EventType.PAUSED
+                || event.type == PlaybackController.EventType.STOPPED
+                || event.type == PlaybackController.EventType.PREPARED
+                || event.type == PlaybackController.EventType.COMPLETED
+                || event.type == PlaybackController.EventType.SEEKED
+                || event.type == PlaybackController.EventType.ERROR) {
+            cast.notifyDlnaStateChanged();
         }
     }
 
@@ -443,10 +991,766 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         return true;
     }
 
+    @Override public JsonObject clusterDevices() {
+        return discovery.devicesJson();
+    }
+
+    @Override public JsonObject clusterScan() {
+        discovery.probeNow();
+        try { Thread.sleep(250L); } catch (InterruptedException ignored) { }
+        return discovery.devicesJson();
+    }
+
+    java.util.List<LanDiscoveryManager.Peer> discoveredPeers() {
+        return discovery.listDevices();
+    }
+
+    void probeCluster() {
+        discovery.probeNow();
+    }
+
+    @Override public JsonObject networkStatus() {
+        return emergencyAp.statusJson();
+    }
+
+    @Override public JsonObject networkUpdateAp(Boolean enabled, Boolean autoEnabled, String ssid, String password) throws Routes.Failure {
+        try {
+            return emergencyAp.updateAp(enabled, autoEnabled, ssid, password);
+        } catch (IOException e) {
+            throw new Routes.Failure(500, "ap_config_failed", "Failed to save emergency AP config.");
+        }
+    }
+
+    @Override public JsonObject networkWifiScan() {
+        java.util.List<NetworkSetupManager.WifiEntry> list = NetworkSetupManager.scanWifi(appContext, true);
+        JsonObject out = new JsonObject();
+        JsonArray arr = new JsonArray();
+        for (NetworkSetupManager.WifiEntry w : list) {
+            JsonObject o = new JsonObject();
+            o.addProperty("ssid", w.ssid);
+            o.addProperty("rssi", w.rssi);
+            o.addProperty("bars", w.signalBars());
+            o.addProperty("security", w.security);
+            o.addProperty("connected", w.connected);
+            arr.add(o);
+        }
+        out.add("networks", arr);
+        return out;
+    }
+
+    @Override public JsonObject networkWifiConnect(String ssid, String security, String password) {
+        if (emergencyAp.isApActive()) emergencyAp.stopAp();
+        String msg = NetworkSetupManager.connectWifi(appContext, ssid, security, password);
+        JsonObject out = emergencyAp.statusJson();
+        out.addProperty("message", msg);
+        return out;
+    }
+
+    EmergencyApManager emergencyApManager() {
+        return emergencyAp;
+    }
+
+    @Override public JsonObject systemHealth() {
+        int[] disp = currentDisplaySize();
+        return DeviceSystemManager.healthJson(appContext, disp[0], disp[1]);
+    }
+
+    @Override public JsonObject systemExportConfig() throws Routes.Failure {
+        try {
+            JsonObject bundle = new JsonObject();
+            bundle.addProperty("format", "zhibo-config-v1");
+            bundle.addProperty("exportedAtMs", System.currentTimeMillis());
+            bundle.addProperty("appVersion", BuildConfig.VERSION_NAME);
+
+            androidmediaplayer.playlist.DevicePlayerSettingsStore.Snapshot ps = store.readPlayerSettings();
+            JsonObject pObj = new JsonObject();
+            pObj.addProperty("repeatMode", MediaPlaylistStore.modeName(ps.repeatMode));
+            pObj.addProperty("imageDurationMs", ps.imageDurationMs);
+            pObj.addProperty("displayMode", androidmediaplayer.playlist.DevicePlayerSettingsStore.displayModeName(ps.displayMode));
+            pObj.addProperty("transitionDurationMs", ps.transitionDurationMs);
+            pObj.addProperty("autoPlay", ps.autoPlay);
+            bundle.add("playerSettings", pObj);
+
+            MultiBoxSync.Status st = currentSyncStatus();
+            JsonObject sObj = new JsonObject();
+            sObj.addProperty("role", st.role);
+            sObj.addProperty("groupId", st.groupId);
+            sObj.addProperty("masterHost", st.masterHost != null ? st.masterHost : "");
+            bundle.add("sync", sObj);
+
+            JsonObject cStatus = cast.statusJson();
+            JsonObject cObj = new JsonObject();
+            cObj.addProperty("deviceName", cStatus.get("deviceName").getAsString());
+            cObj.addProperty("airplayEnabled", cStatus.get("airplayEnabled").getAsBoolean());
+            cObj.addProperty("miracastEnabled", cStatus.get("miracastEnabled").getAsBoolean());
+            cObj.addProperty("dlnaEnabled", cStatus.get("dlnaEnabled").getAsBoolean());
+            bundle.add("cast", cObj);
+
+            JsonObject apObj = new JsonObject();
+            apObj.addProperty("autoEnabled", emergencyAp.isAutoEnabled());
+            apObj.addProperty("ssid", emergencyAp.getSsid());
+            apObj.addProperty("password", emergencyAp.getPassword());
+            bundle.add("emergencyAp", apObj);
+            synchronized (projectionConfig) {
+                bundle.add("projection", projectionConfig.toJson());
+            }
+            return bundle;
+        } catch (IOException e) {
+            throw new Routes.Failure(500, "export_failed", "Failed to export device configuration.");
+        }
+    }
+
+    @Override public JsonObject systemImportConfig(JsonObject bundle) throws Routes.Failure {
+        if (bundle == null || !bundle.has("format") || !"zhibo-config-v1".equals(bundle.get("format").getAsString())) {
+            throw new Routes.Failure(400, "invalid_config_bundle", "不支持的配置文件格式，请使用智播系统导出的 JSON 配置。");
+        }
+        try {
+            if (bundle.has("playerSettings") && bundle.get("playerSettings").isJsonObject()) {
+                JsonObject p = bundle.getAsJsonObject("playerSettings");
+                androidmediaplayer.playlist.DevicePlayerSettingsStore.Snapshot cur = store.readPlayerSettings();
+                String repeatMode = p.has("repeatMode") ? p.get("repeatMode").getAsString() : MediaPlaylistStore.modeName(cur.repeatMode);
+                // Avoid carrying over custom entry IDs from another device's playlist
+                if ("custom".equalsIgnoreCase(repeatMode)) repeatMode = "list_loop";
+                int imgMs = p.has("imageDurationMs") ? p.get("imageDurationMs").getAsInt() : cur.imageDurationMs;
+                String disp = p.has("displayMode") ? p.get("displayMode").getAsString()
+                        : androidmediaplayer.playlist.DevicePlayerSettingsStore.displayModeName(cur.displayMode);
+                int transMs = p.has("transitionDurationMs") ? p.get("transitionDurationMs").getAsInt() : cur.transitionDurationMs;
+                boolean autoPlay = p.has("autoPlay") ? p.get("autoPlay").getAsBoolean() : cur.autoPlay;
+                store.savePlayerSettings(cur.settingsVersion, MediaPlaylistStore.parseMode(repeatMode),
+                        java.util.Collections.emptyMap(), imgMs,
+                        androidmediaplayer.playlist.DevicePlayerSettingsStore.parseDisplayMode(disp), transMs, autoPlay);
+                configurationChanged();
+            }
+            if (bundle.has("sync") && bundle.get("sync").isJsonObject()) {
+                JsonObject s = bundle.getAsJsonObject("sync");
+                String role = s.has("role") ? s.get("role").getAsString() : "standalone";
+                int groupId = s.has("groupId") ? s.get("groupId").getAsInt() : 1;
+                String masterHost = s.has("masterHost") ? s.get("masterHost").getAsString() : "";
+                updateSync(role, groupId, masterHost);
+            }
+            if (bundle.has("cast") && bundle.get("cast").isJsonObject()) {
+                JsonObject c = bundle.getAsJsonObject("cast");
+                String name = c.has("deviceName") ? c.get("deviceName").getAsString() : null;
+                Boolean ap = c.has("airplayEnabled") ? c.get("airplayEnabled").getAsBoolean() : null;
+                Boolean mc = c.has("miracastEnabled") ? c.get("miracastEnabled").getAsBoolean() : null;
+                Boolean dl = c.has("dlnaEnabled") ? c.get("dlnaEnabled").getAsBoolean() : null;
+                int[] disp = currentDisplaySize();
+                cast.updateConfig(name, ap, mc, dl, disp[0], disp[1]);
+            }
+            if (bundle.has("emergencyAp") && bundle.get("emergencyAp").isJsonObject()) {
+                JsonObject a = bundle.getAsJsonObject("emergencyAp");
+                Boolean auto = a.has("autoEnabled") ? a.get("autoEnabled").getAsBoolean() : null;
+                String ssid = a.has("ssid") ? a.get("ssid").getAsString() : null;
+                String pwd = a.has("password") ? a.get("password").getAsString() : null;
+                emergencyAp.updateAp(null, auto, ssid, pwd);
+            }
+            if (bundle.has("projection") && bundle.get("projection").isJsonObject()) {
+                projectionUpdate(null, bundle.getAsJsonObject("projection"));
+            }
+            JsonObject res = new JsonObject();
+            res.addProperty("imported", true);
+            res.addProperty("message", "配置已成功克隆并应用到本机。");
+            return res;
+        } catch (IllegalArgumentException | IOException e) {
+            throw new Routes.Failure(400, "import_failed", "导入配置失败：" + e.getMessage());
+        }
+    }
+
+    @Override public JsonObject systemUpgradeApk(long length, java.io.InputStream body) throws IOException, Routes.Failure {
+        try {
+            return DeviceSystemManager.stageAndInstallApk(appContext, length, body);
+        } catch (IOException e) {
+            throw new Routes.Failure(400, "upgrade_failed", e.getMessage());
+        }
+    }
+
+    @Override public long systemEstimateFullBackupBytes() {
+        return store.estimateFullBackupBytes();
+    }
+
+    @Override public void systemExportFullBackup(java.io.OutputStream out) throws IOException, Routes.Failure {
+        JsonObject cfg = systemExportConfig();
+        byte[] cfgBytes = cfg.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        store.exportFullZip(out, cfgBytes);
+    }
+
+    @Override public JsonObject systemRestoreBackup(long length, java.io.InputStream body) throws IOException, Routes.Failure {
+        java.io.PushbackInputStream pb = new java.io.PushbackInputStream(body, 8);
+        byte[] head = new byte[4];
+        int n = pb.read(head);
+        if (n <= 0) throw new Routes.Failure(400, "empty_backup", "备份文件为空。");
+        pb.unread(head, 0, n);
+
+        boolean isZip = n >= 4 && head[0] == 0x50 && head[1] == 0x4B && head[2] == 0x03 && head[3] == 0x04;
+        if (isZip) {
+            synchronized (lock) {
+                if (!closed) stopActive(0, "Restoring full backup.");
+            }
+            try { Thread.sleep(250L); } catch (InterruptedException ignored) { }
+            try {
+                String embeddedCfg = store.restoreFromFullZip(pb);
+                if (embeddedCfg != null && !embeddedCfg.trim().isEmpty()) {
+                    try {
+                        JsonObject bundle = com.google.gson.JsonParser.parseString(embeddedCfg).getAsJsonObject();
+                        if (bundle.has("sync") && bundle.get("sync").isJsonObject()) {
+                            JsonObject s = bundle.getAsJsonObject("sync");
+                            updateSync(s.has("role") ? s.get("role").getAsString() : "standalone",
+                                    s.has("groupId") ? s.get("groupId").getAsInt() : 1,
+                                    s.has("masterHost") ? s.get("masterHost").getAsString() : "");
+                        }
+                        if (bundle.has("cast") && bundle.get("cast").isJsonObject()) {
+                            JsonObject c = bundle.getAsJsonObject("cast");
+                            int[] disp = currentDisplaySize();
+                            cast.updateConfig(
+                                    c.has("deviceName") ? c.get("deviceName").getAsString() : null,
+                                    c.has("airplayEnabled") ? c.get("airplayEnabled").getAsBoolean() : null,
+                                    c.has("miracastEnabled") ? c.get("miracastEnabled").getAsBoolean() : null,
+                                    c.has("dlnaEnabled") ? c.get("dlnaEnabled").getAsBoolean() : null,
+                                    disp[0], disp[1]);
+                        }
+                        if (bundle.has("emergencyAp") && bundle.get("emergencyAp").isJsonObject()) {
+                            JsonObject a = bundle.getAsJsonObject("emergencyAp");
+                            emergencyAp.updateAp(null,
+                                    a.has("autoEnabled") ? a.get("autoEnabled").getAsBoolean() : null,
+                                    a.has("ssid") ? a.get("ssid").getAsString() : null,
+                                    a.has("password") ? a.get("password").getAsString() : null);
+                        }
+                    } catch (RuntimeException | IOException ignored) { }
+                }
+                synchronized (lock) {
+                    cachedPlaylistVersion = -1L;
+                    playlistIndexCache = java.util.Collections.emptyMap();
+                    targetEntry = null;
+                    committedEntry = null;
+                    committedPlayId = 0;
+                    history.clear();
+                }
+                configurationChanged();
+                DeviceSystemManager.scheduleReboot(appContext);
+                JsonObject res = new JsonObject();
+                res.addProperty("restored", true);
+                res.addProperty("rebooting", true);
+                res.addProperty("mode", "full");
+                res.addProperty("message", "全量备份已恢复，设备正在重启以生效（约 30 秒后恢复）…");
+                return res;
+            } catch (IOException e) {
+                throw new Routes.Failure(400, "restore_failed", "全量恢复失败：" + e.getMessage());
+            }
+        } else {
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int r;
+            while ((r = pb.read(buf)) != -1) {
+                if (baos.size() + r > 512 * 1024) {
+                    throw new Routes.Failure(400, "invalid_backup", "基础备份文件过大或格式无效。");
+                }
+                baos.write(buf, 0, r);
+            }
+            try {
+                JsonObject bundle = com.google.gson.JsonParser.parseString(
+                        new String(baos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+                JsonObject res = systemImportConfig(bundle);
+                DeviceSystemManager.scheduleReboot(appContext);
+                res.addProperty("restored", true);
+                res.addProperty("rebooting", true);
+                res.addProperty("mode", "basic");
+                res.addProperty("message", "基础备份已恢复，设备正在重启以生效（约 30 秒后恢复）…");
+                return res;
+            } catch (RuntimeException e) {
+                throw new Routes.Failure(400, "invalid_backup", "无法识别的备份文件，请选择基础备份 (.json) 或全量备份 (.zip)。");
+            }
+        }
+    }
+
+    @Override public JsonObject systemReset() throws Routes.Failure {
+        synchronized (lock) {
+            if (!closed) {
+                stopActive(0, "Factory reset.");
+                cachedPlaylistVersion = -1L;
+                playlistIndexCache = java.util.Collections.emptyMap();
+                targetEntry = null;
+                committedEntry = null;
+                committedPlayId = 0;
+                history.clear();
+            }
+        }
+        try { Thread.sleep(250L); } catch (InterruptedException ignored) { }
+        try {
+            store.resetAll();
+            updateSync("standalone", 1, "");
+            int[] disp = currentDisplaySize();
+            cast.updateConfig("智播系统", true, true, true, disp[0], disp[1]);
+            emergencyAp.updateAp(false, true, null, null);
+            try { projectionClearScalable(null); } catch (Routes.Failure ignored) { }
+            try { projectionClearMask(null); } catch (Routes.Failure ignored) { }
+            try { projectionReset(null); } catch (Routes.Failure ignored) { }
+            configurationChanged();
+            DeviceSystemManager.scheduleReboot(appContext);
+            JsonObject res = new JsonObject();
+            res.addProperty("reset", true);
+            res.addProperty("rebooting", true);
+            res.addProperty("message", "设备已重置，正在重启（约 30 秒后恢复）…");
+            return res;
+        } catch (IOException e) {
+            throw new Routes.Failure(500, "reset_failed", "重置失败：" + e.getMessage());
+        }
+    }
+
+    @Override public JsonObject systemReboot() {
+        return DeviceSystemManager.scheduleReboot(appContext);
+    }
+
+    private static boolean isLocalPeer(String peerHost) {
+        return peerHost == null || peerHost.trim().isEmpty() || "local".equalsIgnoreCase(peerHost.trim());
+    }
+
+    @Override public JsonObject projectionStatus(String peerHost) throws Routes.Failure {
+        if (!isLocalPeer(peerHost)) {
+            try {
+                return ClusterProjectionChannel.callPeer(peerHost, "GET", "", null, 4000);
+            } catch (IOException e) {
+                throw new Routes.Failure(502, "peer_unreachable", "无法连接设备 " + peerHost + "：" + e.getMessage());
+            }
+        }
+        synchronized (projectionConfig) {
+            return projectionConfig.toJson();
+        }
+    }
+
+    @Override public JsonObject projectionUpdate(String peerHost, JsonObject patch) throws Routes.Failure {
+        if (!isLocalPeer(peerHost)) {
+            try {
+                return ClusterProjectionChannel.callPeer(peerHost, "PUT", patch != null ? patch.toString() : "{}", null, 4000);
+            } catch (IOException e) {
+                throw new Routes.Failure(502, "peer_unreachable", "下发参数到 " + peerHost + " 失败：" + e.getMessage());
+            }
+        }
+        ProjectionConfig snapshot;
+        synchronized (projectionConfig) {
+            projectionConfig.applyPatch(patch);
+            snapshot = projectionConfig.copy();
+        }
+        // Push to GPU immediately (<1ms) and debounce eMMC flash persistence on background thread.
+        notifyProjectionListener(snapshot);
+        projectionSaveHandler.removeCallbacks(projectionSaveTask);
+        projectionSaveHandler.postDelayed(projectionSaveTask, 350L);
+        return snapshot.toJson();
+    }
+
+    @Override public JsonObject projectionReset(String peerHost) throws Routes.Failure {
+        if (!isLocalPeer(peerHost)) {
+            try {
+                return ClusterProjectionChannel.callPeer(peerHost, "RESET", "", null, 4000);
+            } catch (IOException e) {
+                throw new Routes.Failure(502, "peer_unreachable", "重置设备 " + peerHost + " 失败：" + e.getMessage());
+            }
+        }
+        ProjectionConfig fresh = new ProjectionConfig();
+        ProjectionConfig snapshot;
+        synchronized (projectionConfig) {
+            boolean keepScalable = projectionConfig.scalableLoaded && scalableLut != null;
+            String keepName = projectionConfig.scalableName;
+            int keepW = projectionConfig.scalableWidth;
+            int keepH = projectionConfig.scalableHeight;
+            projectionConfig.applyPatch(fresh.toJson());
+            projectionConfig.scalableLoaded = keepScalable;
+            projectionConfig.scalableName = keepScalable ? keepName : "";
+            projectionConfig.scalableWidth = keepScalable ? keepW : 0;
+            projectionConfig.scalableHeight = keepScalable ? keepH : 0;
+            try {
+                projectionConfig.save(projectionFile);
+            } catch (IOException e) {
+                throw new Routes.Failure(500, "projection_save_failed", "Failed to reset projection settings.");
+            }
+            snapshot = projectionConfig.copy();
+        }
+        notifyProjectionListener(snapshot);
+        return snapshot.toJson();
+    }
+
+    @Override public JsonObject projectionUploadScalable(String peerHost, String filename, long length, java.io.InputStream body) throws IOException, Routes.Failure {
+        if (!isLocalPeer(peerHost)) {
+            byte[] raw = ClusterProjectionChannel.readStreamBounded(body, 160L * 1024L * 1024L);
+            try {
+                return ClusterProjectionChannel.callPeer(peerHost, "SCALABLE_PUT", filename, raw, 60_000);
+            } catch (IOException e) {
+                throw new Routes.Failure(502, "peer_unreachable", "下发融合文件到 " + peerHost + " 失败：" + e.getMessage());
+            }
+        }
+        int[] disp = currentDisplaySize();
+        java.io.BufferedInputStream bis = new java.io.BufferedInputStream(body, 65536);
+        bis.mark(65536);
+        // Check if this is a 智播系统 exported file carrying editable grid metadata on line 1
+        java.io.ByteArrayOutputStream firstLineBuf = new java.io.ByteArrayOutputStream(256);
+        int ch;
+        while ((ch = bis.read()) != -1 && ch != '\n' && firstLineBuf.size() < 60000) {
+            if (ch != '\r') firstLineBuf.write(ch);
+        }
+        String firstLine = new String(firstLineBuf.toByteArray(), java.nio.charset.StandardCharsets.UTF_8).trim();
+        if (firstLine.startsWith(ScalableMeshParser.ZHIBO_HEADER_PREFIX)) {
+            String jsonPart = firstLine.substring(ScalableMeshParser.ZHIBO_HEADER_PREFIX.length()).trim();
+            try {
+                JsonObject restored = com.google.gson.JsonParser.parseString(jsonPart).getAsJsonObject();
+                restored.addProperty("mode", "grid");
+                restored.addProperty("enabled", true);
+                return projectionUpdate(null, restored);
+            } catch (RuntimeException ignored) { }
+        }
+        bis.reset();
+
+        ScalableMeshParser.LutData lut;
+        try {
+            lut = ScalableMeshParser.parse(bis, disp[0], disp[1]);
+        } catch (IOException | RuntimeException e) {
+            throw new Routes.Failure(400, "invalid_scalable_file", "融合文件解析失败：" + e.getMessage());
+        }
+        try {
+            ScalableMeshParser.saveBinary(scalableLutFile, lut);
+        } catch (IOException e) {
+            throw new Routes.Failure(500, "scalable_save_failed", "保存融合数据失败：" + e.getMessage());
+        }
+        String cleanName = (filename == null || filename.trim().isEmpty()) ? "scalable.ol" : filename.trim();
+        if (cleanName.length() > 120) cleanName = cleanName.substring(0, 120);
+        ProjectionConfig snapshot;
+        synchronized (projectionConfig) {
+            this.scalableLut = lut;
+            projectionConfig.scalableLoaded = true;
+            projectionConfig.scalableName = cleanName;
+            projectionConfig.scalableWidth = lut.width;
+            projectionConfig.scalableHeight = lut.height;
+            projectionConfig.mode = "scalable";
+            projectionConfig.enabled = true;
+            try {
+                projectionConfig.save(projectionFile);
+            } catch (IOException e) {
+                throw new Routes.Failure(500, "projection_save_failed", "保存融合配置失败：" + e.getMessage());
+            }
+            snapshot = projectionConfig.copy();
+        }
+        notifyScalableLutListener(lut);
+        notifyProjectionListener(snapshot);
+        JsonObject out = snapshot.toJson();
+        out.addProperty("validPoints", lut.validPoints);
+        return out;
+    }
+
+    @Override public JsonObject projectionClearScalable(String peerHost) throws Routes.Failure {
+        if (!isLocalPeer(peerHost)) {
+            try {
+                return ClusterProjectionChannel.callPeer(peerHost, "SCALABLE_DEL", "", null, 4000);
+            } catch (IOException e) {
+                throw new Routes.Failure(502, "peer_unreachable", "清除设备 " + peerHost + " 融合文件失败：" + e.getMessage());
+            }
+        }
+        if (scalableLutFile.exists()) scalableLutFile.delete();
+        ProjectionConfig snapshot;
+        synchronized (projectionConfig) {
+            this.scalableLut = null;
+            projectionConfig.scalableLoaded = false;
+            projectionConfig.scalableName = "";
+            projectionConfig.scalableWidth = 0;
+            projectionConfig.scalableHeight = 0;
+            if ("scalable".equals(projectionConfig.mode)) projectionConfig.mode = "grid";
+            try {
+                projectionConfig.save(projectionFile);
+            } catch (IOException e) {
+                throw new Routes.Failure(500, "projection_save_failed", "保存融合配置失败：" + e.getMessage());
+            }
+            snapshot = projectionConfig.copy();
+        }
+        notifyScalableLutListener(null);
+        notifyProjectionListener(snapshot);
+        return snapshot.toJson();
+    }
+
+    @Override public JsonObject projectionUploadMask(String peerHost, String filename, long length, java.io.InputStream body) throws IOException, Routes.Failure {
+        byte[] raw = ClusterProjectionChannel.readStreamBounded(body, 32L * 1024L * 1024L);
+        if (!isLocalPeer(peerHost)) {
+            try {
+                return ClusterProjectionChannel.callPeer(peerHost, "MASK_PUT", filename, raw, 20_000);
+            } catch (IOException e) {
+                throw new Routes.Failure(502, "peer_unreachable", "下发遮罩图到 " + peerHost + " 失败：" + e.getMessage());
+            }
+        }
+        android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.length);
+        if (bmp == null || bmp.getWidth() < 2 || bmp.getHeight() < 2) {
+            throw new Routes.Failure(400, "invalid_mask_image", "无法解析遮罩图片，请上传有效的 PNG/JPG 图片。");
+        }
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(projectionMaskFile)) {
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fos);
+        } catch (IOException e) {
+            throw new Routes.Failure(500, "mask_save_failed", "保存遮罩图失败：" + e.getMessage());
+        }
+        String cleanName = (filename == null || filename.trim().isEmpty()) ? "mask.png" : filename.trim();
+        if (cleanName.length() > 120) cleanName = cleanName.substring(0, 120);
+        ProjectionConfig snapshot;
+        synchronized (projectionConfig) {
+            this.projectionMaskBitmap = bmp;
+            projectionConfig.maskLoaded = true;
+            projectionConfig.maskName = cleanName;
+            projectionConfig.enabled = true;
+            try {
+                projectionConfig.save(projectionFile);
+            } catch (IOException e) {
+                throw new Routes.Failure(500, "projection_save_failed", "保存融合配置失败：" + e.getMessage());
+            }
+            snapshot = projectionConfig.copy();
+        }
+        notifyProjectionMaskListener(bmp);
+        notifyProjectionListener(snapshot);
+        return snapshot.toJson();
+    }
+
+    @Override public JsonObject projectionClearMask(String peerHost) throws Routes.Failure {
+        if (!isLocalPeer(peerHost)) {
+            try {
+                return ClusterProjectionChannel.callPeer(peerHost, "MASK_DEL", "", null, 4000);
+            } catch (IOException e) {
+                throw new Routes.Failure(502, "peer_unreachable", "清除设备 " + peerHost + " 遮罩图失败：" + e.getMessage());
+            }
+        }
+        if (projectionMaskFile.exists()) projectionMaskFile.delete();
+        ProjectionConfig snapshot;
+        synchronized (projectionConfig) {
+            this.projectionMaskBitmap = null;
+            projectionConfig.maskLoaded = false;
+            projectionConfig.maskName = "";
+            try {
+                projectionConfig.save(projectionFile);
+            } catch (IOException e) {
+                throw new Routes.Failure(500, "projection_save_failed", "保存融合配置失败：" + e.getMessage());
+            }
+            snapshot = projectionConfig.copy();
+        }
+        notifyProjectionMaskListener(null);
+        notifyProjectionListener(snapshot);
+        return snapshot.toJson();
+    }
+
+    @Override public void projectionExportFile(String peerHost, java.io.OutputStream out) throws IOException, Routes.Failure {
+        ProjectionConfig snap;
+        ScalableMeshParser.LutData lutSnap = null;
+        if (!isLocalPeer(peerHost)) {
+            JsonObject remote = projectionStatus(peerHost);
+            snap = new ProjectionConfig();
+            snap.applyPatch(remote);
+        } else {
+            synchronized (projectionConfig) {
+                snap = projectionConfig.copy();
+                lutSnap = this.scalableLut;
+            }
+        }
+        int[] disp = currentDisplaySize();
+        ScalableMeshParser.exportScalableText(snap, lutSnap, disp[0], disp[1], out);
+    }
+
+    @Override public JsonObject projectionCluster() {
+        discovery.probeNow();
+        MultiBoxSync.Status syncSt = currentSyncStatus();
+        JsonObject root = new JsonObject();
+        JsonArray nodes = new JsonArray();
+
+        JsonObject selfNode = new JsonObject();
+        selfNode.addProperty("host", "local");
+        selfNode.addProperty("isLocal", true);
+        selfNode.addProperty("name", cast.deviceName());
+        selfNode.addProperty("syncRole", syncSt != null ? syncSt.role : "standalone");
+        selfNode.addProperty("groupId", syncSt != null ? syncSt.groupId : 1);
+        selfNode.addProperty("online", true);
+        nodes.add(selfNode);
+
+        for (LanDiscoveryManager.Peer p : discoveredPeers()) {
+            if (p == null || p.self || p.primaryIp == null || p.primaryIp.isEmpty()) continue;
+            JsonObject pn = new JsonObject();
+            pn.addProperty("host", p.primaryIp);
+            pn.addProperty("isLocal", false);
+            pn.addProperty("name", (p.name != null && !p.name.isEmpty()) ? p.name : p.primaryIp);
+            pn.addProperty("syncRole", p.syncRole != null ? p.syncRole : "standalone");
+            pn.addProperty("groupId", p.syncGroup);
+            pn.addProperty("online", true);
+            nodes.add(pn);
+        }
+        root.add("nodes", nodes);
+        return root;
+    }
+
+    @Override public JsonObject projectionGroupLayout(JsonObject req) throws Routes.Failure {
+        int totalCols = req.has("totalCols") ? Math.max(1, Math.min(8, req.get("totalCols").getAsInt())) : 2;
+        int totalRows = req.has("totalRows") ? Math.max(1, Math.min(8, req.get("totalRows").getAsInt())) : 1;
+        float ovX = req.has("overlapX") ? Math.max(0f, Math.min(0.45f, req.get("overlapX").getAsFloat())) : 0.15f;
+        float ovY = req.has("overlapY") ? Math.max(0f, Math.min(0.45f, req.get("overlapY").getAsFloat())) : 0.15f;
+        boolean autoSlice = !req.has("sliceMode") || !"independent".equals(req.get("sliceMode").getAsString());
+        boolean linkSync = req.has("linkSync") && req.get("linkSync").getAsBoolean();
+
+        int[] disp = currentDisplaySize();
+        int outW = disp[0] > 0 ? disp[0] : 1920;
+        int outH = disp[1] > 0 ? disp[1] : 1080;
+        int ovPxX = totalCols > 1 ? Math.round(outW * ovX) : 0;
+        int ovPxY = totalRows > 1 ? Math.round(outH * ovY) : 0;
+        int totalW = totalCols * outW - (totalCols - 1) * ovPxX;
+        int totalH = totalRows * outH - (totalRows - 1) * ovPxY;
+
+        JsonArray assignments = req.has("assignments") && req.get("assignments").isJsonArray()
+                ? req.getAsJsonArray("assignments") : new JsonArray();
+        JsonArray results = new JsonArray();
+
+        MultiBoxSync.Status curSync = currentSyncStatus();
+        int syncGroupId = curSync != null ? curSync.groupId : 1;
+        String localIp = "";
+        for (LanDiscoveryManager.Peer p : discoveredPeers()) {
+            if (p != null && p.self && p.primaryIp != null && !p.primaryIp.isEmpty()) {
+                localIp = p.primaryIp;
+                break;
+            }
+        }
+        if (linkSync && assignments.size() > 1) {
+            try { updateSync("master", syncGroupId, ""); } catch (Routes.Failure ignored) { }
+        }
+
+        float spanX = totalCols <= 1 ? 1f : (1f / (totalCols - (totalCols - 1) * ovX));
+        float stepX = spanX * (1f - ovX);
+        float spanY = totalRows <= 1 ? 1f : (1f / (totalRows - (totalRows - 1) * ovY));
+        float stepY = spanY * (1f - ovY);
+
+        for (int i = 0; i < assignments.size(); i++) {
+            JsonObject item = assignments.get(i).getAsJsonObject();
+            String host = item.has("host") ? item.get("host").getAsString() : "local";
+            int col = item.has("col") ? Math.max(0, Math.min(totalCols - 1, item.get("col").getAsInt())) : 0;
+            int row = item.has("row") ? Math.max(0, Math.min(totalRows - 1, item.get("row").getAsInt())) : 0;
+
+            JsonObject patch = new JsonObject();
+            patch.addProperty("enabled", true);
+            patch.addProperty("mode", "grid");
+            patch.addProperty("canvasOffsetX", col * (outW - ovPxX));
+            patch.addProperty("canvasOffsetY", row * (outH - ovPxY));
+            patch.addProperty("canvasTotalW", totalW);
+            patch.addProperty("canvasTotalH", totalH);
+            if (autoSlice) {
+                patch.addProperty("cropLeft", totalCols <= 1 ? 0f : col * stepX);
+                patch.addProperty("cropRight", (totalCols <= 1 || col == totalCols - 1) ? 1f : (col * stepX + spanX));
+                patch.addProperty("cropTop", totalRows <= 1 ? 0f : row * stepY);
+                patch.addProperty("cropBottom", (totalRows <= 1 || row == totalRows - 1) ? 1f : (row * stepY + spanY));
+            } else {
+                patch.addProperty("cropLeft", 0f);
+                patch.addProperty("cropRight", 1f);
+                patch.addProperty("cropTop", 0f);
+                patch.addProperty("cropBottom", 1f);
+            }
+            patch.addProperty("blendLeft", col > 0 ? ovX : 0f);
+            patch.addProperty("blendRight", col < totalCols - 1 ? ovX : 0f);
+            patch.addProperty("blendTop", row > 0 ? ovY : 0f);
+            patch.addProperty("blendBottom", row < totalRows - 1 ? ovY : 0f);
+
+            JsonObject r = new JsonObject();
+            r.addProperty("host", host);
+            try {
+                projectionUpdate(host, patch);
+                if (linkSync && !isLocalPeer(host)) {
+                    JsonObject syncSpec = new JsonObject();
+                    syncSpec.addProperty("role", "slave");
+                    syncSpec.addProperty("groupId", syncGroupId);
+                    syncSpec.addProperty("masterHost", localIp);
+                    try { ClusterProjectionChannel.callPeer(host, "SYNC_SET", syncSpec.toString(), null, 3500); }
+                    catch (IOException ignored) { }
+                }
+                r.addProperty("ok", true);
+            } catch (Routes.Failure f) {
+                r.addProperty("ok", false);
+                r.addProperty("message", f.getMessage());
+            }
+            results.add(r);
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("totalWidth", totalW);
+        out.addProperty("totalHeight", totalH);
+        out.addProperty("overlapPxX", ovPxX);
+        out.addProperty("overlapPxY", ovPxY);
+        out.add("results", results);
+        return out;
+    }
+
+    @Override public JsonObject projectionGroupAction(JsonObject req) throws Routes.Failure {
+        JsonArray hosts = req.has("hosts") && req.get("hosts").isJsonArray()
+                ? req.getAsJsonArray("hosts") : new JsonArray();
+        boolean reset = req.has("reset") && req.get("reset").getAsBoolean();
+        JsonObject patch = req.has("patch") && req.get("patch").isJsonObject()
+                ? req.getAsJsonObject("patch") : new JsonObject();
+        JsonArray results = new JsonArray();
+        for (int i = 0; i < hosts.size(); i++) {
+            String host = hosts.get(i).getAsString();
+            JsonObject r = new JsonObject();
+            r.addProperty("host", host);
+            try {
+                if (reset) projectionReset(host);
+                else projectionUpdate(host, patch);
+                r.addProperty("ok", true);
+            } catch (Routes.Failure f) {
+                r.addProperty("ok", false);
+                r.addProperty("message", f.getMessage());
+            }
+            results.add(r);
+        }
+        JsonObject out = new JsonObject();
+        out.add("results", results);
+        return out;
+    }
+
+    private void saveProjectionDeferred() {
+        ProjectionConfig toSave;
+        synchronized (projectionConfig) {
+            toSave = projectionConfig.copy();
+        }
+        try {
+            toSave.save(projectionFile);
+        } catch (IOException ignored) { }
+    }
+
+    ProjectionConfig currentProjection() {
+        synchronized (projectionConfig) {
+            return projectionConfig.copy();
+        }
+    }
+
+    void setProjectionListener(java.util.function.Consumer<ProjectionConfig> listener) {
+        this.projectionListener = listener;
+        if (listener != null) notifyProjectionListener(currentProjection());
+    }
+
+    void setScalableLutListener(java.util.function.Consumer<ScalableMeshParser.LutData> listener) {
+        this.scalableLutListener = listener;
+        if (listener != null && scalableLut != null) notifyScalableLutListener(scalableLut);
+    }
+
+    void setProjectionMaskListener(java.util.function.Consumer<android.graphics.Bitmap> listener) {
+        this.projectionMaskListener = listener;
+        if (listener != null && projectionMaskBitmap != null) notifyProjectionMaskListener(projectionMaskBitmap);
+    }
+
+    private void notifyProjectionListener(ProjectionConfig cfg) {
+        final java.util.function.Consumer<ProjectionConfig> l = projectionListener;
+        if (l != null) owner.post(() -> l.accept(cfg));
+    }
+
+    private void notifyScalableLutListener(ScalableMeshParser.LutData lut) {
+        final java.util.function.Consumer<ScalableMeshParser.LutData> l = scalableLutListener;
+        if (l != null) owner.post(() -> l.accept(lut));
+    }
+
+    private void notifyProjectionMaskListener(android.graphics.Bitmap mask) {
+        final java.util.function.Consumer<android.graphics.Bitmap> l = projectionMaskListener;
+        if (l != null) owner.post(() -> l.accept(mask));
+    }
+
     @Override public void close() {
         synchronized(lock) {
             if(closed) return;
             closed=true;
+            emergencyAp.close();
+            discovery.close();
+            clusterProjection.close();
+            sync.close();
+            ndi.close();
+            cast.close();
             owner.removeCallbacksAndMessages(null);
             playback.removeListener(listener);
             for(Receipt receipt:outcomes.values()) {

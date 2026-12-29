@@ -81,6 +81,8 @@ final class V1StillSurface extends SurfaceView implements SurfaceHolder.Callback
         }
     }
     private Runnable framePosted, surfaceChanged;
+    private java.util.function.Consumer<Bitmap> bitmapMirror;
+    private java.util.function.Consumer<Boolean> fillMirror;
     private boolean posted, fill, geometryReady;
     boolean geometryReady() { return geometryReady; }
 
@@ -89,6 +91,7 @@ final class V1StillSurface extends SurfaceView implements SurfaceHolder.Callback
         fill=next;
         geometryReady=false;
         changed();
+        if(fillMirror!=null) fillMirror.accept(next);
         drawStill();
     }
 
@@ -98,6 +101,8 @@ final class V1StillSurface extends SurfaceView implements SurfaceHolder.Callback
         getHolder().addCallback(this);
     }
     void setSurfaceChanged(Runnable callback) { surfaceChanged=callback; }
+    void setBitmapMirror(java.util.function.Consumer<Bitmap> mirror) { bitmapMirror=mirror; }
+    void setFillMirror(java.util.function.Consumer<Boolean> mirror) { fillMirror=mirror; if(mirror!=null) mirror.accept(fill); }
     void present(Bitmap next,Runnable postedCallback) {
         bitmap=next;
         visual=null;
@@ -105,6 +110,7 @@ final class V1StillSurface extends SurfaceView implements SurfaceHolder.Callback
         framePosted=postedCallback;
         posted=false; geometryReady=false;
         setVisibility(next==null?View.INVISIBLE:View.VISIBLE);
+        if(bitmapMirror!=null) bitmapMirror.accept(next);
         drawStill();
     }
     @Override public void surfaceCreated(SurfaceHolder holder) {

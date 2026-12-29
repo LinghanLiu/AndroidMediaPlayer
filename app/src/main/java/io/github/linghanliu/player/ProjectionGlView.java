@@ -1,0 +1,1494 @@
+package io.github.linghanliu.player;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.DashPathEffect;
+import android.graphics.Paint;
+import android.graphics.SurfaceTexture;
+import android.graphics.Typeface;
+import android.opengl.GLES11Ext;
+import android.opengl.GLES20;
+import android.opengl.GLSurfaceView;
+import android.opengl.GLUtils;
+import android.opengl.Matrix;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Process;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.Surface;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.nio.ShortBuffer;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.microedition.khronos.egl.EGL10;
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.egl.EGLDisplay;
+import javax.microedition.khronos.opengles.GL10;
+
+/**
+ * Zero-copy OpenGL ES 2.0 Projection Warping & Edge-Blending renderer tailored for ARM Mali-450 MP (RK3528).
+ * Decoders (IjkPlayer, MediaCodec, NDI, AirPlay, Miracast) render directly into a hardware SurfaceTexture
+ * (GL_TEXTURE_EXTERNAL_OES via DMA-BUF/GraphicBuffer with zero CPU copy), while still images / welcome
+ * banners upload once to GL_TEXTURE_2D. Both pass through the exact same real-time mesh warp, 4-edge
+ * gamma feathering, black-level lift, color gain, and optional alignment test-pattern shader.
+ */
+final class ProjectionGlView extends GLSurfaceView {
+    private static final String TAG = "AmpProjGL";
+    private static final int MESH_CELL_PX = 20;
+
+    interface SurfaceListener {
+        void onVideoSurfaceReady(Surface surface);
+        void onVideoSurfaceDestroyed();
+    }
+
+    private final RendererImpl renderer;
+
+    ProjectionGlView(Context context, SurfaceListener listener) {
+        super(context);
+        setEGLContextClientVersion(2);
+        setEGLConfigChooser(new MsaaConfigChooser());
+        setPreserveEGLContextOnPause(false);
+        this.renderer = new RendererImpl(this, listener);
+        setRenderer(this.renderer);
+        setRenderMode(RENDERMODE_WHEN_DIRTY);
+    }
+
+    /** Selects crisp RGBA8888 without 4x MSAA fill-rate overhead on Mali-450 MP (grid AA uses trilinear mipmaps). */
+    private static final class MsaaConfigChooser implements EGLConfigChooser {
+        @Override public EGLConfig chooseConfig(EGL10 egl, EGLDisplay display) {
+            int[] spec = {
+                    EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_ALPHA_SIZE, 8,
+                    EGL10.EGL_DEPTH_SIZE, 0, EGL10.EGL_STENCIL_SIZE, 0,
+                    EGL10.EGL_RENDERABLE_TYPE, 4,
+                    EGL10.EGL_NONE
+            };
+            int[] numConfig = new int[1];
+            EGLConfig[] configs = new EGLConfig[1];
+            if (egl.eglChooseConfig(display, spec, configs, 1, numConfig)
+                    && numConfig[0] > 0 && configs[0] != null) {
+                Log.i(TAG, "EGL config selected: RGBA8888 (fast 60fps mode)");
+                return configs[0];
+            }
+            throw new IllegalStateException("No matching EGLConfig found.");
+        }
+    }
+
+    void updateConfig(ProjectionConfig cfg) {
+        renderer.updateConfig(cfg);
+        requestRender();
+    }
+
+    void setScalableLut(ScalableMeshParser.LutData lut) {
+        renderer.setScalableLut(lut);
+        requestRender();
+    }
+
+    void setUserMask(Bitmap mask) {
+        renderer.setUserMask(mask);
+        requestRender();
+    }
+
+    void presentStill(Bitmap bitmap) {
+        renderer.presentStill(bitmap);
+        requestRender();
+    }
+
+    void setStillFill(boolean fill) {
+        renderer.setStillFill(fill);
+        requestRender();
+    }
+
+    void setVideoActive(boolean active) {
+        renderer.setVideoActive(active);
+        requestRender();
+    }
+
+    void setVideoSuppressed(boolean suppressed) {
+        renderer.setVideoSuppressed(suppressed);
+        requestRender();
+    }
+
+    void showNdiPlaceholder(String sourceName) {
+        renderer.showNdiPlaceholder(sourceName);
+        requestRender();
+    }
+
+    void clearNdiPlaceholder(boolean activateVideo) {
+        renderer.clearNdiPlaceholder(activateVideo);
+        requestRender();
+    }
+
+    Surface currentVideoSurface() {
+        return renderer.currentVideoSurface();
+    }
+
+    /** Synchronously invalidates the SurfaceTexture-backed Surface before pausing/hiding the GL view. */
+    void invalidateVideoSurface() {
+        renderer.invalidateVideoSurface();
+    }
+
+    float measuredFps() {
+        return renderer.measuredFps;
+    }
+
+    void releaseResources() {
+        renderer.invalidateVideoSurface();
+        queueEvent(renderer::releaseGl);
+        renderer.stopFrameThread();
+    }
+
+    private static final class RendererImpl implements Renderer {
+        private static final String VERT_SHADER =
+                "attribute vec2 aPos;\n" +
+                "attribute vec2 aTex;\n" +
+                "attribute vec2 aBlend;\n" +
+                "uniform mediump mat4 uStMatrix;\n" +
+                "varying vec2 vTex;\n" +
+                "varying vec2 vBlend;\n" +
+                "void main() {\n" +
+                "  gl_Position = vec4(aPos, 0.0, 1.0);\n" +
+                "  vec4 t = uStMatrix * vec4(aTex.x, aTex.y, 0.0, 1.0);\n" +
+                "  vTex = t.xy;\n" +
+                "  vBlend = aBlend;\n" +
+                "}\n";
+
+        private static final String FRAG_BODY =
+                "varying vec2 vTex;\n" +
+                "varying vec2 vBlend;\n" +
+                "uniform mat4 uStMatrix;\n" +
+                "uniform sampler2D uWarpTex;\n" +
+                "uniform sampler2D uMaskTex;\n" +
+                "uniform sampler2D uPatternTex;\n" +
+                "uniform sampler2D uUserMaskTex;\n" +
+                "uniform float uUseScalable;\n" +
+                "uniform float uHasUserMask;\n" +
+                "uniform vec4 uBlendEdges;\n" + // x=left, y=right, z=top, w=bottom
+                "uniform vec2 uBlendParams;\n" + // x=gamma, y=blackLevel
+                "uniform vec2 uColorBC;\n" +     // x=brightness, y=contrast
+                "uniform vec3 uColorGain;\n" +   // max RGB white gain
+                "uniform vec3 uColorMin;\n" +    // min RGB black-level floor
+                "uniform float uTestPattern;\n" +
+                "uniform float uHasContent;\n" +
+                "void main() {\n" +
+                "  vec2 srcUv = vTex;\n" +
+                "  float alpha = 1.0;\n" +
+                "  if (uUseScalable > 0.5) {\n" +
+                "    vec4 enc = texture2D(uWarpTex, vBlend);\n" +
+                "    float su = (enc.r * 256.0 + enc.g) / 257.0;\n" +
+                "    float sv = (enc.b * 256.0 + enc.a) / 257.0;\n" +
+                "    srcUv = (uStMatrix * vec4(su, 1.0 - sv, 0.0, 1.0)).xy;\n" +
+                "    alpha = texture2D(uMaskTex, vBlend).r;\n" +
+                "  }\n" +
+                "  vec3 col = vec3(0.0);\n" +
+                "  if (uHasContent > 0.5) {\n" +
+                "    col = sampleSource(srcUv);\n" +
+                "    col = (col - 0.5) * uColorBC.y + 0.5 + uColorBC.x;\n" +
+                "    col = clamp(col * uColorGain + uColorMin, 0.0, 1.0);\n" +
+                "  }\n" +
+                "  if (uTestPattern > 0.5) {\n" +
+                "    vec2 tpCoord = vBlend;\n" +
+                "    if (uUseScalable > 0.5) {\n" +
+                "      vec4 enc = texture2D(uWarpTex, vBlend);\n" +
+                "      tpCoord = vec2((enc.r * 256.0 + enc.g) / 257.0, (enc.b * 256.0 + enc.a) / 257.0);\n" +
+                "    }\n" +
+                "#ifdef GL_OES_standard_derivatives\n" +
+                "    vec2 pdx = dFdx(tpCoord);\n" +
+                "    vec2 pdy = dFdy(tpCoord);\n" +
+                "    vec2 pt1 = pdx * 0.25 + pdy * 0.08;\n" +
+                "    vec2 pt2 = pdx * 0.08 - pdy * 0.25;\n" +
+                "    vec4 pat = 0.25 * (\n" +
+                "      texture2D(uPatternTex, tpCoord + pt1) +\n" +
+                "      texture2D(uPatternTex, tpCoord - pt1) +\n" +
+                "      texture2D(uPatternTex, tpCoord + pt2) +\n" +
+                "      texture2D(uPatternTex, tpCoord - pt2)\n" +
+                "    );\n" +
+                "#else\n" +
+                "    vec4 pat = texture2D(uPatternTex, tpCoord);\n" +
+                "#endif\n" +
+                "    col = mix(col * 0.45 + vec3(0.02, 0.03, 0.06), clamp(pat.rgb * uColorGain + uColorMin, 0.0, 1.0), pat.a);\n" +
+                "  }\n" +
+                "  if (uUseScalable < 0.5) {\n" +
+                "    if (uBlendEdges.x > 0.001) alpha *= pow(clamp(vBlend.x / uBlendEdges.x, 0.0, 1.0), uBlendParams.x);\n" +
+                "    if (uBlendEdges.y > 0.001) alpha *= pow(clamp((1.0 - vBlend.x) / uBlendEdges.y, 0.0, 1.0), uBlendParams.x);\n" +
+                "    if (uBlendEdges.z > 0.001) alpha *= pow(clamp(vBlend.y / uBlendEdges.z, 0.0, 1.0), uBlendParams.x);\n" +
+                "    if (uBlendEdges.w > 0.001) alpha *= pow(clamp((1.0 - vBlend.y) / uBlendEdges.w, 0.0, 1.0), uBlendParams.x);\n" +
+                "#ifdef GL_OES_standard_derivatives\n" +
+                "    vec2 eDist = min(vBlend, 1.0 - vBlend);\n" +
+                "    vec2 eFw = max(fwidth(vBlend), vec2(0.0001));\n" +
+                "    vec2 eAa = smoothstep(vec2(0.0), eFw * 1.75, eDist);\n" +
+                "    alpha *= (eAa.x * eAa.y);\n" +
+                "#endif\n" +
+                "  }\n" +
+                "  if (uHasUserMask > 0.5) {\n" +
+                "    alpha *= texture2D(uUserMaskTex, vBlend).r;\n" +
+                "  }\n" +
+                "  float lift = uBlendParams.y * alpha;\n" +
+                "  col = clamp(col * alpha + vec3(lift), 0.0, 1.0);\n" +
+                "  gl_FragColor = vec4(col, 1.0);\n" +
+                "}\n";
+
+        private static final String OES_SAMPLE_FN =
+                "vec3 sampleSource(vec2 uv) { return texture2D(uTex, uv).rgb; }\n";
+
+        private static final String FRAG_OES =
+                "#extension GL_OES_EGL_image_external : require\n" +
+                "#extension GL_OES_standard_derivatives : enable\n" +
+                "precision mediump float;\n" +
+                "uniform samplerExternalOES uTex;\n" +
+                OES_SAMPLE_FN +
+                FRAG_BODY;
+
+        /** Lightweight zero-branch-overhead shader for 60fps normal video playback (no test pattern / LUT / mask). */
+        private static final String FRAG_OES_FAST =
+                "#extension GL_OES_EGL_image_external : require\n" +
+                "#extension GL_OES_standard_derivatives : enable\n" +
+                "precision mediump float;\n" +
+                "varying vec2 vTex;\n" +
+                "varying vec2 vBlend;\n" +
+                "uniform samplerExternalOES uTex;\n" +
+                "uniform vec4 uBlendEdges;\n" +
+                "uniform vec2 uBlendParams;\n" +
+                "uniform vec2 uColorBC;\n" +
+                "uniform vec3 uColorGain;\n" +
+                "uniform vec3 uColorMin;\n" +
+                "uniform float uHasBlend;\n" +
+                OES_SAMPLE_FN +
+                "void main() {\n" +
+                "  vec3 col = sampleSource(vTex);\n" +
+                "  col = clamp(((col - 0.5) * uColorBC.y + 0.5 + uColorBC.x) * uColorGain + uColorMin, 0.0, 1.0);\n" +
+                "  float a = 1.0;\n" +
+                "  if (uHasBlend > 0.5) {\n" +
+                "    if (uBlendEdges.x > 0.001 && vBlend.x < uBlendEdges.x) a *= pow(clamp(vBlend.x / uBlendEdges.x, 0.0, 1.0), uBlendParams.x);\n" +
+                "    if (uBlendEdges.y > 0.001 && (1.0 - vBlend.x) < uBlendEdges.y) a *= pow(clamp((1.0 - vBlend.x) / uBlendEdges.y, 0.0, 1.0), uBlendParams.x);\n" +
+                "    if (uBlendEdges.z > 0.001 && vBlend.y < uBlendEdges.z) a *= pow(clamp(vBlend.y / uBlendEdges.z, 0.0, 1.0), uBlendParams.x);\n" +
+                "    if (uBlendEdges.w > 0.001 && (1.0 - vBlend.y) < uBlendEdges.w) a *= pow(clamp((1.0 - vBlend.y) / uBlendEdges.w, 0.0, 1.0), uBlendParams.x);\n" +
+                "  }\n" +
+                "#ifdef GL_OES_standard_derivatives\n" +
+                "  vec2 eDist = min(vBlend, 1.0 - vBlend);\n" +
+                "  vec2 eFw = max(fwidth(vBlend), vec2(0.0001));\n" +
+                "  vec2 eAa = smoothstep(vec2(0.0), eFw * 1.75, eDist);\n" +
+                "  a *= (eAa.x * eAa.y);\n" +
+                "#endif\n" +
+                "  if (uHasBlend > 0.5) {\n" +
+                "    col = clamp(col * a + vec3(uBlendParams.y * a), 0.0, 1.0);\n" +
+                "  } else {\n" +
+                "    col *= a;\n" +
+                "  }\n" +
+                "  gl_FragColor = vec4(col, 1.0);\n" +
+                "}\n";
+
+        /** Passthrough OES shader with analytic outer-edge AA and adaptive 2-tap warp pre-filter. */
+        private static final String FRAG_OES_PASSTHROUGH =
+                "#extension GL_OES_EGL_image_external : require\n" +
+                "#extension GL_OES_standard_derivatives : enable\n" +
+                "precision mediump float;\n" +
+                "varying vec2 vTex;\n" +
+                "varying vec2 vBlend;\n" +
+                "uniform samplerExternalOES uTex;\n" +
+                OES_SAMPLE_FN +
+                "void main() {\n" +
+                "  vec3 col = sampleSource(vTex);\n" +
+                "#ifdef GL_OES_standard_derivatives\n" +
+                "  vec2 eDist = min(vBlend, 1.0 - vBlend);\n" +
+                "  vec2 eFw = max(fwidth(vBlend), vec2(0.0001));\n" +
+                "  vec2 eAa = smoothstep(vec2(0.0), eFw * 1.75, eDist);\n" +
+                "  col *= (eAa.x * eAa.y);\n" +
+                "#endif\n" +
+                "  gl_FragColor = vec4(col, 1.0);\n" +
+                "}\n";
+
+        private static final String FRAG_2D =
+                "#extension GL_OES_standard_derivatives : enable\n" +
+                "precision mediump float;\n" +
+                "uniform sampler2D uTex;\n" +
+                "vec3 sampleSource(vec2 uv) { return texture2D(uTex, uv).rgb; }\n" +
+                FRAG_BODY;
+
+        private static final class ProgramLocs {
+            final int prog;
+            final int uTex, uWarp, uMask, uPat, uUserMask, uUseSc, uHasUM, uSt;
+            final int uEdges, uParams, uBC, uGain, uMin, uTP, uHas, uHasBlend;
+            final int aPos, aTex, aBlend;
+
+            ProgramLocs(int prog) {
+                this.prog = prog;
+                uTex = prog != 0 ? GLES20.glGetUniformLocation(prog, "uTex") : -1;
+                uWarp = prog != 0 ? GLES20.glGetUniformLocation(prog, "uWarpTex") : -1;
+                uMask = prog != 0 ? GLES20.glGetUniformLocation(prog, "uMaskTex") : -1;
+                uPat = prog != 0 ? GLES20.glGetUniformLocation(prog, "uPatternTex") : -1;
+                uUserMask = prog != 0 ? GLES20.glGetUniformLocation(prog, "uUserMaskTex") : -1;
+                uUseSc = prog != 0 ? GLES20.glGetUniformLocation(prog, "uUseScalable") : -1;
+                uHasUM = prog != 0 ? GLES20.glGetUniformLocation(prog, "uHasUserMask") : -1;
+                uSt = prog != 0 ? GLES20.glGetUniformLocation(prog, "uStMatrix") : -1;
+                uEdges = prog != 0 ? GLES20.glGetUniformLocation(prog, "uBlendEdges") : -1;
+                uParams = prog != 0 ? GLES20.glGetUniformLocation(prog, "uBlendParams") : -1;
+                uBC = prog != 0 ? GLES20.glGetUniformLocation(prog, "uColorBC") : -1;
+                uGain = prog != 0 ? GLES20.glGetUniformLocation(prog, "uColorGain") : -1;
+                uMin = prog != 0 ? GLES20.glGetUniformLocation(prog, "uColorMin") : -1;
+                uTP = prog != 0 ? GLES20.glGetUniformLocation(prog, "uTestPattern") : -1;
+                uHas = prog != 0 ? GLES20.glGetUniformLocation(prog, "uHasContent") : -1;
+                uHasBlend = prog != 0 ? GLES20.glGetUniformLocation(prog, "uHasBlend") : -1;
+                aPos = prog != 0 ? GLES20.glGetAttribLocation(prog, "aPos") : -1;
+                aTex = prog != 0 ? GLES20.glGetAttribLocation(prog, "aTex") : -1;
+                aBlend = prog != 0 ? GLES20.glGetAttribLocation(prog, "aBlend") : -1;
+            }
+        }
+
+        private final GLSurfaceView hostView;
+        private final SurfaceListener listener;
+        private final Object stateLock = new Object();
+        private final Object surfaceLock = new Object();
+        private final HandlerThread frameThread;
+        private final Handler frameHandler;
+        private final AtomicInteger pendingVideoFrames = new AtomicInteger(0);
+        private ProjectionConfig config = new ProjectionConfig();
+        private boolean meshDirty = true;
+        private volatile boolean videoActive = false;
+        private volatile boolean videoSuppressed = false;
+        private volatile boolean stillModeActive = false;
+        private volatile boolean ndiPlaceholderActive = false;
+        private volatile boolean videoFrameLatched = false;
+        private volatile Bitmap pendingStill = null;
+        private volatile boolean stillFill = false;
+        private volatile boolean stillDirty = false;
+        private volatile boolean hasStillTexture = false;
+        private ScalableMeshParser.LutData pendingLut = null;
+        private boolean lutDirty = false;
+        private boolean hasScalableLut = false;
+        private Bitmap pendingUserMask = null;
+        private boolean userMaskDirty = false;
+        private boolean hasUserMask = false;
+        private boolean patternDirty = true;
+        private boolean npotMipmapSupported = false;
+        private String lastPatternKey = "";
+        volatile float measuredFps = 0f;
+
+        private ProgramLocs locOes, locOesFast, locOesPass, loc2d;
+        private int texOes, tex2d, texWarpLut, texMaskLut, texPattern, texUserMask;
+        private int vboMesh, iboMesh, vboQuad;
+        private SurfaceTexture surfaceTexture;
+        private volatile Surface videoSurface;
+        private final float[] stMatrix = new float[16];
+        private final float[] identityMatrix = new float[16];
+        private FloatBuffer vertexBuffer;
+        private ShortBuffer indexBuffer;
+        private FloatBuffer quadVertexBuffer;
+        private boolean vboMeshAllocated = false;
+        private int meshSubdivX = 96;  // 1920 / 20px
+        private int meshSubdivY = 54;  // 1080 / 20px
+        private float[] cachedMeshData;
+        // Precomputed 1D control-point skinning weights (equivalent to Unity SkinnedMesh BoneWeights)
+        private int cachedBasisCols = -1, cachedBasisRows = -1;
+        private int cachedBasisSubX = -1, cachedBasisSubY = -1;
+        private boolean cachedBasisCurve = false;
+        private int[] basisColIdx;   // [MESH_SUBDIV_X+1][4]
+        private float[] basisColW;   // [MESH_SUBDIV_X+1][4]
+        private int[] basisRowIdx;   // [MESH_SUBDIV_Y+1][4]
+        private float[] basisRowW;   // [MESH_SUBDIV_Y+1][4]
+        private float[] rowEvalX;    // scratch [4]
+        private float[] rowEvalY;    // scratch [4]
+        private int indexCount;
+        private int surfaceW = 1920, surfaceH = 1080;
+        private long fpsWindowStartMs = 0L;
+        private int fpsFrameCount = 0;
+
+        RendererImpl(GLSurfaceView hostView, SurfaceListener listener) {
+            this.hostView = hostView;
+            this.listener = listener;
+            this.frameThread = new HandlerThread("AMP-gl-frame", Process.THREAD_PRIORITY_DISPLAY);
+            this.frameThread.start();
+            this.frameHandler = new Handler(this.frameThread.getLooper());
+            Matrix.setIdentityM(stMatrix, 0);
+            Matrix.setIdentityM(identityMatrix, 0);
+        }
+
+        void stopFrameThread() {
+            try { frameThread.quitSafely(); } catch (RuntimeException ignored) { }
+        }
+
+        void invalidateVideoSurface() {
+            Surface oldSurf;
+            SurfaceTexture oldSt;
+            synchronized (surfaceLock) {
+                oldSurf = videoSurface;
+                oldSt = surfaceTexture;
+                videoSurface = null;
+                surfaceTexture = null;
+                pendingVideoFrames.set(0);
+            }
+            if (oldSt != null) {
+                try { oldSt.setOnFrameAvailableListener(null); } catch (RuntimeException ignored) { }
+            }
+            if (oldSurf != null) {
+                try { oldSurf.release(); } catch (RuntimeException ignored) { }
+            }
+            if (oldSt != null) {
+                try { oldSt.release(); } catch (RuntimeException ignored) { }
+            }
+        }
+
+        void updateConfig(ProjectionConfig next) {
+            synchronized (stateLock) {
+                config = next != null ? next.copy() : new ProjectionConfig();
+                meshDirty = true;
+            }
+        }
+
+        void setScalableLut(ScalableMeshParser.LutData lut) {
+            synchronized (stateLock) {
+                pendingLut = lut;
+                lutDirty = true;
+            }
+        }
+
+        void setUserMask(Bitmap mask) {
+            synchronized (stateLock) {
+                pendingUserMask = mask;
+                userMaskDirty = true;
+            }
+        }
+
+        void presentStill(Bitmap bmp) {
+            synchronized (stateLock) {
+                pendingStill = bmp;
+                stillDirty = true;
+                if (bmp != null) {
+                    stillModeActive = true;
+                    ndiPlaceholderActive = false;
+                    videoActive = false;
+                    videoSuppressed = false;
+                    videoFrameLatched = false;
+                } else {
+                    stillModeActive = false;
+                }
+            }
+        }
+
+        void setStillFill(boolean fill) {
+            synchronized (stateLock) {
+                if (stillFill != fill) {
+                    stillFill = fill;
+                    if (pendingStill != null) stillDirty = true;
+                }
+            }
+        }
+
+        void setVideoActive(boolean active) {
+            synchronized (stateLock) {
+                if (active) {
+                    stillModeActive = false;
+                    hasStillTexture = false;
+                    // Only reveal video once a real decoded frame has been latched into texOes.
+                    if (!ndiPlaceholderActive && !videoSuppressed) {
+                        videoActive = true;
+                    }
+                } else {
+                    stillModeActive = true;
+                    videoActive = false;
+                    videoFrameLatched = false;
+                }
+            }
+        }
+
+        void setVideoSuppressed(boolean suppressed) {
+            synchronized (stateLock) {
+                videoSuppressed = suppressed;
+                if (suppressed) {
+                    videoActive = false;
+                    videoFrameLatched = false;
+                }
+            }
+        }
+
+        void showNdiPlaceholder(String sourceName) {
+            Bitmap bmp = buildNdiPlaceholderBitmap(sourceName);
+            synchronized (stateLock) {
+                ndiPlaceholderActive = true;
+                stillModeActive = false;
+                videoSuppressed = false;
+                videoActive = false;
+                videoFrameLatched = false;
+                pendingStill = bmp;
+                stillDirty = true;
+            }
+        }
+
+        void clearNdiPlaceholder(boolean activateVideo) {
+            synchronized (stateLock) {
+                if (!ndiPlaceholderActive) return;
+                ndiPlaceholderActive = false;
+                if (activateVideo) {
+                    stillModeActive = false;
+                    videoActive = true;
+                    // Keep placeholder visible until updateTexImage() latches a real NDI frame
+                    // so uninitialized YUV(0,0,0) green buffers can never be sampled!
+                    if (videoFrameLatched) {
+                        hasStillTexture = false;
+                    }
+                }
+            }
+        }
+
+        private static Bitmap buildNdiPlaceholderBitmap(String sourceName) {
+            int w = 1920, h = 1080;
+            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(bmp);
+            cv.drawColor(0xFF0A0F18);
+
+            Paint badgeBg = new Paint(Paint.ANTI_ALIAS_FLAG);
+            badgeBg.setColor(0x2610B981);
+            Paint badgeBorder = new Paint(Paint.ANTI_ALIAS_FLAG);
+            badgeBorder.setStyle(Paint.Style.STROKE);
+            badgeBorder.setStrokeWidth(3f);
+            badgeBorder.setColor(0x9934D399);
+
+            Paint badgeTxt = new Paint(Paint.ANTI_ALIAS_FLAG);
+            badgeTxt.setColor(0xFF34D399);
+            badgeTxt.setTextSize(34f);
+            badgeTxt.setTypeface(Typeface.DEFAULT_BOLD);
+            badgeTxt.setLetterSpacing(0.18f);
+            badgeTxt.setTextAlign(Paint.Align.CENTER);
+
+            String badge = "NDI LIVE";
+            float bw = badgeTxt.measureText(badge) + 88f;
+            float bh = 68f;
+            float bx = w * 0.5f;
+            float by = h * 0.5f - 108f;
+            android.graphics.RectF pill = new android.graphics.RectF(bx - bw * 0.5f, by - bh * 0.5f, bx + bw * 0.5f, by + bh * 0.5f);
+            cv.drawRoundRect(pill, bh * 0.5f, bh * 0.5f, badgeBg);
+            cv.drawRoundRect(pill, bh * 0.5f, bh * 0.5f, badgeBorder);
+            cv.drawText(badge, bx, by + 12f, badgeTxt);
+
+            Paint titleTxt = new Paint(Paint.ANTI_ALIAS_FLAG);
+            titleTxt.setColor(0xFFF1F5F9);
+            titleTxt.setTextSize(60f);
+            titleTxt.setTypeface(Typeface.DEFAULT_BOLD);
+            titleTxt.setTextAlign(Paint.Align.CENTER);
+            cv.drawText("正在接入 NDI 实时信号…", w * 0.5f, h * 0.5f + 16f, titleTxt);
+
+            if (sourceName != null && !sourceName.isEmpty()) {
+                Paint subTxt = new Paint(Paint.ANTI_ALIAS_FLAG);
+                subTxt.setColor(0xFF94A3B8);
+                subTxt.setTextSize(34f);
+                subTxt.setTextAlign(Paint.Align.CENTER);
+                cv.drawText(sourceName, w * 0.5f, h * 0.5f + 86f, subTxt);
+            }
+            return bmp;
+        }
+
+        Surface currentVideoSurface() {
+            return videoSurface;
+        }
+
+        @Override public void onSurfaceCreated(GL10 gl, EGLConfig eglConfig) {
+            String rendererStr = GLES20.glGetString(GLES20.GL_RENDERER);
+            String versionStr = GLES20.glGetString(GLES20.GL_VERSION);
+            String exts = GLES20.glGetString(GLES20.GL_EXTENSIONS);
+            npotMipmapSupported = exts != null && exts.contains("GL_OES_texture_npot");
+            Log.i(TAG, "OpenGL ready: renderer=" + rendererStr + " version=" + versionStr + " npotMipmap=" + npotMipmapSupported);
+
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+            GLES20.glDisable(GLES20.GL_STENCIL_TEST);
+            GLES20.glDisable(GLES20.GL_BLEND);
+            GLES20.glDisable(GLES20.GL_DITHER);
+            GLES20.glDepthMask(false);
+
+            locOes = new ProgramLocs(linkProgram(VERT_SHADER, FRAG_OES));
+            locOesFast = new ProgramLocs(linkProgram(VERT_SHADER, FRAG_OES_FAST));
+            locOesPass = new ProgramLocs(linkProgram(VERT_SHADER, FRAG_OES_PASSTHROUGH));
+            loc2d = new ProgramLocs(linkProgram(VERT_SHADER, FRAG_2D));
+
+            int[] bufs = new int[3];
+            GLES20.glGenBuffers(3, bufs, 0);
+            vboMesh = bufs[0];
+            iboMesh = bufs[1];
+            vboQuad = bufs[2];
+            vboMeshAllocated = false;
+
+            int[] tex = new int[6];
+            GLES20.glGenTextures(6, tex, 0);
+            texOes = tex[0];
+            tex2d = tex[1];
+            texWarpLut = tex[2];
+            texMaskLut = tex[3];
+            texPattern = tex[4];
+            texUserMask = tex[5];
+
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texOes);
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex2d);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER,
+                    npotMipmapSupported ? GLES20.GL_LINEAR_MIPMAP_LINEAR : GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texWarpLut);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texMaskLut);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPattern);
+            // Use full-res GL_LINEAR (no Mipmap half-res blur) combined with 4-tap RGSS in shader for razor-sharp text & grid lines!
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+            patternDirty = true;
+            lastPatternKey = "";
+
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texUserMask);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+            synchronized (stateLock) {
+                if (pendingUserMask != null) userMaskDirty = true;
+            }
+
+            invalidateVideoSurface();
+            videoFrameLatched = false;
+            SurfaceTexture newSt = new SurfaceTexture(texOes);
+            newSt.setOnFrameAvailableListener(st -> {
+                pendingVideoFrames.incrementAndGet();
+                if (!stillModeActive && !ndiPlaceholderActive && !videoSuppressed) {
+                    videoActive = true;
+                }
+                hostView.requestRender();
+            }, frameHandler);
+            Surface newSurf = new Surface(newSt);
+            synchronized (surfaceLock) {
+                surfaceTexture = newSt;
+                videoSurface = newSurf;
+            }
+            buildIndices();
+            buildFullscreenQuad();
+            synchronized (stateLock) {
+                meshDirty = true;
+                if (pendingStill != null) stillDirty = true;
+                if (pendingLut != null) lutDirty = true;
+                if (pendingUserMask != null) userMaskDirty = true;
+            }
+            if (listener != null) {
+                final Surface ready = newSurf;
+                hostView.post(() -> listener.onVideoSurfaceReady(ready));
+            }
+        }
+
+        @Override public void onSurfaceChanged(GL10 gl, int width, int height) {
+            surfaceW = Math.max(1, width);
+            surfaceH = Math.max(1, height);
+            int nextSubX = Math.max(16, Math.min(192, Math.round(surfaceW / (float) MESH_CELL_PX)));
+            int nextSubY = Math.max(16, Math.min(108, Math.round(surfaceH / (float) MESH_CELL_PX)));
+            if (nextSubX != meshSubdivX || nextSubY != meshSubdivY) {
+                meshSubdivX = nextSubX;
+                meshSubdivY = nextSubY;
+                vboMeshAllocated = false;
+                buildIndices();
+                synchronized (stateLock) {
+                    meshDirty = true;
+                }
+                Log.i(TAG, "Mesh grid set to " + meshSubdivX + "x" + meshSubdivY
+                        + " (" + MESH_CELL_PX + "px/cell for " + surfaceW + "x" + surfaceH + ")");
+            }
+            patternDirty = true;
+            GLES20.glViewport(0, 0, surfaceW, surfaceH);
+            synchronized (surfaceLock) {
+                if (surfaceTexture != null && width > 0 && height > 0) {
+                    try { surfaceTexture.setDefaultBufferSize(width, height); } catch (RuntimeException ignored) { }
+                }
+            }
+        }
+
+        @Override public void onDrawFrame(GL10 gl) {
+            int pending = pendingVideoFrames.getAndSet(0);
+            if (pending > 0) {
+                synchronized (surfaceLock) {
+                    if (surfaceTexture != null) {
+                        try {
+                            surfaceTexture.updateTexImage();
+                            surfaceTexture.getTransformMatrix(stMatrix);
+                            if (!stillModeActive && !videoSuppressed) {
+                                videoFrameLatched = true;
+                            }
+                        } catch (RuntimeException e) {
+                            Log.w(TAG, "updateTexImage failed: " + e.getMessage());
+                        }
+                    }
+                }
+            }
+
+            ProjectionConfig cfg;
+            boolean rebuildMesh;
+            Bitmap uploadStill = null;
+            boolean doStillUpdate = false;
+            ScalableMeshParser.LutData uploadLut = null;
+            boolean doLutUpdate = false;
+            Bitmap uploadMask = null;
+            boolean doMaskUpdate = false;
+            boolean useVideo;
+            boolean suppressed;
+            boolean fillStill;
+            synchronized (stateLock) {
+                cfg = config;
+                rebuildMesh = meshDirty;
+                meshDirty = false;
+                if (stillDirty) {
+                    uploadStill = pendingStill;
+                    stillDirty = false;
+                    doStillUpdate = true;
+                }
+                if (lutDirty) {
+                    uploadLut = pendingLut;
+                    lutDirty = false;
+                    doLutUpdate = true;
+                }
+                if (userMaskDirty) {
+                    uploadMask = pendingUserMask;
+                    userMaskDirty = false;
+                    doMaskUpdate = true;
+                }
+                useVideo = videoActive;
+                suppressed = videoSuppressed;
+                fillStill = stillFill;
+            }
+
+            if (doStillUpdate) {
+                if (uploadStill != null && !uploadStill.isRecycled()) {
+                    Bitmap fitted = fitStillForCanvas(uploadStill, surfaceW, surfaceH, fillStill);
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex2d);
+                    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, fitted, 0);
+                    if (npotMipmapSupported) GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D);
+                    if (fitted != uploadStill) fitted.recycle();
+                    hasStillTexture = true;
+                } else {
+                    hasStillTexture = false;
+                }
+            }
+
+            if (doLutUpdate) {
+                if (uploadLut != null && uploadLut.width > 0 && uploadLut.height > 0
+                        && uploadLut.warpRgba != null && uploadLut.maskLuma != null) {
+                    long t0 = SystemClock.uptimeMillis();
+                    GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1);
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texWarpLut);
+                    GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
+                            uploadLut.width, uploadLut.height, 0,
+                            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, ByteBuffer.wrap(uploadLut.warpRgba));
+
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texMaskLut);
+                    GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE,
+                            uploadLut.width, uploadLut.height, 0,
+                            GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, ByteBuffer.wrap(uploadLut.maskLuma));
+                    hasScalableLut = true;
+                    Log.i(TAG, "Uploaded Scalable LUT " + uploadLut.width + "x" + uploadLut.height
+                            + " to Mali GPU in " + (SystemClock.uptimeMillis() - t0) + "ms");
+                } else {
+                    hasScalableLut = false;
+                }
+            }
+
+            if (doMaskUpdate) {
+                if (uploadMask != null && !uploadMask.isRecycled()) {
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texUserMask);
+                    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, uploadMask, 0);
+                    hasUserMask = true;
+                } else {
+                    hasUserMask = false;
+                }
+            }
+
+            if (rebuildMesh || vertexBuffer == null) {
+                rebuildMeshVertices(cfg);
+                if (vboMesh != 0 && vertexBuffer != null) {
+                    vertexBuffer.position(0);
+                    GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboMesh);
+                    int byteLen = vertexBuffer.capacity() * 4;
+                    if (!vboMeshAllocated) {
+                        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, byteLen, vertexBuffer, GLES20.GL_DYNAMIC_DRAW);
+                        vboMeshAllocated = true;
+                    } else {
+                        GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, byteLen, vertexBuffer);
+                    }
+                    GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+                }
+            }
+
+            if (cfg.testPattern) {
+                String pKey = surfaceW + "x" + surfaceH + "|" + cfg.mode + "|" + cfg.patternType + "|"
+                        + cfg.warpType + "|" + cfg.gridCols + "x" + cfg.gridRows + "|" + cfg.selectedPoint + "|"
+                        + cfg.canvasOffsetX + "," + cfg.canvasOffsetY + "," + cfg.canvasTotalW + "x" + cfg.canvasTotalH + "|"
+                        + Math.round(cfg.blendLeft * 1000) + "," + Math.round(cfg.blendRight * 1000) + ","
+                        + Math.round(cfg.blendTop * 1000) + "," + Math.round(cfg.blendBottom * 1000) + "|"
+                        + Math.round(cfg.cropLeft * 1000) + "," + Math.round(cfg.cropRight * 1000) + ","
+                        + Math.round(cfg.cropTop * 1000) + "," + Math.round(cfg.cropBottom * 1000);
+                if (patternDirty || !pKey.equals(lastPatternKey)) {
+                    uploadCalibrationPattern(cfg, surfaceW, surfaceH);
+                    lastPatternKey = pKey;
+                    patternDirty = false;
+                }
+            }
+
+            GLES20.glClearColor(0f, 0f, 0f, 1f);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+
+            boolean drawVideo = useVideo && videoFrameLatched && !suppressed && !ndiPlaceholderActive && !stillModeActive;
+            boolean hasContent = drawVideo || hasStillTexture;
+            boolean useScalable = "scalable".equals(cfg.mode) && hasScalableLut;
+            boolean useUserMask = hasUserMask && cfg.maskLoaded;
+            boolean hasAnyBlend = cfg.blendLeft > 0.001f || cfg.blendRight > 0.001f
+                    || cfg.blendTop > 0.001f || cfg.blendBottom > 0.001f || cfg.blackLevel > 0.001f;
+            boolean hasColorAdjust = Math.abs(cfg.brightness) > 0.001f || Math.abs(cfg.contrast - 1f) > 0.001f
+                    || Math.abs(cfg.gainR - 1f) > 0.001f || Math.abs(cfg.gainG - 1f) > 0.001f || Math.abs(cfg.gainB - 1f) > 0.001f
+                    || cfg.minR > 0.001f || cfg.minG > 0.001f || cfg.minB > 0.001f;
+            boolean passthroughPath = drawVideo && hasContent && !cfg.testPattern && !useScalable && !useUserMask
+                    && !hasAnyBlend && !hasColorAdjust && locOesPass != null && locOesPass.prog != 0;
+            boolean fastVideoPath = !passthroughPath && drawVideo && hasContent && !cfg.testPattern && !useScalable && !useUserMask
+                    && locOesFast != null && locOesFast.prog != 0;
+            ProgramLocs loc = passthroughPath ? locOesPass : (fastVideoPath ? locOesFast : (drawVideo ? locOes : loc2d));
+            if (loc == null || loc.prog == 0 || vertexBuffer == null || indexBuffer == null) return;
+
+            GLES20.glUseProgram(loc.prog);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            if (drawVideo) {
+                GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texOes);
+            } else {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex2d);
+            }
+            GLES20.glUniform1i(loc.uTex, 0);
+            GLES20.glUniformMatrix4fv(loc.uSt, 1, false, drawVideo ? stMatrix : identityMatrix, 0);
+
+            if (!passthroughPath) {
+                GLES20.glUniform4f(loc.uEdges, cfg.blendLeft, cfg.blendRight, cfg.blendTop, cfg.blendBottom);
+                GLES20.glUniform2f(loc.uParams, cfg.blendGamma, cfg.blackLevel);
+                GLES20.glUniform2f(loc.uBC, cfg.brightness, cfg.contrast);
+                GLES20.glUniform3f(loc.uGain, cfg.gainR, cfg.gainG, cfg.gainB);
+                GLES20.glUniform3f(loc.uMin, cfg.minR, cfg.minG, cfg.minB);
+            }
+
+            if (fastVideoPath) {
+                GLES20.glUniform1f(loc.uHasBlend, hasAnyBlend ? 1f : 0f);
+            } else if (!passthroughPath) {
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texWarpLut);
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texMaskLut);
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE3);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPattern);
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE4);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texUserMask);
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+
+                GLES20.glUniform1i(loc.uWarp, 1);
+                GLES20.glUniform1i(loc.uMask, 2);
+                GLES20.glUniform1i(loc.uPat, 3);
+                GLES20.glUniform1i(loc.uUserMask, 4);
+                GLES20.glUniform1f(loc.uUseSc, useScalable ? 1f : 0f);
+                GLES20.glUniform1f(loc.uHasUM, useUserMask ? 1f : 0f);
+                GLES20.glUniform1f(loc.uTP, cfg.testPattern ? 1f : 0f);
+                GLES20.glUniform1f(loc.uHas, hasContent ? 1f : 0f);
+            }
+
+            int aPos = loc.aPos;
+            int aTex = loc.aTex;
+            int aBlend = loc.aBlend;
+            int stride = 6 * 4;
+
+            if (useScalable && quadVertexBuffer != null) {
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboQuad);
+                if (aPos >= 0) { GLES20.glEnableVertexAttribArray(aPos); GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, stride, 0); }
+                if (aTex >= 0) { GLES20.glEnableVertexAttribArray(aTex); GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, stride, 2 * 4); }
+                if (aBlend >= 0) { GLES20.glEnableVertexAttribArray(aBlend); GLES20.glVertexAttribPointer(aBlend, 2, GLES20.GL_FLOAT, false, stride, 4 * 4); }
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+            } else {
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboMesh);
+                GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, iboMesh);
+                if (aPos >= 0) { GLES20.glEnableVertexAttribArray(aPos); GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, stride, 0); }
+                if (aTex >= 0) { GLES20.glEnableVertexAttribArray(aTex); GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, stride, 2 * 4); }
+                if (aBlend >= 0) { GLES20.glEnableVertexAttribArray(aBlend); GLES20.glVertexAttribPointer(aBlend, 2, GLES20.GL_FLOAT, false, stride, 4 * 4); }
+                GLES20.glDrawElements(GLES20.GL_TRIANGLES, indexCount, GLES20.GL_UNSIGNED_SHORT, 0);
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+                GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, 0);
+            }
+
+            if (aPos >= 0) GLES20.glDisableVertexAttribArray(aPos);
+            if (aTex >= 0) GLES20.glDisableVertexAttribArray(aTex);
+            if (aBlend >= 0) GLES20.glDisableVertexAttribArray(aBlend);
+
+            long now = SystemClock.uptimeMillis();
+            fpsFrameCount++;
+            if (fpsWindowStartMs == 0L) {
+                fpsWindowStartMs = now;
+            } else if (now - fpsWindowStartMs >= 2000L) {
+                measuredFps = (fpsFrameCount * 1000f) / (float) (now - fpsWindowStartMs);
+                fpsFrameCount = 0;
+                fpsWindowStartMs = now;
+            }
+        }
+
+        private void buildIndices() {
+            int cols = meshSubdivX;
+            int rows = meshSubdivY;
+            short[] idx = new short[cols * rows * 6];
+            int k = 0;
+            for (int r = 0; r < rows; r++) {
+                for (int c = 0; c < cols; c++) {
+                    short tl = (short) (r * (cols + 1) + c);
+                    short tr = (short) (tl + 1);
+                    short bl = (short) (tl + cols + 1);
+                    short br = (short) (bl + 1);
+                    idx[k++] = tl; idx[k++] = bl; idx[k++] = tr;
+                    idx[k++] = tr; idx[k++] = bl; idx[k++] = br;
+                }
+            }
+            indexCount = idx.length;
+            indexBuffer = ByteBuffer.allocateDirect(idx.length * 2).order(ByteOrder.nativeOrder()).asShortBuffer();
+            indexBuffer.put(idx).position(0);
+            if (iboMesh != 0) {
+                GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, iboMesh);
+                GLES20.glBufferData(GLES20.GL_ELEMENT_ARRAY_BUFFER, indexBuffer.capacity() * 2, indexBuffer, GLES20.GL_STATIC_DRAW);
+                GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, 0);
+            }
+        }
+
+        private void buildFullscreenQuad() {
+            // Triangle strip: TL, BL, TR, BR -> (ndcX, ndcY, texX, glTexY, blendU, blendV)
+            float[] q = {
+                    -1f,  1f, 0f, 1f, 0f, 0f,
+                    -1f, -1f, 0f, 0f, 0f, 1f,
+                     1f,  1f, 1f, 1f, 1f, 0f,
+                     1f, -1f, 1f, 0f, 1f, 1f
+            };
+            quadVertexBuffer = ByteBuffer.allocateDirect(q.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            quadVertexBuffer.put(q).position(0);
+            if (vboQuad != 0) {
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboQuad);
+                GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, quadVertexBuffer.capacity() * 4, quadVertexBuffer, GLES20.GL_STATIC_DRAW);
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+            }
+        }
+
+        private void ensureBasisWeights(int gc, int gr, boolean useCurve) {
+            if (cachedBasisCols == gc && cachedBasisRows == gr
+                    && cachedBasisSubX == meshSubdivX && cachedBasisSubY == meshSubdivY
+                    && cachedBasisCurve == useCurve && basisColIdx != null) {
+                return;
+            }
+            cachedBasisCols = gc;
+            cachedBasisRows = gr;
+            cachedBasisSubX = meshSubdivX;
+            cachedBasisSubY = meshSubdivY;
+            cachedBasisCurve = useCurve;
+            int cols = meshSubdivX;
+            int rows = meshSubdivY;
+            basisColIdx = new int[(cols + 1) * 4];
+            basisColW = new float[(cols + 1) * 4];
+            basisRowIdx = new int[(rows + 1) * 4];
+            basisRowW = new float[(rows + 1) * 4];
+            rowEvalX = new float[4];
+            rowEvalY = new float[4];
+
+            for (int c = 0; c <= cols; c++) {
+                float u = c / (float) cols;
+                compute1dBasis(u, gc, useCurve, basisColIdx, basisColW, c * 4);
+            }
+            for (int r = 0; r <= rows; r++) {
+                float v = r / (float) rows;
+                compute1dBasis(v, gr, useCurve, basisRowIdx, basisRowW, r * 4);
+            }
+        }
+
+        private static void compute1dBasis(float tNorm, int count, boolean useCurve, int[] outIdx, float[] outW, int off) {
+            float s = tNorm * (count - 1);
+            int i1 = Math.min(count - 2, Math.max(0, (int) Math.floor(s)));
+            float t = s - i1;
+            int i0 = Math.max(0, i1 - 1);
+            int i2 = Math.min(count - 1, i1 + 1);
+            int i3 = Math.min(count - 1, i1 + 2);
+            outIdx[off] = i0;
+            outIdx[off + 1] = i1;
+            outIdx[off + 2] = i2;
+            outIdx[off + 3] = i3;
+            if (!useCurve) {
+                outW[off] = 0f;
+                outW[off + 1] = 1f - t;
+                outW[off + 2] = t;
+                outW[off + 3] = 0f;
+            } else {
+                float t2 = t * t;
+                float t3 = t2 * t;
+                outW[off]     = 0.5f * (-t + 2f * t2 - t3);
+                outW[off + 1] = 0.5f * (2f - 5f * t2 + 3f * t3);
+                outW[off + 2] = 0.5f * (t + 4f * t2 - 3f * t3);
+                outW[off + 3] = 0.5f * (-t2 + t3);
+            }
+        }
+
+        private void rebuildMeshVertices(ProjectionConfig cfg) {
+            int cols = meshSubdivX;
+            int rows = meshSubdivY;
+            int vCount = (cols + 1) * (rows + 1);
+            if (cachedMeshData == null || cachedMeshData.length != vCount * 6) {
+                cachedMeshData = new float[vCount * 6];
+            }
+            float[] data = cachedMeshData;
+            int gc = Math.max(2, cfg.gridCols);
+            int gr = Math.max(2, cfg.gridRows);
+            boolean useCurve = "curve".equals(cfg.warpType);
+            float[] pts = (cfg.points != null && cfg.points.length == gc * gr * 2)
+                    ? cfg.points : ProjectionConfig.defaultGridPoints(gc, gr);
+            ensureBasisWeights(gc, gr, useCurve);
+
+            int off = 0;
+            for (int r = 0; r <= rows; r++) {
+                float v = r / (float) rows;
+                float texY = cfg.cropTop + v * (cfg.cropBottom - cfg.cropTop);
+                float glTexY = 1f - texY;
+                int rb = r * 4;
+                int r0 = basisRowIdx[rb], r1 = basisRowIdx[rb + 1], r2 = basisRowIdx[rb + 2], r3 = basisRowIdx[rb + 3];
+                float wr0 = basisRowW[rb], wr1 = basisRowW[rb + 1], wr2 = basisRowW[rb + 2], wr3 = basisRowW[rb + 3];
+
+                for (int c = 0; c <= cols; c++) {
+                    float u = c / (float) cols;
+                    float texX = cfg.cropLeft + u * (cfg.cropRight - cfg.cropLeft);
+                    int cb = c * 4;
+                    int c0 = basisColIdx[cb], c1 = basisColIdx[cb + 1], c2 = basisColIdx[cb + 2], c3 = basisColIdx[cb + 3];
+                    float wc0 = basisColW[cb], wc1 = basisColW[cb + 1], wc2 = basisColW[cb + 2], wc3 = basisColW[cb + 3];
+
+                    float px, py;
+                    if (!useCurve) {
+                        int k11 = (r1 * gc + c1) * 2, k12 = (r1 * gc + c2) * 2;
+                        int k21 = (r2 * gc + c1) * 2, k22 = (r2 * gc + c2) * 2;
+                        float tx1 = pts[k11] * wc1 + pts[k12] * wc2;
+                        float ty1 = pts[k11 + 1] * wc1 + pts[k12 + 1] * wc2;
+                        float tx2 = pts[k21] * wc1 + pts[k22] * wc2;
+                        float ty2 = pts[k21 + 1] * wc1 + pts[k22 + 1] * wc2;
+                        px = tx1 * wr1 + tx2 * wr2;
+                        py = ty1 * wr1 + ty2 * wr2;
+                    } else {
+                        int[] rArr = { r0, r1, r2, r3 };
+                        for (int k = 0; k < 4; k++) {
+                            int rowOff = rArr[k] * gc;
+                            int i0 = (rowOff + c0) * 2, i1 = (rowOff + c1) * 2, i2 = (rowOff + c2) * 2, i3 = (rowOff + c3) * 2;
+                            rowEvalX[k] = pts[i0] * wc0 + pts[i1] * wc1 + pts[i2] * wc2 + pts[i3] * wc3;
+                            rowEvalY[k] = pts[i0 + 1] * wc0 + pts[i1 + 1] * wc1 + pts[i2 + 1] * wc2 + pts[i3 + 1] * wc3;
+                        }
+                        px = rowEvalX[0] * wr0 + rowEvalX[1] * wr1 + rowEvalX[2] * wr2 + rowEvalX[3] * wr3;
+                        py = rowEvalY[0] * wr0 + rowEvalY[1] * wr1 + rowEvalY[2] * wr2 + rowEvalY[3] * wr3;
+                    }
+
+                    // Convert normalized [0..1] (top-left origin) to GL NDC [-1..1] (bottom-left origin)
+                    data[off++] = px * 2f - 1f;
+                    data[off++] = 1f - py * 2f;
+                    data[off++] = texX;
+                    data[off++] = glTexY;
+                    data[off++] = u;
+                    data[off++] = v;
+                }
+            }
+            if (vertexBuffer == null || vertexBuffer.capacity() != data.length) {
+                vertexBuffer = ByteBuffer.allocateDirect(data.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            }
+            vertexBuffer.position(0);
+            vertexBuffer.put(data).position(0);
+
+            // Set 2D matrix to invert glTexY (1 - texY) back to Bitmap top-left (texY)
+            Matrix.setIdentityM(identityMatrix, 0);
+            identityMatrix[5] = -1f;
+            identityMatrix[13] = 1f;
+        }
+
+        private static Bitmap fitStillForCanvas(Bitmap src, int outW, int outH, boolean fill) {
+            int sw = src.getWidth();
+            int sh = src.getHeight();
+            if (sw <= 0 || sh <= 0 || outW <= 0 || outH <= 0) return src;
+            double srcAspect = (double) sw / sh;
+            double outAspect = (double) outW / outH;
+            if (Math.abs(srcAspect - outAspect) < 0.005) return src;
+            int cw = Math.min(1920, outW);
+            int ch = Math.max(1, (int) Math.round(cw / outAspect));
+            DisplayGeometry.Bounds b = DisplayGeometry.fit(cw, ch, srcAspect, fill);
+            try {
+                Bitmap framed = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888);
+                Canvas cv = new Canvas(framed);
+                cv.drawColor(Color.BLACK);
+                Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
+                cv.drawBitmap(src, null, new android.graphics.RectF(b.left, b.top, b.left + b.width, b.top + b.height), p);
+                return framed;
+            } catch (OutOfMemoryError | RuntimeException ignored) {
+                return src;
+            }
+        }
+
+        void releaseGl() {
+            invalidateVideoSurface();
+            if (vboMesh != 0 || iboMesh != 0 || vboQuad != 0) {
+                GLES20.glDeleteBuffers(3, new int[]{ vboMesh, iboMesh, vboQuad }, 0);
+                vboMesh = iboMesh = vboQuad = 0;
+                vboMeshAllocated = false;
+            }
+            if (texOes != 0 || tex2d != 0 || texWarpLut != 0 || texMaskLut != 0 || texPattern != 0 || texUserMask != 0) {
+                GLES20.glDeleteTextures(6, new int[]{ texOes, tex2d, texWarpLut, texMaskLut, texPattern, texUserMask }, 0);
+                texOes = tex2d = texWarpLut = texMaskLut = texPattern = texUserMask = 0;
+            }
+            if (locOes != null && locOes.prog != 0) { GLES20.glDeleteProgram(locOes.prog); locOes = null; }
+            if (locOesFast != null && locOesFast.prog != 0) { GLES20.glDeleteProgram(locOesFast.prog); locOesFast = null; }
+            if (locOesPass != null && locOesPass.prog != 0) { GLES20.glDeleteProgram(locOesPass.prog); locOesPass = null; }
+            if (loc2d != null && loc2d.prog != 0) { GLES20.glDeleteProgram(loc2d.prog); loc2d = null; }
+            if (listener != null) hostView.post(listener::onVideoSurfaceDestroyed);
+        }
+
+        private void uploadCalibrationPattern(ProjectionConfig cfg, int w, int h) {
+            // Use exact native 1:1 resolution when GL_OES_texture_npot is available (e.g. 1920x1080 on RK3528),
+            // otherwise fall back to power-of-two 2048x1024 with aspect-compensated oval geometry.
+            int bw = npotMipmapSupported ? Math.min(2048, Math.max(1, w)) : 2048;
+            int bh = npotMipmapSupported ? Math.min(1152, Math.max(1, h)) : 1024;
+            float sx = bw / (float) Math.max(1, w);
+            float sy = bh / (float) Math.max(1, h);
+            Bitmap bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(bmp);
+            String patType = cfg.patternType != null ? cfg.patternType : "grid";
+
+            if ("white".equals(patType)) {
+                cv.drawColor(Color.WHITE);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPattern);
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
+                GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D);
+                bmp.recycle();
+                return;
+            }
+
+            if ("bars".equals(patType)) {
+                int[] barColors = {
+                        Color.rgb(235, 235, 235), Color.rgb(235, 235, 16), Color.rgb(16, 235, 235),
+                        Color.rgb(16, 235, 16), Color.rgb(235, 16, 235), Color.rgb(235, 16, 16),
+                        Color.rgb(16, 16, 235), Color.rgb(16, 16, 16)
+                };
+                Paint bp = new Paint();
+                bp.setStyle(Paint.Style.FILL);
+                float barW = bw / (float) barColors.length;
+                for (int i = 0; i < barColors.length; i++) {
+                    bp.setColor(barColors[i]);
+                    cv.drawRect(i * barW, 0, (i + 1) * barW + 1f, bh * 0.78f, bp);
+                }
+                // Bottom 16-step grayscale ramp for black-level & gamma inspection
+                for (int i = 0; i < 16; i++) {
+                    int g = Math.round(i * (255f / 15f));
+                    bp.setColor(Color.rgb(g, g, g));
+                    cv.drawRect(i * (bw / 16f), bh * 0.78f, (i + 1) * (bw / 16f) + 1f, bh, bp);
+                }
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPattern);
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
+                GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D);
+                bmp.recycle();
+                return;
+            }
+
+            boolean videoOverlay = "video_grid".equals(patType);
+            if (videoOverlay) {
+                cv.drawColor(Color.TRANSPARENT);
+            } else {
+                // V7.0-style distinct zone coloring: deep crimson on non-overlap, vivid emerald on overlap zones!
+                cv.drawColor(Color.rgb(108, 14, 18));
+                if (!"scalable".equals(cfg.mode)) {
+                    Paint zoneP = new Paint();
+                    zoneP.setStyle(Paint.Style.FILL);
+                    zoneP.setColor(Color.rgb(12, 108, 42));
+                    if (cfg.blendLeft > 0.001f) cv.drawRect(0, 0, cfg.blendLeft * bw, bh, zoneP);
+                    if (cfg.blendRight > 0.001f) cv.drawRect((1f - cfg.blendRight) * bw, 0, bw, bh, zoneP);
+                    if (cfg.blendTop > 0.001f) cv.drawRect(0, 0, bw, cfg.blendTop * bh, zoneP);
+                    if (cfg.blendBottom > 0.001f) cv.drawRect(0, (1f - cfg.blendBottom) * bh, bw, bh, zoneP);
+                }
+            }
+
+            int offX = Math.max(0, cfg.canvasOffsetX);
+            int offY = Math.max(0, cfg.canvasOffsetY);
+            int firstMinorX = ((offX / 100) + 1) * 100;
+            int firstMinorY = ((offY / 100) + 1) * 100;
+            int firstMajorX = ((offX / 200) + 1) * 200;
+            int firstMajorY = ((offY / 200) + 1) * 200;
+
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+            p.setStyle(Paint.Style.STROKE);
+
+            // 1. Minor 100px grid aligned to global wall coordinates (offX + x, offY + y)
+            p.setColor(videoOverlay ? Color.argb(150, 96, 195, 255) : Color.argb(135, 255, 255, 255));
+            p.setStrokeWidth(1.5f);
+            for (int gx = firstMinorX; gx < offX + w; gx += 100) {
+                if (gx % 200 == 0) continue;
+                float fx = (gx - offX) * sx;
+                cv.drawLine(fx, 0, fx, bh, p);
+            }
+            for (int gy = firstMinorY; gy < offY + h; gy += 100) {
+                if (gy % 200 == 0) continue;
+                float fy = (gy - offY) * sy;
+                cv.drawLine(0, fy, bw, fy, p);
+            }
+
+            // 2. Major 200px grid aligned to global wall coordinates so adjacent projectors stack identically!
+            p.setColor(videoOverlay ? Color.argb(255, 56, 218, 255) : Color.argb(235, 255, 255, 255));
+            p.setStrokeWidth(2.4f);
+            for (int gx = firstMajorX; gx < offX + w; gx += 200) {
+                float fx = (gx - offX) * sx;
+                cv.drawLine(fx, 0, fx, bh, p);
+            }
+            for (int gy = firstMajorY; gy < offY + h; gy += 200) {
+                float fy = (gy - offY) * sy;
+                cv.drawLine(0, fy, bw, fy, p);
+            }
+
+            // 2b. Major 200px intersection global pixel coordinate labels
+            Paint coordTxt = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+            coordTxt.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+            coordTxt.setTextSize(Math.max(17f, bh * 0.0175f));
+            coordTxt.setColor(Color.argb(245, 255, 255, 255));
+            coordTxt.setTextAlign(Paint.Align.LEFT);
+            if (!videoOverlay) {
+                for (int gy = firstMajorY; gy < offY + h; gy += 200) {
+                    for (int gx = firstMajorX; gx < offX + w - 160; gx += 200) {
+                        if ((gx / 200) % 2 != 1) continue;
+                        cv.drawText(gx + ", " + gy, (gx - offX) * sx + 7f, (gy - offY) * sy - 7f, coordTxt);
+                    }
+                }
+            }
+
+            // 3. Center alignment circle (aspect-compensated so it is a true 1:1 circle on screen!), diagonals & crosshair
+            p.setColor(Color.argb(245, 255, 255, 255));
+            p.setStrokeWidth(2.8f);
+            float screenRad = Math.min(Math.max(1, w), Math.max(1, h)) * 0.36f;
+            float rx = screenRad * sx;
+            float ry = screenRad * sy;
+            cv.drawOval(bw * 0.5f - rx, bh * 0.5f - ry, bw * 0.5f + rx, bh * 0.5f + ry, p);
+
+            p.setColor(Color.argb(255, 255, 224, 32));
+            p.setStrokeWidth(2.6f);
+            cv.drawLine(0, 0, bw, bh, p);
+            cv.drawLine(bw, 0, 0, bh, p);
+            cv.drawLine(bw * 0.5f, 0, bw * 0.5f, bh, p);
+            cv.drawLine(0, bh * 0.5f, bw, bh * 0.5f, p);
+
+            // 4. Outer vivid red border
+            p.setColor(Color.argb(255, 255, 56, 56));
+            p.setStrokeWidth(3.6f);
+            cv.drawRect(1.8f, 1.8f, bw - 1.8f, bh - 1.8f, p);
+
+            // 5. Top / Bottom / Left / Right pixel ruler labels
+            Paint txt = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+            txt.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+            txt.setTextSize(Math.max(18f, bh * 0.0185f));
+            txt.setColor(Color.WHITE);
+            Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+            bg.setColor(Color.argb(215, 4, 8, 16));
+            bg.setStyle(Paint.Style.FILL);
+
+            int stepX = w >= 2400 ? 400 : 200;
+            int startRuleX = ((offX / stepX) + 1) * stepX;
+            txt.setTextAlign(Paint.Align.CENTER);
+            for (int gx = startRuleX; gx < offX + w; gx += stepX) {
+                float fx = (gx - offX) * sx;
+                String lbl = String.valueOf(gx);
+                float tw = txt.measureText(lbl) + 10f;
+                cv.drawRect(fx - tw * 0.5f, 6f, fx + tw * 0.5f, 28f, bg);
+                cv.drawText(lbl, fx, 23f, txt);
+                cv.drawRect(fx - tw * 0.5f, bh - 28f, fx + tw * 0.5f, bh - 6f, bg);
+                cv.drawText(lbl, fx, bh - 11f, txt);
+            }
+            int stepY = h >= 1440 ? 400 : 200;
+            int startRuleY = ((offY / stepY) + 1) * stepY;
+            for (int gy = startRuleY; gy < offY + h; gy += stepY) {
+                float fy = (gy - offY) * sy;
+                String lbl = String.valueOf(gy);
+                float tw = txt.measureText(lbl) + 10f;
+                txt.setTextAlign(Paint.Align.LEFT);
+                cv.drawRect(6f, fy - 11f, 6f + tw, fy + 11f, bg);
+                cv.drawText(lbl, 11f, fy + 6f, txt);
+                txt.setTextAlign(Paint.Align.RIGHT);
+                cv.drawRect(bw - 6f - tw, fy - 11f, bw - 6f, fy + 11f, bg);
+                cv.drawText(lbl, bw - 11f, fy + 6f, txt);
+            }
+
+            // 6. Edge-blend zone green lines, vernier ticks, callouts & control point badges
+            if (!"scalable".equals(cfg.mode)) {
+                Paint gLine = new Paint(Paint.ANTI_ALIAS_FLAG);
+                gLine.setStyle(Paint.Style.STROKE);
+                gLine.setColor(Color.argb(255, 40, 255, 130));
+                gLine.setStrokeWidth(3.2f);
+                Paint gTick = new Paint(Paint.ANTI_ALIAS_FLAG);
+                gTick.setStyle(Paint.Style.STROKE);
+                gTick.setColor(Color.argb(235, 40, 255, 130));
+                gTick.setStrokeWidth(1.8f);
+                Paint gTxt = new Paint(txt);
+                gTxt.setColor(Color.argb(255, 64, 255, 148));
+                gTxt.setTextSize(Math.max(20f, bh * 0.021f));
+
+                if (cfg.blendLeft > 0.001f) {
+                    int pxL = Math.round(cfg.blendLeft * w);
+                    float fx = pxL * sx;
+                    cv.drawLine(fx, 0, fx, bh, gLine);
+                    for (int y = 20; y < h; y += 20) {
+                        float len = (y % 100 == 0) ? 16f : 8f;
+                        cv.drawLine(fx - len, y * sy, fx, y * sy, gTick);
+                    }
+                    drawTag(cv, fx + 12f, bh * 0.35f, "左融合 " + pxL + "px", Paint.Align.LEFT, gTxt, bg);
+                }
+                if (cfg.blendRight > 0.001f) {
+                    int pxR = Math.round(cfg.blendRight * w);
+                    int xPos = w - pxR;
+                    float fx = xPos * sx;
+                    cv.drawLine(fx, 0, fx, bh, gLine);
+                    for (int y = 20; y < h; y += 20) {
+                        float len = (y % 100 == 0) ? 16f : 8f;
+                        cv.drawLine(fx, y * sy, fx + len, y * sy, gTick);
+                    }
+                    drawTag(cv, fx - 12f, bh * 0.35f, "右融合 " + pxR + "px", Paint.Align.RIGHT, gTxt, bg);
+                }
+                if (cfg.blendTop > 0.001f) {
+                    int pxT = Math.round(cfg.blendTop * h);
+                    float fy = pxT * sy;
+                    cv.drawLine(0, fy, bw, fy, gLine);
+                    for (int x = 20; x < w; x += 20) {
+                        float len = (x % 100 == 0) ? 16f : 8f;
+                        cv.drawLine(x * sx, fy - len, x * sx, fy, gTick);
+                    }
+                    drawTag(cv, bw * 0.5f, fy + 24f, "上融合 " + pxT + "px", Paint.Align.CENTER, gTxt, bg);
+                }
+                if (cfg.blendBottom > 0.001f) {
+                    int pxB = Math.round(cfg.blendBottom * h);
+                    int yPos = h - pxB;
+                    float fy = yPos * sy;
+                    cv.drawLine(0, fy, bw, fy, gLine);
+                    for (int x = 20; x < w; x += 20) {
+                        float len = (x % 100 == 0) ? 16f : 8f;
+                        cv.drawLine(x * sx, fy, x * sx, fy + len, gTick);
+                    }
+                    drawTag(cv, bw * 0.5f, fy - 24f, "下融合 " + pxB + "px", Paint.Align.CENTER, gTxt, bg);
+                }
+
+                Paint ptTxt = new Paint(txt);
+                ptTxt.setColor(Color.argb(235, 251, 191, 36));
+                ptTxt.setTextSize(Math.max(15f, bh * 0.015f));
+                ptTxt.setTextAlign(Paint.Align.CENTER);
+                Paint selFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+                selFill.setStyle(Paint.Style.FILL);
+                selFill.setColor(Color.argb(255, 56, 189, 248));
+                Paint selStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+                selStroke.setStyle(Paint.Style.STROKE);
+                selStroke.setColor(Color.WHITE);
+                selStroke.setStrokeWidth(3.2f);
+                int gc = Math.max(2, cfg.gridCols), gr = Math.max(2, cfg.gridRows);
+                for (int r = 0; r < gr; r++) {
+                    float py = (r / (float) (gr - 1)) * bh;
+                    float oy = r == 0 ? 44f : (r == gr - 1 ? -38f : -16f);
+                    for (int c = 0; c < gc; c++) {
+                        int idx = r * gc + c;
+                        float px = (c / (float) (gc - 1)) * bw;
+                        float ox = c == 0 ? 38f : (c == gc - 1 ? -38f : 0f);
+                        if (idx == cfg.selectedPoint) {
+                            android.graphics.Path dm = new android.graphics.Path();
+                            float d = 18f;
+                            dm.moveTo(px, py - d); dm.lineTo(px + d, py); dm.lineTo(px, py + d); dm.lineTo(px - d, py); dm.close();
+                            cv.drawPath(dm, selFill); cv.drawPath(dm, selStroke);
+                            cv.drawLine(px - 36f, py, px + 36f, py, selStroke);
+                            cv.drawLine(px, py - 36f, px, py + 36f, selStroke);
+                            Paint hiTxt = new Paint(ptTxt);
+                            hiTxt.setColor(Color.argb(255, 56, 232, 255));
+                            hiTxt.setTextSize(Math.max(18f, bh * 0.0185f));
+                            drawTag(cv, px + ox, py + oy, "★ " + (r + 1) + "," + (c + 1), Paint.Align.CENTER, hiTxt, bg);
+                        } else {
+                            drawTag(cv, px + ox, py + oy, (r + 1) + "," + (c + 1), Paint.Align.CENTER, ptTxt, bg);
+                        }
+                    }
+                }
+            }
+
+            Paint hudTxt = new Paint(txt);
+            hudTxt.setTextAlign(Paint.Align.CENTER);
+            hudTxt.setTextSize(Math.max(22f, bh * 0.024f));
+            hudTxt.setColor(Color.WHITE);
+            String line1 = w + " × " + h + ("scalable".equals(cfg.mode)
+                    ? " · Scalable LUT"
+                    : (" · " + cfg.gridCols + "×" + cfg.gridRows + ("curve".equals(cfg.warpType) ? " 曲线" : " 直线")));
+            String line2 = "";
+            if (cfg.canvasTotalW > w || cfg.canvasTotalH > h || offX > 0 || offY > 0) {
+                int tw = cfg.canvasTotalW > 0 ? cfg.canvasTotalW : (offX + w);
+                int th = cfg.canvasTotalH > 0 ? cfg.canvasTotalH : (offY + h);
+                line2 = "合成 " + tw + "×" + th + " · 本机 X:" + offX + "–" + (offX + w) + " Y:" + offY + "–" + (offY + h);
+            } else if (cfg.cropLeft > 0.001f || cfg.cropRight < 0.999f || cfg.cropTop > 0.001f || cfg.cropBottom < 0.999f) {
+                line2 = "片源 X:" + Math.round(cfg.cropLeft * w) + "–" + Math.round(cfg.cropRight * w)
+                        + "px  Y:" + Math.round(cfg.cropTop * h) + "–" + Math.round(cfg.cropBottom * h) + "px";
+            }
+            drawTag(cv, bw * 0.5f, bh * 0.5f - (line2.isEmpty() ? 0f : 18f), line1, Paint.Align.CENTER, hudTxt, bg);
+            if (!line2.isEmpty()) {
+                Paint subTxt = new Paint(txt);
+                subTxt.setTextAlign(Paint.Align.CENTER);
+                subTxt.setTextSize(Math.max(16f, bh * 0.017f));
+                subTxt.setColor(Color.argb(240, 125, 211, 252));
+                drawTag(cv, bw * 0.5f, bh * 0.5f + 18f, line2, Paint.Align.CENTER, subTxt, bg);
+            }
+
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPattern);
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
+            bmp.recycle();
+        }
+
+        private static void drawTag(Canvas cv, float x, float y, String text, Paint.Align align, Paint txt, Paint bg) {
+            txt.setTextAlign(align);
+            float tw = txt.measureText(text) + 14f;
+            float th = txt.getTextSize() + 10f;
+            float left = align == Paint.Align.LEFT ? x : (align == Paint.Align.RIGHT ? x - tw : x - tw * 0.5f);
+            cv.drawRoundRect(left, y - th * 0.5f, left + tw, y + th * 0.5f, 5f, 5f, bg);
+            float tx = align == Paint.Align.LEFT ? (left + 7f) : (align == Paint.Align.RIGHT ? (left + tw - 7f) : x);
+            cv.drawText(text, tx, y + txt.getTextSize() * 0.35f, txt);
+        }
+
+        private static int linkProgram(String vSrc, String fSrc) {
+            int vs = compileShader(GLES20.GL_VERTEX_SHADER, vSrc);
+            int fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fSrc);
+            if (vs == 0 || fs == 0) return 0;
+            int prog = GLES20.glCreateProgram();
+            GLES20.glAttachShader(prog, vs);
+            GLES20.glAttachShader(prog, fs);
+            GLES20.glLinkProgram(prog);
+            int[] status = new int[1];
+            GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, status, 0);
+            if (status[0] == 0) {
+                Log.e(TAG, "GL link failed: " + GLES20.glGetProgramInfoLog(prog));
+                GLES20.glDeleteProgram(prog);
+                return 0;
+            }
+            GLES20.glDeleteShader(vs);
+            GLES20.glDeleteShader(fs);
+            return prog;
+        }
+
+        private static int compileShader(int type, String src) {
+            int s = GLES20.glCreateShader(type);
+            GLES20.glShaderSource(s, src);
+            GLES20.glCompileShader(s);
+            int[] status = new int[1];
+            GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, status, 0);
+            if (status[0] == 0) {
+                Log.e(TAG, "GL shader compile failed (" + type + "): " + GLES20.glGetShaderInfoLog(s));
+                GLES20.glDeleteShader(s);
+                return 0;
+            }
+            return s;
+        }
+    }
+}

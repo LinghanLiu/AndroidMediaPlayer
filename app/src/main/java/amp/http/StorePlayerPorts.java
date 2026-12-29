@@ -20,8 +20,114 @@ public final class StorePlayerPorts implements Routes.Ports {
         /** Nonblocking request for the player's actual presentation surface. No screenshot fallback. */
         default void requestPreview() throws Routes.Failure {}
         default Routes.PreviewFrame previewFrame() throws Routes.Failure {return null;}
+        default JsonObject syncStatus() throws Routes.Failure {return null;}
+        default JsonObject updateSync(String role, int groupId, String masterHost) throws Routes.Failure {
+            throw new Routes.Failure(501, "sync_unavailable", "Multi-box sync is unavailable.");
+        }
+        default JsonObject ndiStatus() throws Routes.Failure {
+            throw new Routes.Failure(501, "ndi_unavailable", "NDI discovery is unavailable.");
+        }
+        default JsonObject ndiScan() throws Routes.Failure {
+            throw new Routes.Failure(501, "ndi_unavailable", "NDI discovery is unavailable.");
+        }
+        default JsonObject ndiBind(String ndiName, String name, String host, int port) throws Routes.Failure {
+            throw new Routes.Failure(501, "ndi_unavailable", "NDI discovery is unavailable.");
+        }
+        default JsonObject ndiUnbind(String id) throws Routes.Failure {
+            throw new Routes.Failure(501, "ndi_unavailable", "NDI discovery is unavailable.");
+        }
+        default void ndiPlay(String ndiName, String host, int port) throws Routes.Failure {
+            throw new Routes.Failure(501, "ndi_unavailable", "NDI playback is unavailable.");
+        }
         /** Enqueue a refresh on the player owner; called after successful persistent CAS only. */
         default void configurationChanged() {}
+        /** Called after an editable welcome banner program is updated in-place so active playback refreshes live. */
+        default void welcomeUpdated(String mediaId) {}
+        default JsonObject castStatus() throws Routes.Failure {
+            throw new Routes.Failure(501, "cast_unavailable", "Screen cast is unavailable.");
+        }
+        default JsonObject castUpdate(String deviceName, Boolean airplayEnabled, Boolean miracastEnabled, Boolean dlnaEnabled) throws Routes.Failure {
+            throw new Routes.Failure(501, "cast_unavailable", "Screen cast is unavailable.");
+        }
+        default JsonObject castStop() throws Routes.Failure {
+            throw new Routes.Failure(501, "cast_unavailable", "Screen cast is unavailable.");
+        }
+        default JsonObject clusterDevices() throws Routes.Failure {
+            throw new Routes.Failure(501, "cluster_unavailable", "LAN discovery is unavailable.");
+        }
+        default JsonObject clusterScan() throws Routes.Failure {
+            throw new Routes.Failure(501, "cluster_unavailable", "LAN discovery is unavailable.");
+        }
+        default JsonObject networkStatus() throws Routes.Failure {
+            throw new Routes.Failure(501, "network_unavailable", "Network manager is unavailable.");
+        }
+        default JsonObject networkUpdateAp(Boolean enabled, Boolean autoEnabled, String ssid, String password) throws Routes.Failure {
+            throw new Routes.Failure(501, "network_unavailable", "Network manager is unavailable.");
+        }
+        default JsonObject networkWifiScan() throws Routes.Failure {
+            throw new Routes.Failure(501, "network_unavailable", "Network manager is unavailable.");
+        }
+        default JsonObject networkWifiConnect(String ssid, String security, String password) throws Routes.Failure {
+            throw new Routes.Failure(501, "network_unavailable", "Network manager is unavailable.");
+        }
+        default JsonObject systemHealth() throws Routes.Failure {
+            throw new Routes.Failure(501, "system_unavailable", "System health is unavailable.");
+        }
+        default JsonObject systemExportConfig() throws Routes.Failure {
+            throw new Routes.Failure(501, "system_unavailable", "Config export is unavailable.");
+        }
+        default JsonObject systemImportConfig(JsonObject bundle) throws Routes.Failure {
+            throw new Routes.Failure(501, "system_unavailable", "Config import is unavailable.");
+        }
+        default long systemEstimateFullBackupBytes() throws Routes.Failure { return 0L; }
+        default void systemExportFullBackup(OutputStream out) throws IOException, Routes.Failure {
+            throw new Routes.Failure(501, "system_unavailable", "Full backup is unavailable.");
+        }
+        default JsonObject systemRestoreBackup(long length, InputStream body) throws IOException, Routes.Failure {
+            throw new Routes.Failure(501, "system_unavailable", "Backup restore is unavailable.");
+        }
+        default JsonObject systemReset() throws Routes.Failure {
+            throw new Routes.Failure(501, "system_unavailable", "Factory reset is unavailable.");
+        }
+        default JsonObject systemUpgradeApk(long length, InputStream body) throws IOException, Routes.Failure {
+            throw new Routes.Failure(501, "system_unavailable", "OTA upgrade is unavailable.");
+        }
+        default JsonObject systemReboot() throws Routes.Failure {
+            throw new Routes.Failure(501, "system_unavailable", "Remote reboot is unavailable.");
+        }
+        default JsonObject projectionStatus(String peerHost) throws Routes.Failure {
+            throw new Routes.Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionUpdate(String peerHost, JsonObject patch) throws Routes.Failure {
+            throw new Routes.Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionReset(String peerHost) throws Routes.Failure {
+            throw new Routes.Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionUploadScalable(String peerHost, String filename, long length, InputStream body) throws IOException, Routes.Failure {
+            throw new Routes.Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionClearScalable(String peerHost) throws Routes.Failure {
+            throw new Routes.Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionUploadMask(String peerHost, String filename, long length, InputStream body) throws IOException, Routes.Failure {
+            throw new Routes.Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionClearMask(String peerHost) throws Routes.Failure {
+            throw new Routes.Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default void projectionExportFile(String peerHost, OutputStream out) throws IOException, Routes.Failure {
+            throw new Routes.Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionCluster() throws Routes.Failure {
+            throw new Routes.Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionGroupLayout(JsonObject req) throws Routes.Failure {
+            throw new Routes.Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
+        default JsonObject projectionGroupAction(JsonObject req) throws Routes.Failure {
+            throw new Routes.Failure(501, "projection_unavailable", "Projection blending is unavailable.");
+        }
     }
     public interface Assets { Routes.Response get(String path); }
     private final MediaPlaylistStore store;
@@ -43,6 +149,128 @@ public final class StorePlayerPorts implements Routes.Ports {
     @Override public long submit(Routes.Command cmd) throws Routes.Failure { return player.submit(cmd); }
     @Override public void requestPreview() throws Routes.Failure {player.requestPreview();}
     @Override public Routes.PreviewFrame previewFrame() throws Routes.Failure {return player.previewFrame();}
+    @Override public JsonObject syncStatus() throws Routes.Failure {return player.syncStatus();}
+    @Override public JsonObject updateSync(String role, int groupId, String masterHost) throws Routes.Failure {
+        return player.updateSync(role, groupId, masterHost);
+    }
+    @Override public JsonObject castStatus() throws Routes.Failure { return player.castStatus(); }
+    @Override public JsonObject castUpdate(String deviceName, Boolean airplayEnabled, Boolean miracastEnabled, Boolean dlnaEnabled) throws Routes.Failure {
+        return player.castUpdate(deviceName, airplayEnabled, miracastEnabled, dlnaEnabled);
+    }
+    @Override public JsonObject castStop() throws Routes.Failure { return player.castStop(); }
+    @Override public JsonObject clusterDevices() throws Routes.Failure { return player.clusterDevices(); }
+    @Override public JsonObject clusterScan() throws Routes.Failure { return player.clusterScan(); }
+    @Override public JsonObject networkStatus() throws Routes.Failure { return player.networkStatus(); }
+    @Override public JsonObject networkUpdateAp(Boolean enabled, Boolean autoEnabled, String ssid, String password) throws Routes.Failure {
+        return player.networkUpdateAp(enabled, autoEnabled, ssid, password);
+    }
+    @Override public JsonObject networkWifiScan() throws Routes.Failure { return player.networkWifiScan(); }
+    @Override public JsonObject networkWifiConnect(String ssid, String security, String password) throws Routes.Failure {
+        return player.networkWifiConnect(ssid, security, password);
+    }
+    @Override public JsonObject systemHealth() throws Routes.Failure { return player.systemHealth(); }
+    @Override public JsonObject systemExportConfig() throws Routes.Failure { return player.systemExportConfig(); }
+    @Override public JsonObject systemImportConfig(JsonObject bundle) throws Routes.Failure {
+        return player.systemImportConfig(bundle);
+    }
+    @Override public long systemEstimateFullBackupBytes() throws Routes.Failure {
+        return player.systemEstimateFullBackupBytes();
+    }
+    @Override public void systemExportFullBackup(OutputStream out) throws IOException, Routes.Failure {
+        player.systemExportFullBackup(out);
+    }
+    @Override public JsonObject systemRestoreBackup(long length, InputStream body) throws IOException, Routes.Failure {
+        return player.systemRestoreBackup(length, body);
+    }
+    @Override public JsonObject systemReset() throws Routes.Failure { return player.systemReset(); }
+    @Override public JsonObject systemUpgradeApk(long length, InputStream body) throws IOException, Routes.Failure {
+        return player.systemUpgradeApk(length, body);
+    }
+    @Override public JsonObject systemReboot() throws Routes.Failure { return player.systemReboot(); }
+    @Override public JsonObject projectionStatus(String peerHost) throws Routes.Failure { return player.projectionStatus(peerHost); }
+    @Override public JsonObject projectionUpdate(String peerHost, JsonObject patch) throws Routes.Failure {
+        return player.projectionUpdate(peerHost, patch);
+    }
+    @Override public JsonObject projectionReset(String peerHost) throws Routes.Failure { return player.projectionReset(peerHost); }
+    @Override public JsonObject projectionUploadScalable(String peerHost, String filename, long length, InputStream body) throws IOException, Routes.Failure {
+        return player.projectionUploadScalable(peerHost, filename, length, body);
+    }
+    @Override public JsonObject projectionClearScalable(String peerHost) throws Routes.Failure {
+        return player.projectionClearScalable(peerHost);
+    }
+    @Override public JsonObject projectionUploadMask(String peerHost, String filename, long length, InputStream body) throws IOException, Routes.Failure {
+        return player.projectionUploadMask(peerHost, filename, length, body);
+    }
+    @Override public JsonObject projectionClearMask(String peerHost) throws Routes.Failure {
+        return player.projectionClearMask(peerHost);
+    }
+    @Override public void projectionExportFile(String peerHost, OutputStream out) throws IOException, Routes.Failure {
+        player.projectionExportFile(peerHost, out);
+    }
+    @Override public JsonObject projectionCluster() throws Routes.Failure { return player.projectionCluster(); }
+    @Override public JsonObject projectionGroupLayout(JsonObject req) throws Routes.Failure {
+        return player.projectionGroupLayout(req);
+    }
+    @Override public JsonObject projectionGroupAction(JsonObject req) throws Routes.Failure {
+        return player.projectionGroupAction(req);
+    }
+
+    @Override public JsonObject ndiStatus() throws Routes.Failure { return player.ndiStatus(); }
+    @Override public JsonObject ndiScan() throws Routes.Failure { return player.ndiScan(); }
+    @Override public JsonObject ndiBind(String ndiName, String name, String host, int port) throws Routes.Failure {
+        return player.ndiBind(ndiName, name, host, port);
+    }
+    @Override public JsonObject ndiUnbind(String id) throws Routes.Failure { return player.ndiUnbind(id); }
+    @Override public void ndiPlay(String ndiName, String host, int port) throws Routes.Failure {
+        player.ndiPlay(ndiName, host, port);
+    }
+    @Override public Routes.Media addNdiMedia(String displayName, String ndiName, String host, int port) throws Routes.Failure {
+        try {
+            return dto(store.importNdi(displayName, ndiName, host, port));
+        } catch (IllegalArgumentException e) {
+            throw new Routes.Failure(400, "invalid_ndi", e.getMessage());
+        } catch (IOException e) {
+            throw unavailable();
+        }
+    }
+    @Override public Routes.Media createWelcome(String displayName, JsonObject config) throws Routes.Failure {
+        try {
+            return dto(store.importWelcome(displayName, config.toString()));
+        } catch (IllegalArgumentException e) {
+            throw new Routes.Failure(400, "invalid_welcome", e.getMessage());
+        } catch (IOException e) {
+            throw unavailable();
+        }
+    }
+    @Override public JsonObject getWelcome(String mediaId) throws Routes.Failure {
+        try {
+            MediaPlaylistStore.WelcomeData data = store.readWelcome(mediaId);
+            JsonObject out = new JsonObject();
+            out.addProperty("id", data.mediaId);
+            out.addProperty("name", data.displayName);
+            out.add("config", com.google.gson.JsonParser.parseString(data.configJson).getAsJsonObject());
+            return out;
+        } catch (MediaPlaylistStore.MediaNotFoundException e) {
+            throw new Routes.Failure(404, "media_not_found", "Welcome program not found.");
+        } catch (IllegalArgumentException e) {
+            throw new Routes.Failure(400, "invalid_welcome", e.getMessage());
+        } catch (IOException e) {
+            throw unavailable();
+        }
+    }
+    @Override public Routes.Media updateWelcome(String mediaId, String displayName, JsonObject config) throws Routes.Failure {
+        try {
+            MediaPlaylistStore.MediaRecord rec = store.updateWelcome(mediaId, displayName, config.toString());
+            try { player.welcomeUpdated(mediaId); } catch (RuntimeException ignored) { }
+            return dto(rec);
+        } catch (MediaPlaylistStore.MediaNotFoundException e) {
+            throw new Routes.Failure(404, "media_not_found", "Welcome program not found.");
+        } catch (IllegalArgumentException e) {
+            throw new Routes.Failure(400, "invalid_welcome", e.getMessage());
+        } catch (IOException e) {
+            throw unavailable();
+        }
+    }
     @Override public Routes.Storage storage() throws Routes.Failure {
         try {
             MediaPlaylistStore.Storage capacity=store.storage();
@@ -52,10 +280,36 @@ public final class StorePlayerPorts implements Routes.Ports {
     @Override public void deleteMedia(String id) throws Routes.Failure {
         try {store.deleteMedia(id);}
         catch(MediaPlaylistStore.MediaInUseException e){
-            throw new Routes.Failure(409,"media_in_use","Media is referenced by the playlist or is in use.");
+            if (e.active) {
+                throw new Routes.Failure(409,"media_active","该素材正在播放或预览占用中，请稍候或先切换其他节目后再删除。");
+            }
+            throw new Routes.Failure(409,"media_in_use","此素材仍被播放列表引用，请先从列表移除并保存。");
         } catch(MediaPlaylistStore.MediaNotFoundException e){
             throw new Routes.Failure(404,"media_not_found","Media not found.");
         } catch(IOException e){throw unavailable();}
+    }
+    @Override public Routes.MediaStream openMediaStream(String id) throws Routes.Failure {
+        try {
+            String mime="video/mp4";
+            for(MediaPlaylistStore.MediaRecord r : store.media()) {
+                if(id.equals(r.mediaId) && r.displayName!=null) {
+                    String lower=r.displayName.toLowerCase(java.util.Locale.ROOT);
+                    if(lower.endsWith(".webm")) mime="video/webm";
+                    else if(lower.endsWith(".mkv")) mime="video/x-matroska";
+                    else if(lower.endsWith(".mov")) mime="video/quicktime";
+                    else if(lower.endsWith(".ts") || lower.endsWith(".m2ts")) mime="video/mp2t";
+                    else if(lower.endsWith(".png")) mime="image/png";
+                    else if(lower.endsWith(".jpg") || lower.endsWith(".jpeg")) mime="image/jpeg";
+                    break;
+                }
+            }
+            MediaPlaylistStore.MediaHold hold=store.holdMedia(id);
+            return new Routes.MediaStream(hold.file, mime, hold);
+        } catch(MediaPlaylistStore.MediaNotFoundException e) {
+            throw new Routes.Failure(404,"media_not_found","Media not found.");
+        } catch(IOException e) {
+            throw unavailable();
+        }
     }
     @Override public List<Routes.Media> media() throws Routes.Failure {
         try {
@@ -136,9 +390,14 @@ public final class StorePlayerPorts implements Routes.Ports {
     }
     @Override public Routes.PlayerSettings replacePlayerSettings(long expected,String repeatMode,Map<String,String> next,
                                                                    Integer imageDurationMs,String displayMode,Integer transitionDurationMs) throws Routes.Failure {
+        return replacePlayerSettings(expected,repeatMode,next,imageDurationMs,displayMode,transitionDurationMs,null);
+    }
+    @Override public Routes.PlayerSettings replacePlayerSettings(long expected,String repeatMode,Map<String,String> next,
+                                                                   Integer imageDurationMs,String displayMode,Integer transitionDurationMs,
+                                                                   Boolean autoPlay) throws Routes.Failure {
         try {
             DevicePlayerSettingsStore.Snapshot persisted=store.savePlayerSettings(expected,MediaPlaylistStore.parseMode(repeatMode),next,imageDurationMs,
-                    displayMode==null?null:DevicePlayerSettingsStore.parseDisplayMode(displayMode),transitionDurationMs);
+                    displayMode==null?null:DevicePlayerSettingsStore.parseDisplayMode(displayMode),transitionDurationMs,autoPlay);
             notifyConfigurationChanged();
             return convertSettings(persisted);
         } catch(MediaPlaylistStore.VersionConflictException e){throw conflict("Player settings");}
@@ -152,7 +411,7 @@ public final class StorePlayerPorts implements Routes.Ports {
     }
     private static Routes.PlayerSettings convertSettings(DevicePlayerSettingsStore.Snapshot s) {
         return new Routes.PlayerSettings(s.settingsVersion,MediaPlaylistStore.modeName(s.repeatMode),s.customNext,s.imageDurationMs,
-                DevicePlayerSettingsStore.displayModeName(s.displayMode),s.transitionDurationMs);
+                DevicePlayerSettingsStore.displayModeName(s.displayMode),s.transitionDurationMs,s.autoPlay);
     }
     private Map<String,MediaPlaylistStore.MediaRecord> records() throws IOException {
         Map<String,MediaPlaylistStore.MediaRecord> output=new HashMap<>();
@@ -160,13 +419,15 @@ public final class StorePlayerPorts implements Routes.Ports {
         return output;
     }
     private static Routes.Media dto(MediaPlaylistStore.MediaRecord r) {
-        return new Routes.Media(r.mediaId,r.displayName,r.sizeBytes,mediaKind(r.media),r.receivedBytes);
+        return new Routes.Media(r.mediaId,r.displayName,r.sizeBytes,mediaKind(r.media),r.receivedBytes,r.modifiedAtMs);
     }
     private static String mediaKind(PlaylistPolicy.Media media) {
         switch(media){
             case STILL_IMAGE:return "image";
             case AUDIO:return "audio";
             case VIDEO:return "video";
+            case NDI_STREAM:return "ndi";
+            case WELCOME_BANNER:return "welcome";
             default:throw new IllegalArgumentException("unknown storage media kind");
         }
     }

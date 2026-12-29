@@ -20,10 +20,15 @@ public final class PasswordAccount {
     private final byte[] salt, verifier;
     private final int iterations;
     private final boolean localFactory;
+    private final int minimumPasswordLength;
 
     private PasswordAccount(String username, byte[] salt, byte[] verifier, int iterations, boolean localFactory) {
+        this(username,salt,verifier,iterations,localFactory,localFactory?1:12);
+    }
+    private PasswordAccount(String username, byte[] salt, byte[] verifier, int iterations, boolean localFactory, int minimumPasswordLength) {
         this.usernameField = usernameField(username);
         this.salt = salt; this.verifier = verifier; this.iterations = iterations; this.localFactory=localFactory;
+        this.minimumPasswordLength=minimumPasswordLength;
     }
 
     /** Provisioning only. Run off the UI thread, retain the record only, and wipe the caller's password array. */
@@ -60,6 +65,14 @@ public final class PasswordAccount {
     }
     boolean isLocalFactory(){return localFactory;}
 
+    /** Fixed product login selected by the device owner. */
+    public static PasswordAccount fixedAdministratorAccount() throws GeneralSecurityException {
+        byte[] salt=new byte[SALT_BYTES];new SecureRandom().nextBytes(salt);
+        char[] password=factoryPassword();
+        try {return new PasswordAccount("admin",salt,derive(password,salt,ITERATIONS),ITERATIONS,false,1);}
+        finally {Arrays.fill(password,'\0');}
+    }
+
     /** Device-side explicit LAN setup can refuse any imported verifier for the known factory password. */
     public boolean usesFactoryPassword()throws GeneralSecurityException {
         if(localFactory)return true;
@@ -78,7 +91,7 @@ public final class PasswordAccount {
     /** Same derivation path for wrong usernames and wrong passwords of valid shape. */
     boolean verify(String username, char[] password) throws GeneralSecurityException {
         if(username==null || !USER.matcher(username).matches() ||
-                !validPassword(password,localFactory?1:12))return false;
+                !validPassword(password,minimumPasswordLength))return false;
         byte[] candidate=derive(password,salt,iterations);
         try {
             return MessageDigest.isEqual(verifier,candidate) & MessageDigest.isEqual(usernameField,usernameField(username));

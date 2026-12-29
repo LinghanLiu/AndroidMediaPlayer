@@ -22,7 +22,8 @@ public final class MediaPlaylistStore {
     private static final int LEGACY_SETTINGS_MAGIC = 0x414d5331;
     private static final int DURATION_SETTINGS_MAGIC = 0x414d5332;
     private static final int DISPLAY_SETTINGS_MAGIC = 0x414d5333;
-    private static final int SETTINGS_MAGIC = 0x414d5334;
+    private static final int TRANSITION_SETTINGS_MAGIC = 0x414d5334;
+    private static final int SETTINGS_MAGIC = 0x414d5335;
     private static final String TRASH_PREFIX = ".trash-";
     private static final Map<File, Integer> ACTIVE = new HashMap<>();
     private static final int LEGACY_HEAD_MAGIC = 0x414d4831;
@@ -46,14 +47,20 @@ public final class MediaPlaylistStore {
         /** Non-null only for a still image validated by the configured trusted decoder. */
         public final ImagePayload.Format stillFormat;
         public final int width, height;
+        public final long modifiedAtMs;
 
         private MediaRecord(String mediaId, String displayName, PlaylistPolicy.Media media, long sizeBytes, String sha256,
                             ImagePayload.Format stillFormat, int width, int height) {
-            this(mediaId,displayName,media,sizeBytes,sha256,stillFormat,width,height,sizeBytes);
+            this(mediaId,displayName,media,sizeBytes,sha256,stillFormat,width,height,sizeBytes,0L);
         }
 
         private MediaRecord(String mediaId, String displayName, PlaylistPolicy.Media media, long sizeBytes, String sha256,
                             ImagePayload.Format stillFormat, int width, int height,long receivedBytes) {
+            this(mediaId,displayName,media,sizeBytes,sha256,stillFormat,width,height,receivedBytes,System.currentTimeMillis());
+        }
+
+        private MediaRecord(String mediaId, String displayName, PlaylistPolicy.Media media, long sizeBytes, String sha256,
+                            ImagePayload.Format stillFormat, int width, int height,long receivedBytes,long modifiedAtMs) {
             this.mediaId = mediaId;
             this.receivedBytes = receivedBytes;
             this.displayName = displayName;
@@ -63,6 +70,7 @@ public final class MediaPlaylistStore {
             this.stillFormat = stillFormat;
             this.width = width;
             this.height = height;
+            this.modifiedAtMs = modifiedAtMs;
         }
     }
 
@@ -219,6 +227,127 @@ public final class MediaPlaylistStore {
                               Objects.requireNonNull(decoder, "decoder"));
     }
 
+    /** Create or reuse a library entry representing a live NDI source so it can join playlists. */
+    public MediaRecord importNdi(String displayName, String ndiName, String host, int port) throws IOException {
+        requireDisplayName(displayName);
+        String cleanNdi = ndiName == null ? "" : ndiName.trim();
+        String cleanHost = host == null ? "" : host.trim();
+        int cleanPort = (port > 0 && port <= 65535) ? port : 0;
+        if (cleanNdi.isEmpty() && cleanHost.isEmpty()) {
+            throw new IllegalArgumentException("NDI source name or host is required");
+        }
+        StringBuilder sb = new StringBuilder(128);
+        sb.append("{\"ndiName\":\"");
+        appendJsonEscaped(sb, cleanNdi);
+        sb.append("\",\"host\":\"");
+        appendJsonEscaped(sb, cleanHost);
+        sb.append("\",\"port\":").append(cleanPort).append('}');
+        byte[] payload = sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String targetHash = hex(digest().digest(payload));
+        synchronized (UPLOAD_LOCK) {
+            synchronized (LOCK) {
+                for (MediaRecord existing : media()) {
+                    if (existing.media == PlaylistPolicy.Media.NDI_STREAM && targetHash.equals(existing.sha256)) {
+                        return existing;
+                    }
+                }
+            }
+            return importInternal(new ByteArrayInputStream(payload), payload.length,
+                                  displayName, PlaylistPolicy.Media.NDI_STREAM, null);
+        }
+    }
+
+    private static void appendJsonEscaped(StringBuilder sb, String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"' || c == '\\') { sb.append('\\').append(c); }
+            else if (c >= 0x20) { sb.append(c); }
+        }
+    }
+
+    public static final class WelcomeData {
+        public final String mediaId;
+        public final String displayName;
+        public final String configJson;
+        private WelcomeData(String mediaId, String displayName, String configJson) {
+            this.mediaId = mediaId;
+            this.displayName = displayName;
+            this.configJson = configJson;
+        }
+    }
+
+    /** Create a new editable welcome banner program in the media library. */
+    public MediaRecord importWelcome(String displayName, String configJson) throws IOException {
+        requireDisplayName(displayName);
+        if (configJson == null || configJson.trim().isEmpty()) {
+            throw new IllegalArgumentException("Welcome configuration is required");
+        }
+        byte[] payload = configJson.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (payload.length > 256 * 1024) throw new IllegalArgumentException("Welcome configuration is too large");
+        return importInternal(new ByteArrayInputStream(payload), payload.length,
+                              displayName, PlaylistPolicy.Media.WELCOME_BANNER, null);
+    }
+
+    /** Update an existing welcome banner program in-place without changing its mediaId or playlist links. */
+    public MediaRecord updateWelcome(String mediaId, String displayName, String configJson) throws IOException {
+        requireMediaId(mediaId);
+        requireDisplayName(displayName);
+        if (configJson == null || configJson.trim().isEmpty()) {
+            throw new IllegalArgumentException("Welcome configuration is required");
+        }
+        byte[] payload = configJson.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (payload.length > 256 * 1024) throw new IllegalArgumentException("Welcome configuration is too large");
+        String sha = hex(digest().digest(payload));
+        synchronized (UPLOAD_LOCK) {
+            synchronized (LOCK) {
+                MediaRecord existing = readMedia(mediaId);
+                if (existing.media != PlaylistPolicy.Media.WELCOME_BANNER) {
+                    throw new IllegalArgumentException("Media is not a welcome banner program");
+                }
+                File dir = directoryFor(mediaId);
+                File payloadTmp = new File(dir, "payload.tmp");
+                File recordTmp = new File(dir, "record.tmp");
+                File payloadFile = new File(dir, "payload");
+                File recordFile = new File(dir, "record");
+                long now = System.currentTimeMillis();
+                MediaRecord updated = new MediaRecord(mediaId, displayName, PlaylistPolicy.Media.WELCOME_BANNER,
+                                                      payload.length, sha, null, 0, 0, payload.length, now);
+                try {
+                    try (FileOutputStream fos = new FileOutputStream(payloadTmp)) {
+                        fos.write(payload);
+                        fos.flush();
+                        fos.getFD().sync();
+                    }
+                    writeFrame(recordTmp, encodeMedia(updated));
+                    java.nio.file.Files.move(payloadTmp.toPath(), payloadFile.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    java.nio.file.Files.move(recordTmp.toPath(), recordFile.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    return readMedia(mediaId);
+                } catch (IOException | RuntimeException e) {
+                    delete(payloadTmp);
+                    delete(recordTmp);
+                    throw e;
+                }
+            }
+        }
+    }
+
+    /** Read the persisted JSON configuration of an editable welcome banner program. */
+    public WelcomeData readWelcome(String mediaId) throws IOException {
+        requireMediaId(mediaId);
+        synchronized (LOCK) {
+            MediaRecord rec = readMedia(mediaId);
+            if (rec.media != PlaylistPolicy.Media.WELCOME_BANNER) {
+                throw new IllegalArgumentException("Media is not a welcome banner program");
+            }
+            File payloadFile = new File(directoryFor(mediaId), "payload");
+            String json = new String(java.nio.file.Files.readAllBytes(payloadFile.toPath()),
+                                     java.nio.charset.StandardCharsets.UTF_8);
+            return new WelcomeData(rec.mediaId, rec.displayName, json);
+        }
+    }
+
     private MediaRecord importInternal(InputStream input, long expectedSize, String displayName,
                                         PlaylistPolicy.Media media, ImagePayload.Validator decoder) throws IOException {
         Objects.requireNonNull(input, "input");
@@ -317,6 +446,10 @@ public final class MediaPlaylistStore {
                     // Do not expose incomplete/damaged imported records. Payload still counts against quota.
                 }
             }
+            records.sort((a, b) -> {
+                int cmp = Long.compare(b.modifiedAtMs, a.modifiedAtMs);
+                return cmp != 0 ? cmp : a.mediaId.compareTo(b.mediaId);
+            });
             return Collections.unmodifiableList(records);
         }
     }
@@ -474,6 +607,14 @@ public final class MediaPlaylistStore {
                                                                   Map<String, String> customNext, Integer imageDurationMs,
                                                                   DevicePlayerSettingsStore.DisplayMode displayMode,
                                                                   Integer transitionDurationMs) throws IOException {
+        return savePlayerSettings(expectedSettingsVersion,repeatMode,customNext,imageDurationMs,displayMode,transitionDurationMs,null);
+    }
+
+    public DevicePlayerSettingsStore.Snapshot savePlayerSettings(long expectedSettingsVersion, PlaylistPolicy.Mode repeatMode,
+                                                                  Map<String, String> customNext, Integer imageDurationMs,
+                                                                  DevicePlayerSettingsStore.DisplayMode displayMode,
+                                                                  Integer transitionDurationMs,
+                                                                  Boolean autoPlay) throws IOException {
         synchronized (LOCK) {
             DevicePlayerSettingsStore.Snapshot current = loadSettings();
             if (current.settingsVersion != expectedSettingsVersion) throw new VersionConflictException(current.settingsVersion);
@@ -481,7 +622,8 @@ public final class MediaPlaylistStore {
                 nextVersion(settingsDir, current.settingsVersion), repeatMode, customNext,
                 imageDurationMs == null ? current.imageDurationMs : imageDurationMs,
                 displayMode == null ? current.displayMode : displayMode,
-                transitionDurationMs == null ? current.transitionDurationMs : transitionDurationMs);
+                transitionDurationMs == null ? current.transitionDurationMs : transitionDurationMs,
+                autoPlay == null ? current.autoPlay : autoPlay);
             buildPolicy(loadPlaylist(), next);
             commit(settingsDir, next.settingsVersion, encodeSettings(next));
             return next;
@@ -650,7 +792,8 @@ public final class MediaPlaylistStore {
                 if (loaded.legacy) {
                     long upgradedVersion = nextVersion(settingsDir, settings.settingsVersion);
                     settings = new DevicePlayerSettingsStore.Snapshot(upgradedVersion, settings.repeatMode,
-                            settings.customNext, settings.imageDurationMs, settings.displayMode,settings.transitionDurationMs);
+                            settings.customNext, settings.imageDurationMs, settings.displayMode,
+                            settings.transitionDurationMs, settings.autoPlay);
                     commit(settingsDir, upgradedVersion, encodeSettings(settings));
                 }
                 if (decoded.legacy) {
@@ -690,7 +833,7 @@ public final class MediaPlaylistStore {
             try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(
                     readFrame(new File(settingsDir, fileName(version)))))) {
                 int magic = in.readInt();
-                if ((magic != SETTINGS_MAGIC && magic != DISPLAY_SETTINGS_MAGIC && magic != DURATION_SETTINGS_MAGIC && magic != LEGACY_SETTINGS_MAGIC)
+                if ((magic != SETTINGS_MAGIC && magic != TRANSITION_SETTINGS_MAGIC && magic != DISPLAY_SETTINGS_MAGIC && magic != DURATION_SETTINGS_MAGIC && magic != LEGACY_SETTINGS_MAGIC)
                         || in.readLong() != version) {
                     throw new IOException("Bad settings version");
                 }
@@ -698,11 +841,13 @@ public final class MediaPlaylistStore {
                 PlaylistPolicy.Mode mode = parseMode(in.readUTF());
                 Map<String, String> jumps = readRules(in);
                 int duration = magic == LEGACY_SETTINGS_MAGIC ? DevicePlayerSettingsStore.DEFAULT_IMAGE_DURATION_MS : in.readInt();
-                DevicePlayerSettingsStore.DisplayMode displayMode = magic==SETTINGS_MAGIC || magic==DISPLAY_SETTINGS_MAGIC
+                DevicePlayerSettingsStore.DisplayMode displayMode = (magic==SETTINGS_MAGIC || magic==TRANSITION_SETTINGS_MAGIC || magic==DISPLAY_SETTINGS_MAGIC)
                     ? DevicePlayerSettingsStore.parseDisplayMode(in.readUTF()) : DevicePlayerSettingsStore.DEFAULT_DISPLAY_MODE;
-                int transition=legacy ? DevicePlayerSettingsStore.DEFAULT_TRANSITION_DURATION_MS : in.readInt();
+                int transition = (magic==SETTINGS_MAGIC || magic==TRANSITION_SETTINGS_MAGIC)
+                    ? in.readInt() : DevicePlayerSettingsStore.DEFAULT_TRANSITION_DURATION_MS;
+                boolean autoPlay = magic==SETTINGS_MAGIC ? in.readBoolean() : DevicePlayerSettingsStore.DEFAULT_AUTO_PLAY;
                 if (in.read() != -1) throw new IOException("Trailing settings bytes");
-                return new SettingsRevision(new DevicePlayerSettingsStore.Snapshot(version, mode, jumps, duration, displayMode,transition), legacy);
+                return new SettingsRevision(new DevicePlayerSettingsStore.Snapshot(version, mode, jumps, duration, displayMode, transition, autoPlay), legacy);
             }
         } catch (IOException | IllegalArgumentException | NullPointerException corrupt) {
             throw new StoreUnavailableException("Committed settings revision unavailable", corrupt);
@@ -779,6 +924,7 @@ public final class MediaPlaylistStore {
             out.writeInt(settings.imageDurationMs);
             out.writeUTF(DevicePlayerSettingsStore.displayModeName(settings.displayMode));
             out.writeInt(settings.transitionDurationMs);
+            out.writeBoolean(settings.autoPlay);
         }
         return bytes.toByteArray();
     }
@@ -851,7 +997,8 @@ public final class MediaPlaylistStore {
                     || !hash.matches("[a-f0-9]{64}") || in.read() != -1) {
                 throw new IOException("Invalid or incomplete media record");
             }
-            return new MediaRecord(id, name, media, size, hash, format, width, height);
+            long modMs = Math.max(payload.lastModified(), record.lastModified());
+            return new MediaRecord(id, name, media, size, hash, format, width, height, size, modMs);
         } catch (IllegalArgumentException corrupt) {
             throw new IOException("Invalid media record", corrupt);
         }
@@ -981,5 +1128,198 @@ public final class MediaPlaylistStore {
             result[i * 2 + 1] = digits[bytes[i] & 15];
         }
         return new String(result);
+    }
+
+    /** Estimates uncompressed total bytes for progress reporting during full ZIP backup. */
+    public long estimateFullBackupBytes() {
+        synchronized (LOCK) {
+            return dirBytes(mediaDir) + dirBytes(playlistDir) + dirBytes(settingsDir) + 4096L;
+        }
+    }
+
+    private static long dirBytes(File dir) {
+        if (!dir.isDirectory()) return 0L;
+        File[] children = dir.listFiles();
+        if (children == null) return 0L;
+        long sum = 0L;
+        for (File c : children) {
+            String name = c.getName();
+            if (name.startsWith(STAGE_PREFIX) || name.startsWith(TRASH_PREFIX)) continue;
+            if (c.isDirectory()) sum += dirBytes(c);
+            else if (c.isFile()) sum += c.length();
+        }
+        return sum;
+    }
+
+    /** Streams configJson + mediaDir + playlistDir + settingsDir into a ZIP archive. */
+    public void exportFullZip(OutputStream out, byte[] configJsonBytes) throws IOException {
+        synchronized (UPLOAD_LOCK) {
+            synchronized (LOCK) {
+                java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(new BufferedOutputStream(out, 65536));
+                zos.setLevel(0); // Store mode: media files (MP4/JPG/PNG) are already compressed, zero CPU waste & exact progress!
+                if (configJsonBytes != null && configJsonBytes.length > 0) {
+                    zos.putNextEntry(new java.util.zip.ZipEntry("zhibo-config.json"));
+                    zos.write(configJsonBytes);
+                    zos.closeEntry();
+                }
+                addDirectoryToZip(zos, mediaDir, "store/media");
+                addDirectoryToZip(zos, playlistDir, "store/playlists");
+                addDirectoryToZip(zos, settingsDir, "store/player-settings");
+                zos.finish();
+                zos.flush();
+            }
+        }
+    }
+
+    private static void addDirectoryToZip(java.util.zip.ZipOutputStream zos, File dir, String prefix) throws IOException {
+        if (!dir.isDirectory()) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        byte[] buf = new byte[65536];
+        for (File child : children) {
+            String name = child.getName();
+            if (name.startsWith(STAGE_PREFIX) || name.startsWith(TRASH_PREFIX)) continue;
+            String entryPath = prefix + "/" + name;
+            if (child.isDirectory()) {
+                addDirectoryToZip(zos, child, entryPath);
+            } else if (child.isFile()) {
+                zos.putNextEntry(new java.util.zip.ZipEntry(entryPath));
+                try (InputStream in = new BufferedInputStream(new FileInputStream(child), 65536)) {
+                    int n;
+                    while ((n = in.read(buf)) != -1) zos.write(buf, 0, n);
+                }
+                zos.closeEntry();
+            }
+        }
+    }
+
+    /**
+     * Restores mediaDir, playlistDir, and settingsDir from a full backup ZIP.
+     * Returns the embedded zhibo-config.json string if present, or null.
+     */
+    public String restoreFromFullZip(InputStream in) throws IOException {
+        synchronized (UPLOAD_LOCK) {
+            synchronized (LOCK) {
+                File base = mediaDir.getParentFile();
+                if (base == null) throw new IOException("Invalid store base");
+                File stage = new File(base, ".restore-stage-" + System.currentTimeMillis());
+                ensureDir(stage);
+                String configJson = null;
+                boolean sawStoreEntry = false;
+                try (java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(new BufferedInputStream(in, 65536))) {
+                    byte[] buf = new byte[65536];
+                    java.util.zip.ZipEntry entry;
+                    while ((entry = zis.getNextEntry()) != null) {
+                        String rawName = entry.getName();
+                        if (rawName == null || rawName.contains("..") || rawName.startsWith("/") || rawName.startsWith("\\")) {
+                            throw new IOException("Invalid entry in backup archive");
+                        }
+                        if ("zhibo-config.json".equals(rawName)) {
+                            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                            int n;
+                            while ((n = zis.read(buf)) != -1) {
+                                if (baos.size() + n > 512 * 1024) throw new IOException("Config entry too large");
+                                baos.write(buf, 0, n);
+                            }
+                            configJson = new String(baos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+                        } else if (rawName.startsWith("store/media/") || rawName.startsWith("store/playlists/")
+                                || rawName.startsWith("store/player-settings/")) {
+                            sawStoreEntry = true;
+                            String rel = rawName.substring("store/".length());
+                            File dst = new File(stage, rel).getCanonicalFile();
+                            String stageCanon = stage.getCanonicalPath() + File.separator;
+                            if (!dst.getPath().startsWith(stageCanon)) {
+                                throw new IOException("Zip path traversal rejected");
+                            }
+                            if (entry.isDirectory()) {
+                                ensureDir(dst);
+                            } else {
+                                File parent = dst.getParentFile();
+                                if (parent != null) ensureDir(parent);
+                                try (FileOutputStream fos = new FileOutputStream(dst)) {
+                                    int n;
+                                    while ((n = zis.read(buf)) != -1) fos.write(buf, 0, n);
+                                    fos.getFD().sync();
+                                }
+                            }
+                        }
+                        zis.closeEntry();
+                    }
+                } catch (IOException e) {
+                    deleteRecursively(stage);
+                    throw e;
+                }
+
+                if (!sawStoreEntry && configJson == null) {
+                    deleteRecursively(stage);
+                    throw new IOException("不是有效的智播系统全量备份包");
+                }
+
+                // Replace store directories atomically-ish under LOCK
+                ACTIVE.clear();
+                clearDirectoryContents(mediaDir);
+                clearDirectoryContents(playlistDir);
+                clearDirectoryContents(settingsDir);
+                copyTree(new File(stage, "media"), mediaDir);
+                copyTree(new File(stage, "playlists"), playlistDir);
+                copyTree(new File(stage, "player-settings"), settingsDir);
+                deleteRecursively(stage);
+                initialize();
+                return configJson;
+            }
+        }
+    }
+
+    /** Deletes all media, playlists, and player settings and re-initializes an empty store. */
+    public void resetAll() throws IOException {
+        synchronized (UPLOAD_LOCK) {
+            synchronized (LOCK) {
+                ACTIVE.clear();
+                clearDirectoryContents(mediaDir);
+                clearDirectoryContents(playlistDir);
+                clearDirectoryContents(settingsDir);
+                initialize();
+            }
+        }
+    }
+
+    private static void clearDirectoryContents(File dir) {
+        if (!dir.isDirectory()) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File c : children) deleteRecursively(c);
+    }
+
+    private static void deleteRecursively(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (File c : children) deleteRecursively(c);
+            }
+        }
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+    }
+
+    private static void copyTree(File src, File dst) throws IOException {
+        if (!src.isDirectory()) return;
+        ensureDir(dst);
+        File[] children = src.listFiles();
+        if (children == null) return;
+        for (File c : children) {
+            File target = new File(dst, c.getName());
+            if (c.isDirectory()) {
+                copyTree(c, target);
+            } else if (c.isFile()) {
+                if (!c.renameTo(target)) {
+                    byte[] buf = new byte[65536];
+                    try (InputStream in = new FileInputStream(c); FileOutputStream out = new FileOutputStream(target)) {
+                        int n;
+                        while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                    }
+                }
+            }
+        }
     }
 }

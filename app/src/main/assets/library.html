@@ -4,137 +4,1006 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>AndroidMediaPlayer · 设备控制</title>
+<title>智播系统 · 列表与素材</title>
 <link rel="stylesheet" href="/assets/control.css">
 <script defer src="/assets/control.js"></script>
 </head>
 <body>
 <header class="bar">
   <div class="wrap bar-inner">
-    <a class="brand" href="/" data-route><span aria-hidden="true">▶</span> AndroidMediaPlayer</a>
-    <nav aria-label="页面">
-      <a href="/" data-route id="navControl">设备控制</a><a href="/playlist" data-route id="navPlaylist">播放列表</a>
-    <button id="logout" type="button" data-icon="logout" hidden>退出登录</button></nav>
+    <a class="brand" href="/" data-route>
+      <span class="brand-mark" aria-hidden="true">▶</span>
+      <span>智播系统</span>
+    </a>
+    <nav class="nav-tabs" id="mainNav" aria-label="页面" hidden>
+      <a href="/" data-route id="navControl">设备控制</a>
+      <a href="/playlist" data-route id="navPlaylist">列表与素材</a>
+    </nav>
+    <div class="bar-actions" id="topActions" hidden>
+      <span id="online" class="badge">连接中</span>
+      <button id="openProjectionModal" class="ghost small" type="button">投影融合</button>
+      <button id="openClusterModal" class="ghost small" type="button">局域网设备</button>
+      <button id="openCastModal" class="ghost small" type="button">手机投屏</button>
+      <button id="openSystemModal" class="ghost small" type="button">设备管理</button>
+      <button id="blank" class="blackout-pill" type="button" disabled>启用黑屏</button>
+      <button id="logout" class="ghost" type="button" data-icon="logout" hidden>退出登录</button>
+    </div>
   </div>
 </header>
+
 <main class="wrap">
-<section id="publicShell" class="intro" aria-labelledby="publicTitle">
-  <div><p class="eyebrow">ANDROID MEDIA PLAYER</p><h1 id="publicTitle">播放列表</h1>
-  <p id="publicDescription">素材管理与播放顺序。管理功能仅对已登录用户开放。</p></div>
-</section>
-<form id="auth" class="card auth" method="post" aria-labelledby="loginTitle">
-  <h2 id="loginTitle">管理登录</h2>
-  <p class="muted">请使用管理员提供的账号登录。</p>
-  <label for="username">用户名</label>
-  <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
-  <label for="password">密码</label>
-  <input id="password" name="password" type="password" autocomplete="current-password" required>
-  <div class="btn-row"><button class="primary" type="submit" disabled>登录</button></div>
-  <p id="authMessage" class="feedback" role="status" aria-live="polite"></p>
-  <noscript>管理登录需要浏览器启用 JavaScript。</noscript>
-</form>
-<section id="control" hidden>
-  <div class="intro"><div><h1>设备控制</h1></div><span id="online" class="badge">连接中</span></div>
-  <div class="dashboard">
-  <div class="card" id="controlQueue">
-    <div class="setting"><h2>当前播放列表</h2><span id="controlDirty" class="badge" role="status" aria-live="polite">未读取</span></div>
-    <label for="controlSearch" class="sr">搜索播放条目</label><input id="controlSearch" type="search" placeholder="搜索播放条目">
-    <ol id="controlItems" class="items compact-items"></ol>
-    <div class="btn-row"><button id="saveControlOrder" class="primary" type="button" data-icon="save" aria-label="保存顺序" title="保存顺序" disabled>保存顺序</button><button id="reloadControlOrder" data-icon="refresh">读取设备列表</button><a id="editControlPlaylist" class="button" href="/playlist" data-route data-icon="edit" aria-label="编辑播放列表" title="编辑播放列表">编辑播放列表</a></div>
-    <p id="controlOrderMessage" class="feedback" role="status"></p>
-  </div>
-  <div class="dashboard-right">
-    <div class="card" id="settingsCard">
-      <h2>播放设置</h2>
-    <p id="controlMessage" class="feedback" role="status" aria-live="polite"></p>
-      <div class="now-row">
-        <h3 id="now">等待设备回报</h3>
-        <span id="status" class="badge">未取得状态</span><span id="blankNote" class="muted"></span>
+  <section id="authShell" class="login-wrap">
+    <div class="login-card">
+      <div id="publicShell" class="login-head" aria-labelledby="publicTitle">
+        <div class="brand-mark login-mark" aria-hidden="true">▶</div>
+        <p class="eyebrow">智播系统 · 局域网控制台</p>
+        <h1 id="publicTitle">列表与素材</h1>
+        <p id="publicDescription" class="muted">请登录以管理播放与素材。</p>
       </div>
-      <div class="timeline one-line-timeline">
-        <span id="elapsed" class="time-value">–</span>
-        <label class="sr" for="seek">播放进度</label><input id="seek" type="range" min="0" max="0" value="0" disabled>
-        <span id="duration" class="time-value">–</span>
-      </div>
-      <div id="transport" class="btn-row playback-tools" role="group" aria-label="播放操作">
-        <button data-action="previous" data-icon="previous">上一项</button><button data-action="pause" data-icon="pause">暂停</button><button data-action="resume" data-icon="play">继续播放</button><button data-action="stop" data-icon="stop">停止</button><button data-action="next" data-icon="next">下一项</button><button id="blank" disabled>启用黑屏</button><button id="reloadControl" data-icon="refresh">刷新设备</button>
-      </div>
-      <div class="control-strip" role="group" aria-label="音量与播放设置">
-        <div class="volume-inline">
-          <label for="volume">音量</label>
-          <input id="volume" type="range" min="0" max="100" value="0" disabled>
-          <output id="volumeText" for="volume">–</output>
+      <form id="auth" class="auth" method="post" aria-labelledby="loginTitle">
+        <h2 id="loginTitle" class="sr">管理登录</h2>
+        <div class="field">
+          <label for="username">用户名</label>
+          <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
         </div>
-        <div class="control-option">
-          <label for="controlMode">循环</label><select id="controlMode" disabled></select>
+        <div class="field">
+          <label for="password">密码</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
         </div>
-        <div class="control-option">
-          <label for="imageDuration">图片停留</label>
-          <input id="imageDuration" type="number" min="0.25" max="600" step="0.001" inputmode="decimal" placeholder="5" aria-describedby="durationHint" disabled><span aria-hidden="true">秒</span>
-          <span id="durationHint" class="sr">全局图片停留时间，单位秒，范围 0.25 到 600 秒。</span>
-        </div>
-        <div class="control-option display-option">
-          <label for="displayMode">显示比例</label>
-          <select id="displayMode" aria-describedby="displayModeHint" disabled>
-            <option value="source">资源比例</option><option value="window">窗口比例</option>
-          </select>
-          <span id="displayModeHint" class="sr">资源比例保留素材原有比例，可能留边；窗口比例铺满窗口，可能拉伸。</span>
-        </div>
-        <div class="control-option">
-          <label for="transitionDuration">切换效果</label>
-          <select id="transitionDuration" disabled>
-            <option value="0">无效果</option><option value="400">快速</option><option value="1000" selected>慢速</option>
-          </select>
-        </div>
-      </div>
-      <div id="settingsJumps" hidden></div>
-      <div class="btn-row"><button id="saveSettings" disabled>应用设置</button><button id="reloadSettings" data-icon="refresh">读取设备设置</button></div>
-      <p id="settingsMessage" class="feedback" role="status"></p>
+        <button class="primary login-submit" type="submit" disabled>登录</button>
+        <p id="authMessage" class="feedback" role="status" aria-live="polite"></p>
+        <noscript>管理登录需要浏览器启用 JavaScript。</noscript>
+      </form>
     </div>
-    <div id="previewTile" class="card">
-      <h2>画面预览</h2>
-      <label class="check"><input type="checkbox" id="previewEnabled"> 显示设备预览</label>
-      <p id="previewStatus" class="muted" role="status">预览已关闭。</p>
-      <img id="previewImage" alt="设备回传的最新预览" hidden>
-      <p class="preview-placeholder" aria-hidden="true">暂无画面</p>
+  </section>
+
+  <section id="control" hidden>
+    <h1 class="sr">设备控制</h1>
+    <div class="console-grid">
+      <div class="left-stage">
+        <div id="previewTile" class="card monitor-card collapsed">
+          <div class="monitor-head">
+            <div class="monitor-title">
+              <h2>画面预览</h2>
+              <span id="blankNote" class="badge warn" hidden></span>
+            </div>
+            <label class="switch">
+              <span id="previewSwitchText">显示设备预览</span>
+              <input type="checkbox" id="previewEnabled">
+            </label>
+          </div>
+          <div id="previewStage" class="monitor-screen" hidden>
+            <img id="previewImage" alt="设备回传的最新预览" hidden>
+            <video id="previewVideo" muted playsinline preload="auto" hidden></video>
+            <p class="preview-placeholder" aria-hidden="true">暂无画面</p>
+            <p id="previewStatus" class="monitor-hud" role="status">预览已关闭。</p>
+          </div>
+        </div>
+
+        <div id="deckCard" class="card deck-card">
+          <div class="deck-top">
+            <div class="deck-meta">
+              <h3 id="now" class="deck-title">等待设备回报</h3>
+            </div>
+            <div class="deck-badges">
+              <span id="fpsBadge" class="badge accent" hidden></span>
+              <span id="status" class="badge">未取得状态</span>
+            </div>
+          </div>
+          <div class="timeline one-line-timeline">
+            <span id="elapsed" class="time-value">–</span>
+            <label class="sr" for="seek">播放进度</label>
+            <input id="seek" type="range" min="0" max="0" value="0" disabled>
+            <span id="duration" class="time-value">–</span>
+          </div>
+          <div class="deck-controls">
+            <div id="transport" class="transport-btns" role="group" aria-label="播放操作">
+              <button type="button" data-action="previous" data-icon="previous">上一项</button>
+              <button type="button" data-action="pause" data-icon="pause">暂停</button>
+              <button type="button" data-action="resume" data-icon="play">继续播放</button>
+              <button type="button" data-action="stop" data-icon="stop">停止</button>
+              <button type="button" data-action="next" data-icon="next">下一项</button>
+              <button type="button" id="reloadControl" class="ghost" data-icon="refresh">刷新设备</button>
+            </div>
+            <div class="vol-wrap" role="group" aria-label="音量控制">
+              <label for="volume">音量</label>
+              <input id="volume" type="range" min="0" max="100" value="0" disabled>
+              <output id="volumeText" for="volume">–</output>
+            </div>
+          </div>
+          <p id="controlMessage" class="feedback" role="status" aria-live="polite"></p>
+        </div>
+      </div>
+
+      <div id="sidePanel" class="card side-panel">
+        <div class="panel-top">
+          <div class="panel-tabs" role="tablist" aria-label="控制面板切换">
+            <button type="button" id="tabQueueBtn" class="active" role="tab" aria-selected="true" aria-controls="controlQueue">
+              <span>当前队列</span>
+              <span id="controlCount" class="count-chip">0</span>
+              <span id="controlDirtyDot" class="dirty-dot" hidden aria-hidden="true"></span>
+            </button>
+            <button type="button" id="tabSettingsBtn" role="tab" aria-selected="false" aria-controls="settingsCard">
+              <span>播放参数</span>
+              <span id="settingsDirtyDot" class="dirty-dot" hidden aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+
+        <div id="controlQueue" class="panel-tab-body" role="tabpanel" aria-labelledby="tabQueueBtn">
+          <div class="panel-subhead">
+            <div class="search-box">
+              <label for="controlSearch" class="sr">搜索播放条目</label>
+              <input id="controlSearch" type="search" placeholder="搜索播放条目…">
+            </div>
+            <span id="controlDirty" class="badge" role="status" aria-live="polite">未读取</span>
+          </div>
+          <div class="panel-scroll scroll-area">
+            <ol id="controlItems" class="items compact-items"></ol>
+          </div>
+          <div class="panel-foot">
+            <div class="btn-row">
+              <button id="reloadControlOrder" type="button" data-icon="refresh">读取设备列表</button>
+              <a id="editControlPlaylist" class="button ghost" href="/playlist" data-route>编辑列表 →</a>
+            </div>
+            <p id="controlOrderMessage" class="feedback" role="status"></p>
+          </div>
+        </div>
+
+        <div id="settingsCard" class="panel-tab-body" role="tabpanel" aria-labelledby="tabSettingsBtn" hidden>
+          <div class="panel-subhead settings-subhead">
+            <span class="muted small-note">播放与同步配置</span>
+            <span id="settingsBadge" class="badge">已同步</span>
+          </div>
+          <div class="panel-scroll scroll-area">
+            <div class="settings-stack" role="group" aria-label="播放与多机同步设置">
+              <div class="field">
+                <label for="controlMode">循环模式</label>
+                <select id="controlMode" disabled></select>
+              </div>
+              <div class="field">
+                <label for="imageDuration">图片停留</label>
+                <div class="suffix-wrap">
+                  <input id="imageDuration" type="number" min="0.25" max="600" step="0.001" inputmode="decimal" placeholder="5" disabled>
+                  <span aria-hidden="true">秒</span>
+                </div>
+              </div>
+              <div class="field">
+                <label for="displayMode">显示比例</label>
+                <select id="displayMode" disabled>
+                  <option value="window" selected>窗口比例</option>
+                  <option value="source">资源比例</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="transitionDuration">切换效果</label>
+                <select id="transitionDuration" disabled>
+                  <option value="0" selected>无效果</option>
+                  <option value="400">快速</option>
+                  <option value="1000">慢速</option>
+                </select>
+              </div>
+              <div class="setting-toggle-row">
+                <span class="toggle-label">开机自动播放</span>
+                <label class="switch">
+                  <input type="checkbox" id="autoPlay" checked disabled>
+                </label>
+              </div>
+              <div class="settings-divider"></div>
+              <div class="field">
+                <label for="syncRole">多机同步</label>
+                <select id="syncRole" disabled>
+                  <option value="standalone">关闭</option>
+                  <option value="master">主端</option>
+                  <option value="slave">从端</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="syncGroup">同步分组</label>
+                <input id="syncGroup" type="number" min="1" max="99" step="1" value="1" disabled>
+              </div>
+              <div id="syncMasterRow" class="field span-2" hidden>
+                <label for="syncMasterHost">主机 IP</label>
+                <input id="syncMasterHost" type="text" placeholder="留空自动发现，或填如 192.168.1.11" autocomplete="off" spellcheck="false" disabled>
+              </div>
+            </div>
+            <div id="settingsJumps" class="jumps-box" hidden></div>
+            <div id="syncSection" class="sync-status-wrap">
+              <p id="syncDetail" class="sync-detail muted"></p>
+              <ul id="syncPeers" class="sync-peers" hidden></ul>
+              <p id="syncMessage" class="feedback" role="status" aria-live="polite"></p>
+            </div>
+          </div>
+          <div class="panel-foot">
+            <div class="btn-row">
+              <button id="saveSettings" class="primary" type="button" disabled>应用设置</button>
+              <button id="reloadSettings" type="button" data-icon="refresh">读取</button>
+            </div>
+            <p id="settingsMessage" class="feedback" role="status"></p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="playlist" hidden>
+    <h1 class="sr">列表与素材</h1>
+    <div id="storageSummary" class="card storage-strip" aria-label="设备容量" role="group" aria-busy="false">
+      <div class="storage-info">
+        <div class="meter-block">
+          <div class="meter-labels">
+            <strong>应用素材用量</strong>
+            <span><span id="storageUsed">–</span> / <span id="storageQuota">–</span></span>
+          </div>
+          <progress id="storageMeter" class="meter-progress" max="100" value="0" aria-label="应用素材配额使用比例"></progress>
+        </div>
+        <dl class="storage-chips">
+          <div><dt>盒子总容量</dt><dd id="storageTotal">–</dd></div>
+          <div><dt>盒子可用</dt><dd id="storageAvailable">–</dd></div>
+        </dl>
+      </div>
+      <div class="storage-actions">
+        <button id="toggleUploadDrawer" class="primary" type="button" data-with-icon="upload" aria-expanded="false" aria-controls="uploadDrawer">上传素材</button>
+        <button id="openWelcomeEditor" type="button">制作欢迎词</button>
+        <button id="openNdiModal" type="button">NDI 信号</button>
+        <button id="reloadMedia" class="ghost" type="button" data-icon="refresh">刷新素材</button>
+      </div>
+      <p id="storageMessage" class="feedback storage-feedback" role="status" aria-live="polite"></p>
     </div>
 
-  </div></div>
-</section>
-<section id="playlist" hidden>
-  <div class="intro"><div><h1>播放列表</h1></div><a class="button" href="/" data-route>返回控制</a></div>
-  <div class="management">
-    <section id="mediaLibrary" class="card" aria-labelledby="mediaTitle">
-      <div class="setting"><h2 id="mediaTitle">素材库</h2><button id="reloadMedia" data-icon="refresh">刷新素材</button></div>
+    <div id="uploadDrawer" class="card upload-drawer" hidden>
+      <div class="drawer-head">
+        <h2>上传素材入库</h2>
+        <button id="closeUploadDrawer" class="ghost icon-button sm" type="button" aria-label="收起上传面板">✕</button>
+      </div>
       <form id="uploadForm">
-        <label for="file">选择素材（可多选）</label><input type="file" id="file" multiple aria-describedby="uploadHint" required>
-        <p id="uploadHint" class="muted">可混选视频和 JPG、JPEG、PNG 图片。</p>
-        <div class="btn-row"><button type="submit" id="upload" data-with-icon="upload">上传入库</button></div>
+        <label for="file" id="dropzone" class="dropzone">
+          <strong>点击选择文件，或将视频 / 图片拖拽到此处</strong>
+          <span id="uploadHint" class="muted">支持视频、JPG、PNG</span>
+          <span id="selectedFilesNote" class="selected-files-note"></span>
+        </label>
+        <input type="file" id="file" class="sr" multiple aria-describedby="uploadHint" required>
+        <div class="btn-row">
+          <button type="submit" id="upload" class="primary" data-with-icon="upload">上传入库</button>
+        </div>
       </form>
       <progress id="uploadProgress" hidden max="100" aria-label="当前文件上传进度"></progress>
       <p id="mediaMessage" class="feedback" role="status" aria-live="polite"></p>
       <ul id="uploadResults" class="upload-results" aria-label="本批上传结果" hidden></ul>
-      <div id="storageSummary" class="storage-inline" aria-label="设备容量" role="group" aria-busy="false">
-        <dl>
-          <div><dt>盒子总容量</dt><dd id="storageTotal">–</dd></div>
-          <div><dt>盒子可用</dt><dd id="storageAvailable">–</dd></div>
-          <div><dt>应用素材用量／配额</dt><dd><span id="storageUsed">–</span> / <span id="storageQuota">–</span></dd></div>
-        </dl>
-        <p id="storageMessage" class="feedback" role="status" aria-live="polite"></p>
-      </div>
-      <div class="btn-row"><button id="addSelected" class="primary" disabled>加入播放列表</button><output id="selectionCount">已选 0 项</output></div>
-      <ul id="mediaItems" class="items compact-items"></ul>
-      <p id="pickerMessage" class="feedback" role="status"></p>
-    </section>
-    <section id="playlistEditor" class="card" aria-labelledby="playlistTitle">
-      <div class="setting"><h2 id="playlistTitle">播放列表</h2><span id="dirty" class="badge">读取中</span></div>
-      <p class="muted">拖动或用箭头排序。移除条目不删除素材。</p>
-      <ol id="listItems" class="items compact-items"></ol>
-      <div class="btn-row"><button id="save" class="primary">保存列表</button><button id="reloadPlaylist" data-icon="refresh">重新读取设备列表</button></div>
-      <p id="listMessage" class="feedback" role="status" aria-live="polite"></p>
-    </section>
-  </div>
-</section>
+    </div>
+
+    <div class="dual-lists">
+      <section id="mediaLibrary" class="card pane-card" aria-labelledby="mediaTitle">
+        <div class="pane-head">
+          <div class="pane-title-row">
+            <h2 id="mediaTitle">素材库 <span id="mediaCount" class="count-chip">0</span></h2>
+            <div class="seg" id="mediaFilterGroup" role="group" aria-label="素材筛选">
+              <button type="button" class="active" data-filter="all">全部</button>
+              <button type="button" data-filter="video">视频</button>
+              <button type="button" data-filter="image">图片</button>
+              <button type="button" data-filter="unused">未入列</button>
+            </div>
+          </div>
+          <div class="toolbar-grid">
+            <div class="search-box toolbar-search">
+              <label for="mediaSearch" class="sr">搜索素材文件名</label>
+              <input id="mediaSearch" type="search" placeholder="按文件名快速搜索素材…">
+            </div>
+            <label for="mediaSort" class="sr">排序方式</label>
+            <select id="mediaSort" class="sort-select">
+              <option value="default">最新优先</option>
+              <option value="oldest">最早优先</option>
+              <option value="name">名称 A-Z</option>
+              <option value="sizeDesc">体积从大到小</option>
+              <option value="sizeAsc">体积从小到大</option>
+            </select>
+          </div>
+          <div class="sub-toolbar">
+            <label class="check-all">
+              <input type="checkbox" id="mediaSelectAll">
+              <span>全选当前列表</span>
+            </label>
+            <p id="pickerMessage" class="feedback inline-feedback" role="status"></p>
+          </div>
+        </div>
+        <div class="pane-scroll scroll-area">
+          <ul id="mediaItems" class="items compact-items"></ul>
+        </div>
+        <div class="pane-foot">
+          <output id="selectionCount">已选 0 项</output>
+          <button id="addSelected" class="primary" type="button" disabled>加入播放列表 →</button>
+        </div>
+      </section>
+
+      <section id="playlistEditor" class="card pane-card" aria-labelledby="playlistTitle">
+        <div class="pane-head">
+          <div class="pane-title-row">
+            <h2 id="playlistTitle">播放列表编排 <span id="playlistCount" class="count-chip">0</span></h2>
+            <span id="dirty" class="badge">读取中</span>
+          </div>
+        </div>
+        <div id="playlistScroll" class="pane-scroll scroll-area">
+          <ol id="listItems" class="items compact-items"></ol>
+        </div>
+        <div class="pane-foot">
+          <div class="btn-row">
+            <button id="save" class="primary" type="button">保存列表</button>
+            <button id="reloadPlaylist" type="button" data-icon="refresh">重新读取设备列表</button>
+          </div>
+          <p id="listMessage" class="feedback inline-feedback" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+    </div>
+  </section>
 </main>
+<div id="jumpModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="jumpModalTitle">
+  <div class="modal-dialog card">
+    <div class="modal-head">
+      <h2 id="jumpModalTitle">自定义跳转规则</h2>
+      <button id="closeJumpModal" type="button" class="ghost small">关闭</button>
+    </div>
+    <div id="jumpModalBody" class="modal-body"></div>
+    <div class="modal-foot">
+      <button id="jumpModalDone" type="button" class="ghost">暂存并返回</button>
+      <button id="jumpModalApply" type="button" class="primary">应用并保存</button>
+    </div>
+  </div>
+</div>
+<div id="welcomeModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="welcomeModalTitle">
+  <div class="modal-dialog welcome-dialog card">
+    <div class="modal-head">
+      <div class="monitor-title">
+        <h2 id="welcomeModalTitle">制作欢迎词节目</h2>
+        <span id="wlResBadge" class="badge accent">1920×1080</span>
+      </div>
+      <button id="closeWelcomeModal" type="button" class="ghost small">关闭</button>
+    </div>
+    <div class="welcome-grid">
+      <div class="welcome-preview-col">
+        <div class="welcome-canvas-wrap">
+          <canvas id="welcomeCanvas" width="1920" height="1080"></canvas>
+        </div>
+        <div class="welcome-presets" id="wlPresets" role="group" aria-label="快捷主题">
+          <button type="button" class="ghost small" data-preset="red">政务红金</button>
+          <button type="button" class="ghost small" data-preset="blue">科技深蓝</button>
+          <button type="button" class="ghost small" data-preset="gold">典雅墨金</button>
+          <button type="button" class="ghost small" data-preset="emerald">翡翠会务</button>
+          <button type="button" class="ghost small" data-preset="purple">紫金盛典</button>
+          <button type="button" class="ghost small" data-preset="light">极简纯白</button>
+        </div>
+      </div>
+      <div class="welcome-form-col modal-scroll">
+        <div class="field">
+          <label for="wlName">节目名称</label>
+          <input id="wlName" type="text" placeholder="欢迎词" maxlength="60">
+        </div>
+        <div class="seg wl-tabs" id="wlTabs" role="tablist">
+          <button type="button" class="active" data-wltab="title">主标题</button>
+          <button type="button" data-wltab="sub">副标题</button>
+          <button type="button" data-wltab="bg">背景与装饰</button>
+        </div>
+
+        <div id="wlTabTitle" class="wl-tab-pane">
+          <div class="field">
+            <label for="wlTitle">主标题内容</label>
+            <textarea id="wlTitle" rows="2">热烈欢迎各位领导莅临指导</textarea>
+          </div>
+          <div class="wl-two-col">
+            <div class="field">
+              <label for="wlTitleFont">字体</label>
+              <select id="wlTitleFont">
+                <option value="sans" selected>黑体 / 微软雅黑</option>
+                <option value="serif">宋体</option>
+                <option value="kaiti">楷体</option>
+                <option value="fangsong">仿宋</option>
+                <option value="round">圆体</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="wlTitleAlign">对齐</label>
+              <select id="wlTitleAlign">
+                <option value="center" selected>居中</option>
+                <option value="left">左对齐</option>
+                <option value="right">右对齐</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="wlTitleSize">字号 <span id="wlTitleSizeVal">108</span>px</label>
+              <input id="wlTitleSize" type="range" min="36" max="220" step="2" value="108">
+            </div>
+            <div class="field">
+              <label for="wlTitleSpacing">字间距 <span id="wlTitleSpacingVal">2</span>px</label>
+              <input id="wlTitleSpacing" type="range" min="-4" max="36" step="1" value="2">
+            </div>
+            <div class="field">
+              <label for="wlTitleLineHeight">行距 <span id="wlTitleLineHeightVal">1.35</span></label>
+              <input id="wlTitleLineHeight" type="range" min="1.0" max="2.2" step="0.05" value="1.35">
+            </div>
+            <div class="field">
+              <label for="wlTitleColor">文字色</label>
+              <input id="wlTitleColor" type="color" value="#fde047">
+            </div>
+            <div class="field">
+              <label for="wlTitlePosX">水平位置 <span id="wlTitlePosXVal">50</span>%</label>
+              <input id="wlTitlePosX" type="range" min="10" max="90" step="1" value="50">
+            </div>
+            <div class="field">
+              <label for="wlTitlePosY">垂直位置 <span id="wlTitlePosYVal">44</span>%</label>
+              <input id="wlTitlePosY" type="range" min="10" max="90" step="1" value="44">
+            </div>
+          </div>
+          <div class="wl-style-pills" id="wlTitlePills">
+            <button type="button" class="ghost small active" data-wstyle="titleBold">加粗</button>
+            <button type="button" class="ghost small" data-wstyle="titleItalic">斜体</button>
+            <button type="button" class="ghost small active" data-wstyle="titleShadow">阴影</button>
+            <button type="button" class="ghost small" data-wstyle="titleStroke">描边</button>
+          </div>
+          <div id="wlTitleShadowOpts" class="wl-two-col wl-subbox">
+            <div class="field">
+              <label for="wlTitleShadowColor">阴影色</label>
+              <input id="wlTitleShadowColor" type="color" value="#000000">
+            </div>
+            <div class="field">
+              <label for="wlTitleShadowBlur">阴影模糊 <span id="wlTitleShadowBlurVal">18</span>px</label>
+              <input id="wlTitleShadowBlur" type="range" min="0" max="48" step="1" value="18">
+            </div>
+            <div class="field">
+              <label for="wlTitleShadowX">阴影 X <span id="wlTitleShadowXVal">0</span>px</label>
+              <input id="wlTitleShadowX" type="range" min="-24" max="24" step="1" value="0">
+            </div>
+            <div class="field">
+              <label for="wlTitleShadowY">阴影 Y <span id="wlTitleShadowYVal">6</span>px</label>
+              <input id="wlTitleShadowY" type="range" min="-24" max="24" step="1" value="6">
+            </div>
+          </div>
+          <div id="wlTitleStrokeOpts" class="wl-two-col wl-subbox" hidden>
+            <div class="field">
+              <label for="wlTitleStrokeColor">描边色</label>
+              <input id="wlTitleStrokeColor" type="color" value="#000000">
+            </div>
+            <div class="field">
+              <label for="wlTitleStrokeWidth">描边粗细 <span id="wlTitleStrokeWidthVal">5</span>px</label>
+              <input id="wlTitleStrokeWidth" type="range" min="1" max="20" step="1" value="5">
+            </div>
+          </div>
+        </div>
+
+        <div id="wlTabSub" class="wl-tab-pane" hidden>
+          <div class="field">
+            <label for="wlSub">副标题内容</label>
+            <textarea id="wlSub" rows="2">智播系统 · 超高清智能播控平台</textarea>
+          </div>
+          <div class="wl-two-col">
+            <div class="field">
+              <label for="wlSubFont">字体</label>
+              <select id="wlSubFont">
+                <option value="sans" selected>黑体 / 微软雅黑</option>
+                <option value="serif">宋体</option>
+                <option value="kaiti">楷体</option>
+                <option value="fangsong">仿宋</option>
+                <option value="round">圆体</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="wlSubAlign">对齐</label>
+              <select id="wlSubAlign">
+                <option value="center" selected>居中</option>
+                <option value="left">左对齐</option>
+                <option value="right">右对齐</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="wlSubSize">字号 <span id="wlSubSizeVal">46</span>px</label>
+              <input id="wlSubSize" type="range" min="18" max="120" step="2" value="46">
+            </div>
+            <div class="field">
+              <label for="wlSubSpacing">字间距 <span id="wlSubSpacingVal">1</span>px</label>
+              <input id="wlSubSpacing" type="range" min="-2" max="28" step="1" value="1">
+            </div>
+            <div class="field">
+              <label for="wlSubLineHeight">行距 <span id="wlSubLineHeightVal">1.35</span></label>
+              <input id="wlSubLineHeight" type="range" min="1.0" max="2.2" step="0.05" value="1.35">
+            </div>
+            <div class="field">
+              <label for="wlSubColor">文字色</label>
+              <input id="wlSubColor" type="color" value="#fef08a">
+            </div>
+            <div class="field">
+              <label for="wlSubPosX">水平位置 <span id="wlSubPosXVal">50</span>%</label>
+              <input id="wlSubPosX" type="range" min="10" max="90" step="1" value="50">
+            </div>
+            <div class="field">
+              <label for="wlSubPosY">垂直位置 <span id="wlSubPosYVal">64</span>%</label>
+              <input id="wlSubPosY" type="range" min="10" max="90" step="1" value="64">
+            </div>
+          </div>
+          <div class="wl-style-pills" id="wlSubPills">
+            <button type="button" class="ghost small" data-wstyle="subBold">加粗</button>
+            <button type="button" class="ghost small" data-wstyle="subItalic">斜体</button>
+            <button type="button" class="ghost small active" data-wstyle="subShadow">阴影</button>
+            <button type="button" class="ghost small" data-wstyle="subStroke">描边</button>
+          </div>
+          <div id="wlSubShadowOpts" class="wl-two-col wl-subbox">
+            <div class="field">
+              <label for="wlSubShadowColor">阴影色</label>
+              <input id="wlSubShadowColor" type="color" value="#000000">
+            </div>
+            <div class="field">
+              <label for="wlSubShadowBlur">阴影模糊 <span id="wlSubShadowBlurVal">10</span>px</label>
+              <input id="wlSubShadowBlur" type="range" min="0" max="36" step="1" value="10">
+            </div>
+            <div class="field">
+              <label for="wlSubShadowX">阴影 X <span id="wlSubShadowXVal">0</span>px</label>
+              <input id="wlSubShadowX" type="range" min="-20" max="20" step="1" value="0">
+            </div>
+            <div class="field">
+              <label for="wlSubShadowY">阴影 Y <span id="wlSubShadowYVal">4</span>px</label>
+              <input id="wlSubShadowY" type="range" min="-20" max="20" step="1" value="4">
+            </div>
+          </div>
+          <div id="wlSubStrokeOpts" class="wl-two-col wl-subbox" hidden>
+            <div class="field">
+              <label for="wlSubStrokeColor">描边色</label>
+              <input id="wlSubStrokeColor" type="color" value="#000000">
+            </div>
+            <div class="field">
+              <label for="wlSubStrokeWidth">描边粗细 <span id="wlSubStrokeWidthVal">3</span>px</label>
+              <input id="wlSubStrokeWidth" type="range" min="1" max="16" step="1" value="3">
+            </div>
+          </div>
+        </div>
+
+        <div id="wlTabBg" class="wl-tab-pane" hidden>
+          <div class="wl-two-col">
+            <div class="field">
+              <label for="wlBgType">背景模式</label>
+              <select id="wlBgType">
+                <option value="radial" selected>径向渐变</option>
+                <option value="linear">线性渐变</option>
+                <option value="solid">纯色背景</option>
+                <option value="image">素材库背景图</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="wlDecor">装饰边框</label>
+              <select id="wlDecor">
+                <option value="none" selected>无边框</option>
+                <option value="goldFrame">典雅双框</option>
+                <option value="corners">科技四角</option>
+                <option value="bar">上下礼仪条</option>
+              </select>
+            </div>
+            <div class="field" id="wlBg1Wrap">
+              <label for="wlBgColor1">背景主色</label>
+              <input id="wlBgColor1" type="color" value="#8b1515">
+            </div>
+            <div class="field" id="wlBg2Wrap">
+              <label for="wlBgColor2">背景辅色</label>
+              <input id="wlBgColor2" type="color" value="#450a0a">
+            </div>
+            <div class="field span-2" id="wlBgAngleWrap" hidden>
+              <label for="wlBgAngle">渐变角度 <span id="wlBgAngleVal">135</span>°</label>
+              <input id="wlBgAngle" type="range" min="0" max="360" step="5" value="135">
+            </div>
+            <div class="field span-2" id="wlBgImgWrap" hidden>
+              <label for="wlBgImage">选择背景图</label>
+              <select id="wlBgImage"></select>
+            </div>
+            <div class="field" id="wlBgFitWrap" hidden>
+              <label for="wlBgFit">图片比例</label>
+              <select id="wlBgFit">
+                <option value="cover" selected>裁切铺满</option>
+                <option value="contain">完整居中</option>
+                <option value="fill">拉伸铺满</option>
+              </select>
+            </div>
+            <div class="field" id="wlDimWrap" hidden>
+              <label for="wlBgDim">背景暗化 <span id="wlBgDimVal">35</span>%</label>
+              <input id="wlBgDim" type="range" min="0" max="85" step="5" value="35">
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot welcome-foot">
+      <p id="wlMessage" class="feedback inline-feedback" role="status"></p>
+      <div class="btn-row">
+        <button id="wlResetBtn" type="button" class="small">恢复初值</button>
+        <button id="wlSaveLib" type="button" class="small">保存到素材库</button>
+        <button id="wlSaveAdd" type="button" class="primary">保存并加入播放列表</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="ndiModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="ndiModalTitle">
+  <div class="modal-dialog ndi-dialog card">
+    <div class="modal-head">
+      <div class="monitor-title">
+        <h2 id="ndiModalTitle">NDI 局域网信号</h2>
+        <span id="ndiSdkBadge" class="badge">检测中</span>
+      </div>
+      <div class="btn-row">
+        <button id="ndiScanBtn" type="button" class="primary small">重新扫描</button>
+        <button id="closeNdiModal" type="button" class="ghost small">关闭</button>
+      </div>
+    </div>
+    <p id="ndiSdkHint" class="ndi-sdk-hint" hidden></p>
+    <div class="ndi-single">
+      <section class="ndi-col">
+        <div class="ndi-col-head">
+          <h3>局域网自动发现 <span id="ndiDiscCount" class="count-chip">0</span></h3>
+        </div>
+        <div id="ndiDiscoveredList" class="modal-scroll"></div>
+        <form id="ndiManualForm" class="ndi-manual">
+          <input id="ndiManualSource" type="text" placeholder="手动输入 NDI 源名，如 PC (OBS)" required>
+          <input id="ndiManualAlias" type="text" placeholder="显示名称（可选）">
+          <button type="submit" class="primary small">加入列表</button>
+        </form>
+      </section>
+    </div>
+    <div class="modal-foot welcome-foot">
+      <p id="ndiMessage" class="feedback inline-feedback" role="status"></p>
+      <button id="ndiDoneBtn" type="button" class="ghost">完成</button>
+    </div>
+  </div>
+</div>
+<div id="castModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="castModalTitle">
+  <div class="modal-dialog cast-dialog card">
+    <div class="modal-head">
+      <h2 id="castModalTitle">手机投屏</h2>
+      <button id="closeCastModal" type="button" class="ghost small">关闭</button>
+    </div>
+    <div class="cast-body modal-scroll">
+      <form id="castNameForm" class="cast-name-row">
+        <div class="field cast-name-field">
+          <label for="castDeviceName">投屏名称</label>
+          <input id="castDeviceName" type="text" maxlength="40" value="智播系统" required>
+        </div>
+        <button type="submit" class="primary small">保存</button>
+      </form>
+      <div class="cast-card">
+        <div class="cast-card-head">
+          <strong>苹果手机投屏（AirPlay）</strong>
+          <div class="cast-card-right">
+            <span id="castAirplayBadge" class="badge">检测中</span>
+            <label class="switch"><input type="checkbox" id="castAirplayToggle" checked></label>
+          </div>
+        </div>
+      </div>
+      <div class="cast-card">
+        <div class="cast-card-head">
+          <strong>安卓手机投屏（Miracast）</strong>
+          <div class="cast-card-right">
+            <span id="castMiracastBadge" class="badge">检测中</span>
+            <label class="switch"><input type="checkbox" id="castMiracastToggle" checked></label>
+          </div>
+        </div>
+      </div>
+      <div class="cast-card">
+        <div class="cast-card-head">
+          <strong>视频 App 投屏（DLNA）</strong>
+          <div class="cast-card-right">
+            <span id="castDlnaBadge" class="badge">检测中</span>
+            <label class="switch"><input type="checkbox" id="castDlnaToggle" checked></label>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot welcome-foot">
+      <p id="castMessage" class="feedback inline-feedback" role="status"></p>
+      <button id="castDoneBtn" type="button" class="ghost">完成</button>
+    </div>
+  </div>
+</div>
+<div id="clusterModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="clusterModalTitle">
+  <div class="modal-dialog cast-dialog card">
+    <div class="modal-head">
+      <div class="modal-title-group">
+        <h2 id="clusterModalTitle">局域网设备</h2>
+        <span id="clusterCountBadge" class="badge">0 台</span>
+      </div>
+      <div class="btn-row">
+        <button id="clusterScanBtn" type="button" class="primary small">搜索设备</button>
+        <button id="closeClusterModal" type="button" class="ghost small">关闭</button>
+      </div>
+    </div>
+    <div class="cast-body modal-scroll">
+      <div class="cast-card">
+        <div class="cast-card-head">
+          <div>
+            <strong>无网应急热点</strong>
+            <span id="apStatusBadge" class="badge">检测中</span>
+          </div>
+          <label class="switch"><input type="checkbox" id="apToggle"></label>
+        </div>
+        <p id="apInfoText" class="muted small-note"></p>
+      </div>
+      <div id="clusterDeviceList"></div>
+    </div>
+    <div class="modal-foot welcome-foot">
+      <p id="clusterMessage" class="feedback inline-feedback" role="status"></p>
+      <button id="clusterDoneBtn" type="button" class="ghost">完成</button>
+    </div>
+  </div>
+</div>
+<div id="systemModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="systemModalTitle">
+  <div class="modal-dialog cast-dialog card">
+    <div class="modal-head">
+      <div class="modal-title-group">
+        <h2 id="systemModalTitle">设备管理</h2>
+        <span id="sysVersionBadge" class="badge">–</span>
+      </div>
+      <div class="btn-row">
+        <button id="sysRefreshBtn" type="button" class="ghost small">刷新</button>
+        <button id="closeSystemModal" type="button" class="ghost small">关闭</button>
+      </div>
+    </div>
+    <div class="cast-body modal-scroll">
+      <div class="cast-card">
+        <div class="cast-card-head">
+          <strong>运行状态</strong>
+          <div class="btn-row">
+            <button id="sysRebootBtn" type="button" class="ghost small">重启设备</button>
+            <button id="sysResetBtn" type="button" class="ghost small danger">重置设备</button>
+          </div>
+        </div>
+        <div id="sysHealthGrid" class="sys-metrics">
+          <div class="sys-metric"><span class="sys-metric-label">芯片温度</span><strong id="sysTemp" class="sys-metric-val">–</strong></div>
+          <div class="sys-metric"><span class="sys-metric-label">内存使用</span><strong id="sysMem" class="sys-metric-val">–</strong></div>
+          <div class="sys-metric"><span class="sys-metric-label">存储空间</span><strong id="sysDisk" class="sys-metric-val">–</strong></div>
+        </div>
+        <div id="sysNetLine" class="sys-net-bar">网络地址：–</div>
+      </div>
+      <div class="cast-card">
+        <div class="cast-card-head">
+          <strong>备份与恢复</strong>
+        </div>
+        <div class="btn-row">
+          <button id="sysExportBasicBtn" type="button" class="ghost small">基础备份</button>
+          <button id="sysExportFullBtn" type="button" class="primary small">全量备份</button>
+          <button id="sysImportConfigBtn" type="button" class="ghost small">恢复备份</button>
+          <input id="sysImportConfigInput" type="file" accept=".json,.zip,application/json,application/zip" hidden>
+        </div>
+        <div id="sysBackupProgressWrap" class="sys-progress-wrap" hidden>
+          <span id="sysBackupProgressText" class="sys-progress-text">准备中…</span>
+          <progress id="sysRestoreProgress" max="100" value="0"></progress>
+        </div>
+      </div>
+      <div class="cast-card">
+        <div class="cast-card-head">
+          <strong>系统升级</strong>
+        </div>
+        <label for="sysApkInput" id="sysApkDropzone" class="dropzone">
+          <strong>点击选择升级包，或将升级包拖拽到此处</strong>
+          <span id="sysApkSelectedNote" class="selected-files-note"></span>
+        </label>
+        <input id="sysApkInput" type="file" class="sr" accept=".apk,application/vnd.android.package-archive">
+        <div class="btn-row">
+          <button id="sysUpgradeBtn" type="button" class="primary" data-with-icon="upload">开始升级</button>
+        </div>
+        <progress id="sysUpgradeProgress" max="100" value="0" hidden></progress>
+      </div>
+    </div>
+    <div class="modal-foot welcome-foot">
+      <p id="systemMessage" class="feedback inline-feedback" role="status"></p>
+      <button id="systemDoneBtn" type="button" class="ghost">完成</button>
+    </div>
+  </div>
+</div>
+<div id="projectionModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="projectionModalTitle">
+  <div class="modal-dialog proj-dialog card">
+    <div class="modal-head proj-head">
+      <div class="proj-head-left">
+        <h2 id="projectionModalTitle">投影融合</h2>
+        <label class="switch proj-top-switch">
+          <input type="checkbox" id="projEnabled">
+          <span>开启融合</span>
+        </label>
+        <label class="switch proj-top-switch">
+          <input type="checkbox" id="projTestPattern">
+          <span>测试画面</span>
+        </label>
+        <select id="projPatternType" class="proj-pat-sel" title="测试底图">
+          <option value="grid">分区像素网格</option>
+          <option value="video_grid">叠透视频网格</option>
+          <option value="white">纯白（查亮带）</option>
+          <option value="bars">彩条（查色差）</option>
+        </select>
+      </div>
+      <div class="btn-row proj-head-actions">
+        <button id="projImportBtn" type="button" class="small">导入融合</button>
+        <input id="projImportInput" type="file" accept=".txt,.ol,.pol,.csv,.mesh,*/*" hidden>
+        <button id="projExportBtn" type="button" class="small">导出融合</button>
+        <button id="projRevertBtn" type="button" class="small">撤销</button>
+        <button id="projResetAllBtn" type="button" class="small">恢复默认</button>
+        <button id="closeProjectionModal" type="button" class="small">关闭</button>
+      </div>
+    </div>
+
+    <div id="projClusterBar" class="proj-cluster-bar">
+      <div class="proj-peer-tabs" id="projPeerTabs"></div>
+      <div class="btn-row">
+        <span id="projStatusBadge" class="badge">已关闭</span>
+        <button id="projClusterRefreshBtn" type="button" class="small">刷新设备</button>
+        <button id="projGroupGridBtn" type="button" class="small">全组测试画面</button>
+      </div>
+    </div>
+
+    <div class="proj-workspace">
+      <div class="proj-canvas-col">
+        <div class="proj-canvas-wrap">
+          <canvas id="projCanvas" width="960" height="540" tabindex="0"></canvas>
+        </div>
+        <div class="proj-canvas-bar">
+          <span id="projPointInfo" class="muted">WASD / Tab 切点 · 方向键微调（Shift 加速）· 拖拽移动</span>
+          <div class="btn-row">
+            <button id="projResetPointBtn" type="button" class="small">重置当前点</button>
+            <button id="projResetPointsBtn" type="button" class="small">重置网格</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="proj-controls-col">
+        <div class="seg proj-tabs" id="projTabs" role="tablist">
+          <button type="button" class="active" data-projtab="layout">画面拼接</button>
+          <button type="button" data-projtab="grid">几何校正</button>
+          <button type="button" data-projtab="blend">边缘融合</button>
+          <button type="button" data-projtab="color">色彩调节</button>
+        </div>
+
+        <div id="projTabLayout" class="proj-tab-pane modal-scroll">
+          <div class="proj-section">
+            <div class="proj-sec-head"><strong>拼接阵列设置</strong></div>
+            <div class="proj-form-2">
+              <div class="field">
+                <label for="projGrpCols">横向台数</label>
+                <input id="projGrpCols" type="number" min="1" max="8" step="1" value="2">
+              </div>
+              <div class="field">
+                <label for="projGrpRows">纵向台数</label>
+                <input id="projGrpRows" type="number" min="1" max="8" step="1" value="1">
+              </div>
+              <div class="field">
+                <label for="projOverlap">水平重叠 (%)</label>
+                <input id="projOverlap" type="number" min="0" max="45" step="1" value="15">
+              </div>
+              <div class="field">
+                <label for="projGrpOvY">垂直重叠 (%)</label>
+                <input id="projGrpOvY" type="number" min="0" max="45" step="1" value="15">
+              </div>
+            </div>
+            <div class="field">
+              <label for="projGrpSliceMode">片源方式</label>
+              <select id="projGrpSliceMode">
+                <option value="auto">整幅画面自动切分（所有盒子播同一文件）</option>
+                <option value="independent">各机独立片源（已预切分，不裁剪）</option>
+              </select>
+            </div>
+            <div id="projFinalResBox" class="proj-res-banner">
+              <strong>最终合成画面：<span id="projFinalResVal">3552 × 1080</span></strong>
+              <span id="projFinalResSub" class="muted">单机 1920×1080 · 水平重叠 288px</span>
+            </div>
+          </div>
+
+          <div class="proj-section">
+            <div class="proj-sec-head"><strong>设备位置与同步联动</strong></div>
+            <div id="projGrpAssignList" class="proj-assign-list"></div>
+            <label class="switch proj-link-sync">
+              <input type="checkbox" id="projLinkSync" checked>
+              <span>自动联动多机同步（本机为主端，其余为同组从端）</span>
+            </label>
+            <div class="btn-row">
+              <button id="projApplyGroupLayoutBtn" type="button" class="primary">应用拼接方案</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="projTabGrid" class="proj-tab-pane modal-scroll" hidden>
+          <div class="proj-section">
+            <div class="proj-sec-head">
+              <strong>网格密度与形状</strong>
+              <button id="projResetGridSecBtn" type="button" class="small">恢复初值</button>
+            </div>
+            <div class="proj-row-3">
+              <div class="field">
+                <label for="projCols">列数 (2–16)</label>
+                <input id="projCols" type="number" min="2" max="16" step="1" value="2">
+              </div>
+              <div class="field">
+                <label for="projRows">行数 (2–16)</label>
+                <input id="projRows" type="number" min="2" max="16" step="1" value="2">
+              </div>
+              <div class="field">
+                <label for="projWarpType">边缘形状</label>
+                <select id="projWarpType">
+                  <option value="linear">直线</option>
+                  <option value="curve">曲线</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div class="proj-section">
+            <div class="proj-sec-head"><strong>移动方式（Home / End 切换）</strong></div>
+            <div class="seg proj-move-seg" id="projMoveModeSeg" role="tablist">
+              <button type="button" class="active" data-movemode="single">单点</button>
+              <button type="button" data-movemode="row">整行</button>
+              <button type="button" data-movemode="col">整列</button>
+              <button type="button" data-movemode="all">整体</button>
+            </div>
+          </div>
+          <div class="proj-section">
+            <div class="proj-sec-head"><strong>键盘快捷键</strong></div>
+            <div class="proj-kbd-list">
+              <span><b>W / A / S / D</b> 或 <b>Tab</b>：切换控制点（墙面同步高亮）</span>
+              <span><b>↑ / ↓ / ← / →</b>：微调（按住 <b>Shift</b> 加速）· <b>R</b>：重置</span>
+              <span><b>[ / ]</b>：减/加列 · <b>Shift + [ / ]</b>：减/加行</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="projTabBlend" class="proj-tab-pane modal-scroll" hidden>
+          <div class="proj-section">
+            <div class="proj-sec-head">
+              <strong>融合带与过渡</strong>
+              <button id="projResetBlendBtn" type="button" class="small">恢复初值</button>
+            </div>
+            <div class="proj-sliders">
+              <label class="proj-slider"><span>左融合带</span><input id="projBlendLeft" type="range" min="0" max="50" step="0.5" value="0"><em id="projBlendLeftVal">0px (0%)</em></label>
+              <label class="proj-slider"><span>右融合带</span><input id="projBlendRight" type="range" min="0" max="50" step="0.5" value="0"><em id="projBlendRightVal">0px (0%)</em></label>
+              <label class="proj-slider"><span>上融合带</span><input id="projBlendTop" type="range" min="0" max="50" step="0.5" value="0"><em id="projBlendTopVal">0px (0%)</em></label>
+              <label class="proj-slider"><span>下融合带</span><input id="projBlendBottom" type="range" min="0" max="50" step="0.5" value="0"><em id="projBlendBottomVal">0px (0%)</em></label>
+              <label class="proj-slider"><span>过渡柔和</span><input id="projGamma" type="range" min="0.5" max="4.0" step="0.05" value="2.2"><em id="projGammaVal">2.20</em></label>
+              <label class="proj-slider"><span>暗场补偿</span><input id="projBlack" type="range" min="0" max="25" step="0.5" value="0"><em id="projBlackVal">0%</em></label>
+            </div>
+          </div>
+
+          <div class="proj-section">
+            <div class="proj-sec-head">
+              <strong>画面遮罩（遮黑留白）</strong>
+              <span id="projMaskBadge" class="badge">未设置</span>
+            </div>
+            <div class="btn-row">
+              <button id="projUploadMaskBtn" type="button" class="small">选择遮罩图片</button>
+              <button id="projClearMaskBtn" type="button" class="small danger" hidden>清除遮罩</button>
+              <input id="projMaskInput" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+            </div>
+          </div>
+        </div>
+
+        <div id="projTabColor" class="proj-tab-pane modal-scroll" hidden>
+          <div class="proj-section">
+            <div class="proj-sec-head">
+              <strong>亮度与白场平衡</strong>
+              <button id="projResetColorBtn" type="button" class="small">恢复初值</button>
+            </div>
+            <div class="proj-sliders">
+              <label class="proj-slider"><span>亮度</span><input id="projBright" type="range" min="-50" max="50" step="1" value="0"><em id="projBrightVal">0</em></label>
+              <label class="proj-slider"><span>对比度</span><input id="projContrast" type="range" min="50" max="150" step="1" value="100"><em id="projContrastVal">100%</em></label>
+              <label class="proj-slider"><span>白场红</span><input id="projGainR" type="range" min="0" max="382" step="1" value="255"><em id="projGainRVal">255</em></label>
+              <label class="proj-slider"><span>白场绿</span><input id="projGainG" type="range" min="0" max="382" step="1" value="255"><em id="projGainGVal">255</em></label>
+              <label class="proj-slider"><span>白场蓝</span><input id="projGainB" type="range" min="0" max="382" step="1" value="255"><em id="projGainBVal">255</em></label>
+            </div>
+          </div>
+          <div class="proj-section">
+            <div class="proj-sec-head"><strong>暗场平衡（黑位偏色）</strong></div>
+            <div class="proj-sliders">
+              <label class="proj-slider"><span>暗场红</span><input id="projMinR" type="range" min="0" max="100" step="1" value="0"><em id="projMinRVal">0</em></label>
+              <label class="proj-slider"><span>暗场绿</span><input id="projMinG" type="range" min="0" max="100" step="1" value="0"><em id="projMinGVal">0</em></label>
+              <label class="proj-slider"><span>暗场蓝</span><input id="projMinB" type="range" min="0" max="100" step="1" value="0"><em id="projMinBVal">0</em></label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-foot welcome-foot">
+      <p id="projMessage" class="feedback inline-feedback" role="status"></p>
+      <div class="btn-row">
+        <button id="projSaveSnapBtn" type="button" class="small">保存基准</button>
+        <button id="projDoneBtn" type="button" class="primary small">完成</button>
+      </div>
+    </div>
+  </div>
+</div>
 </body>
 </html>

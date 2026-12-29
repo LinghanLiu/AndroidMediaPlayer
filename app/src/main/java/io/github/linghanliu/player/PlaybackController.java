@@ -34,18 +34,20 @@ public final class PlaybackController implements AutoCloseable {
         public final String source, videoDecoder, error;
         public final long positionMs, durationMs;
         public final long playId;
-        public final float volume;
+        public final float volume, outputFps, decodeFps;
         public final boolean blank, videoOutputReady, imageOutputReady;
         public final String mediaKind;
         public final LoopMode requestedLoop, effectiveLoop;
 
         private Snapshot(Phase phase, String source, long positionMs, long durationMs, long playId,
                          float volume, boolean blank, LoopMode requestedLoop, LoopMode effectiveLoop,
-                         String videoDecoder, String error, boolean videoOutputReady, boolean imageOutputReady, String mediaKind) {
+                         String videoDecoder, String error, boolean videoOutputReady, boolean imageOutputReady,
+                         String mediaKind, float outputFps, float decodeFps) {
             this.phase=phase; this.source=source; this.positionMs=positionMs; this.durationMs=durationMs;
             this.playId=playId; this.volume=volume; this.blank=blank; this.requestedLoop=requestedLoop;
             this.effectiveLoop=effectiveLoop; this.videoDecoder=videoDecoder; this.error=error; this.videoOutputReady=videoOutputReady;
             this.imageOutputReady=imageOutputReady; this.mediaKind=mediaKind;
+            this.outputFps=outputFps; this.decodeFps=decodeFps;
         }
     }
 
@@ -71,22 +73,34 @@ public final class PlaybackController implements AutoCloseable {
     private Phase phase = Phase.IDLE;
     private String source = "", decoder = "", error = "";
     private long position, duration, playId, startId, seekId, pauseId;
-    private float volume = 1f;
+    private float volume = 1f, outputFps, decodeFps;
     private boolean blank, closed, videoPresent, audioOnly, rendered, wantPlay, sawOutputWhilePaused;
     private boolean seekPending, previewSeekPending;
     private LoopMode requested = LoopMode.NONE, effective = LoopMode.NONE;
     private volatile Snapshot current = state();
     private Surface surface;
     private IjkMediaPlayer player;
+    private SyncMediaCodecPlayer syncPlayer;
+    private NdiLivePlayer ndiPlayer;
+    private String activeNdiName, activeNdiUrl;
+    private boolean externalMirror;
+    private String pendingNdiName, pendingNdiUrl;
+    private long pendingNdiId, pendingNdiGen;
+    private SyncMediaCodecPlayer.ClockProvider syncClock;
+    private boolean syncRenderClockEnabled;
     private final VideoOutputProof videoOutputProof=new VideoOutputProof();
     private File staged, pendingFile;
     private AutoCloseable mediaLease;
     private final java.util.ArrayList<AutoCloseable> unreleasedNativeLeases = new java.util.ArrayList<>();
     private boolean initStarted, pendingLoaded, pendingVerified, continuousArmed;
+    private long resumeAfterSurfaceSwapMs;
     private volatile long generation;
     private V1StillSurface stillSurface;
     interface SwitchEffects {
         V1StillSurface.PostedFrame retainStill();
+        void prewarmVideoTail(File videoFile,long durationMs,int videoWidth,int videoHeight);
+        void captureVideoFrame(File videoFile,long positionMs,long durationMs,int videoWidth,int videoHeight,
+                               java.util.function.Consumer<V1StillSurface.PostedFrame> done);
         void arm(long id,V1StillSurface.PostedFrame still,boolean incomingVideo,int fadeMs);
         void onVideoFirstFrame(long id);
         void onVideoSurfaceLost();
@@ -96,11 +110,49 @@ public final class PlaybackController implements AutoCloseable {
     }
     private SwitchEffects switchEffects;
     void setSwitchEffects(SwitchEffects effect) { switchEffects=effect; }
+    void setSyncRenderClock(boolean enabled, SyncMediaCodecPlayer.ClockProvider clock) {
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post(() -> setSyncRenderClock(enabled, clock)); return; }
+        syncRenderClockEnabled = enabled;
+        syncClock = clock;
+    }
+    private long captureToken;
+    private Runnable pendingCaptureCancel;
+
+    private void cancelPendingCapture() {
+        captureToken++;
+        Runnable cancel=pendingCaptureCancel;
+        pendingCaptureCancel=null;
+        if(cancel!=null) cancel.run();
+    }
 
     private void replace(long id,boolean allowTransition,boolean incomingVideo,int fadeMs,Runnable start) {
+        replace(id,allowTransition,incomingVideo,fadeMs,start,null);
+    }
+
+    private void replace(long id,boolean allowTransition,boolean incomingVideo,int fadeMs,Runnable start,Runnable onCancel) {
+        cancelPendingCapture();
         cancelVideoStill();
         if(switchEffects!=null) {
             Snapshot before=current;
+            if(allowTransition && incomingVideo && fadeMs>0 && !before.blank && before.videoOutputReady &&
+                    !still && player!=null &&
+                    (before.phase==Phase.PLAYING || before.phase==Phase.PAUSED || before.phase==Phase.COMPLETED)) {
+                final long token=++captureToken;
+                pendingCaptureCancel=onCancel;
+                final File outFile=pendingFile;
+                final long outDur=duration;
+                final long outPos=before.phase==Phase.COMPLETED && outDur>0 ? outDur : position;
+                final int outW=videoWidth>0 ? videoWidth : codedWidth;
+                final int outH=videoHeight>0 ? videoHeight : codedHeight;
+                try { if(player.isPlaying()) player.pause(); } catch(RuntimeException ignored) { }
+                switchEffects.captureVideoFrame(outFile,outPos,outDur,outW,outH,frame -> {
+                    if(closed || token!=captureToken) return;
+                    pendingCaptureCancel=null;
+                    switchEffects.arm(id,frame,true,fadeMs);
+                    start.run();
+                });
+                return;
+            }
             V1StillSurface.PostedFrame old=null;
             if(allowTransition && fadeMs>0 && !before.blank && before.imageOutputReady &&
                     (before.phase==Phase.PLAYING || before.phase==Phase.PAUSED || before.phase==Phase.COMPLETED))
@@ -131,11 +183,11 @@ public final class PlaybackController implements AutoCloseable {
         updateVideoGeometry();
     }
     private void updateVideoGeometry() {
-        if(videoGeometryListener!=null) videoGeometryListener.changed(fillWindow,
+        if(videoGeometryListener!=null) videoGeometryListener.changed(externalMirror ? false : fillWindow,
             DisplayGeometry.videoRatio(videoWidth,videoHeight,videoSarNum,videoSarDen,codedWidth,codedHeight));
     }
     private java.util.function.Consumer<Boolean> stillVisibility;
-    private boolean still, stillPosted;
+    private boolean still, stillPosted, welcomeProgram;
     private StillPlaybackClock stillClock;
     private Bitmap stillBitmap;
     private boolean sharedRevealBitmap;
@@ -151,10 +203,14 @@ public final class PlaybackController implements AutoCloseable {
     @FunctionalInterface interface StillLoader { StillInput open() throws IOException; }
     static final class StillInput implements AutoCloseable {
         final File file; final String mime; final AutoCloseable hold; final boolean temporary;
+        final Bitmap preRendered;
         StillInput(File file,String mime,AutoCloseable hold,boolean temporary) {
-            this.file=file; this.mime=mime; this.hold=hold; this.temporary=temporary;
+            this.file=file; this.mime=mime; this.hold=hold; this.temporary=temporary; this.preRendered=null;
         }
-        @Override public void close() { if(temporary) discard(file); closeLease(hold); }
+        StillInput(Bitmap preRendered, AutoCloseable hold) {
+            this.file=null; this.mime="image/png"; this.hold=hold; this.temporary=false; this.preRendered=preRendered;
+        }
+        @Override public void close() { if(temporary && file!=null) discard(file); closeLease(hold); }
     }
 
     void setStillSurface(V1StillSurface view,java.util.function.Consumer<Boolean> visibility) {
@@ -167,7 +223,15 @@ public final class PlaybackController implements AutoCloseable {
         return playStill(durationMs,loader,animate,DevicePlayerSettingsStore.DEFAULT_TRANSITION_DURATION_MS);
     }
 
+    long playWelcome(int durationMs, StillLoader loader, boolean animate, int fadeMs) {
+        return playStillInternal(durationMs, loader, animate, fadeMs, true);
+    }
+
     long playStill(int durationMs,StillLoader loader,boolean animate,int fadeMs) {
+        return playStillInternal(durationMs, loader, animate, fadeMs, false);
+    }
+
+    private long playStillInternal(int durationMs,StillLoader loader,boolean animate,int fadeMs,boolean isWelcome) {
         return submit(id -> {
             if(!AndroidStillImageDecoder.supported()) {reject(id,"Still images require Android 9 or later.");return;}
             if(stillSurface==null || loader==null || durationMs<StillPlaybackClock.MIN_DURATION_MS ||
@@ -176,13 +240,14 @@ public final class PlaybackController implements AutoCloseable {
                 android.util.Log.i("V1StillTransition","video-to-still animate="+animate+" gate="+videoStillGate());
             // Even at 0ms, keep an already visible video until the normal next still is ready.
             // The 0ms branch below never instantiates or draws an overlay.
-            if(animate && switchEffects!=null && canKeepVideo()) {
+            if(animate && switchEffects!=null && canKeepVideo() && !isWelcome) {
+                cancelPendingCapture();
                 stageVideoStill(id,durationMs,fadeMs,loader);
                 return;
             }
             replace(id,animate,false,fadeMs,() -> {
             releaseSession();
-            still=true; stillClock=new StillPlaybackClock(durationMs);
+            still=true; welcomeProgram=isWelcome; stillClock=new StillPlaybackClock(durationMs);
             playId=startId=id; source=""; requested=effective=LoopMode.NONE;
             position=0; duration=durationMs; decoder=error=""; phase=Phase.PREPARING; wantPlay=true;
             long gen=generation;
@@ -400,7 +465,7 @@ public final class PlaybackController implements AutoCloseable {
             if(generation!=gen) return;
             input=loader.open();
             if(generation!=gen) return;
-            image=AndroidStillImageDecoder.decode(input.file,input.mime);
+            image=input.preRendered!=null ? input.preRendered : AndroidStillImageDecoder.decode(input.file,input.mime);
             final Bitmap result=image;
             final StillInput sourceInput=input;
             posted=main.post(() -> {
@@ -471,20 +536,226 @@ public final class PlaybackController implements AutoCloseable {
     public void setSurface(Surface next) {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post(() -> setSurface(next)); return; }
         if (closed) return;
-        if(next!=surface) {
+        boolean surfaceChanged = (next != surface);
+        if(surfaceChanged) {
             if(player==null) videoOutputProof.clear();
             else videoOutputProof.invalidateBinding(generation);
         }
-        if(next!=surface && player!=null) {
+        if(surfaceChanged && player!=null) {
             if(videoStill!=null) interruptVideoStill(videoStill.play);
             if(switchEffects!=null) switchEffects.onVideoSurfaceLost();
         }
         surface = next;
-        if (player != null) {
+        if (surfaceChanged && player != null && pendingFile != null && pendingLoaded) {
+            // IjkMediaPlayer + RK3528 MediaCodec cannot reliably hot-swap SurfaceView <-> SurfaceTexture;
+            // cleanly release and reopen at the current playback position when the new Surface arrives.
+            if (position > 0L) resumeAfterSurfaceSwapMs = position;
+            IjkMediaPlayer old = player;
+            player = null;
+            initStarted = false;
+            try { old.setSurface(null); } catch (RuntimeException ignored) { }
+            try { old.release(); } catch (RuntimeException ignored) { }
+            if (surface != null && surface.isValid()) {
+                open(pendingFile, generation, effective == LoopMode.CONTINUOUS);
+            }
+        } else if (surfaceChanged && syncPlayer != null && pendingFile != null && pendingLoaded) {
+            SyncMediaCodecPlayer oldSync = syncPlayer;
+            syncPlayer = null;
+            initStarted = false;
+            oldSync.release();
+            if (surface != null && surface.isValid()) {
+                open(pendingFile, generation, effective == LoopMode.CONTINUOUS);
+            }
+        } else if (player != null) {
             try { player.setSurface(next); } catch (RuntimeException e) { fail(playId, "Could not attach output surface"); }
+        } else if (surfaceChanged && ndiPlayer != null && activeNdiName != null) {
+            NdiLivePlayer oldNdi = ndiPlayer;
+            ndiPlayer = null;
+            oldNdi.release();
+            pendingNdiName = activeNdiName;
+            pendingNdiUrl = activeNdiUrl;
+            pendingNdiId = playId;
+            pendingNdiGen = generation;
+            if (surface != null && surface.isValid()) {
+                startPendingNdi();
+            }
         } else if (surface != null && pendingLoaded && !initStarted) {
             if (next.isValid()) open(pendingFile, generation, effective == LoopMode.CONTINUOUS);
+        } else if (surface != null && next.isValid() && pendingNdiName != null && ndiPlayer == null) {
+            startPendingNdi();
         }
+        if (surfaceChanged && surfaceChangeListener != null) {
+            surfaceChangeListener.onSurfaceChanged(next);
+        }
+    }
+
+    public interface SurfaceChangeListener { void onSurfaceChanged(Surface surface); }
+    private volatile SurfaceChangeListener surfaceChangeListener;
+    public void setSurfaceChangeListener(SurfaceChangeListener listener) { this.surfaceChangeListener = listener; }
+
+    Surface currentSurface() { return surface; }
+
+    /** Hand the hardware SurfaceView to an external zero-copy decoder (e.g. AirPlay Mirroring). */
+    public long beginExternalMirror(String label) {
+        return submit(id -> {
+            cancelPendingCapture();
+            cancelVideoStill();
+            if (switchEffects != null) switchEffects.cut();
+            releaseSession();
+            externalMirror = true;
+            playId = id;
+            startId = id;
+            source = label == null ? "AirPlay" : label;
+            requested = LoopMode.NONE;
+            effective = LoopMode.NONE;
+            position = 0;
+            duration = 0;
+            decoder = "AirPlay";
+            error = "";
+            videoPresent = true;
+            audioOnly = false;
+            wantPlay = true;
+            rendered = true;
+            phase = Phase.PLAYING;
+            emit(id, EventType.ACCEPTED, null);
+            emit(id, EventType.PLAYING, "External mirror session active");
+        });
+    }
+
+    public void updateExternalMirrorSize(int w, int h) {
+        main.post(() -> {
+            if (closed || !externalMirror || w <= 0 || h <= 0) return;
+            videoWidth = w;
+            videoHeight = h;
+            updateVideoGeometry();
+            refresh();
+        });
+    }
+
+    public void endExternalMirror() {
+        main.post(() -> {
+            if (closed || !externalMirror) return;
+            externalMirror = false;
+            releaseSession();
+            phase = Phase.STOPPED;
+            emit(nextId.incrementAndGet(), EventType.STOPPED, "External mirror ended");
+        });
+    }
+
+    /** Play an HTTP/HTTPS stream URL (used by DLNA and AirPlay video) via IjkMediaPlayer + HttpIjkDataSource. */
+    public long playRemoteUrl(String url, String title) {
+        return submit(id -> {
+            if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) {
+                reject(id, "Unsupported remote cast URL");
+                return;
+            }
+            cancelPendingCapture();
+            cancelVideoStill();
+            if (switchEffects != null) switchEffects.cut();
+            releaseSession();
+            final long gen = generation;
+            playId = id;
+            startId = id;
+            source = (title != null && !title.isEmpty()) ? title : url;
+            requested = LoopMode.NONE;
+            effective = LoopMode.NONE;
+            position = duration = 0;
+            decoder = "";
+            error = "";
+            phase = Phase.PREPARING;
+            wantPlay = true;
+            emit(id, EventType.ACCEPTED, null);
+            emit(id, EventType.PREPARING, null);
+            try {
+                IjkMediaPlayer p = new IjkMediaPlayer();
+                player = p;
+                initStarted = true;
+                p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-all-videos", 1);
+                p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-hevc", 1);
+                p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1);
+                p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "enable-accurate-seek", 1);
+                p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "start-on-prepared", 0);
+                p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "render-wait-start", 0);
+                p.setOnMediaCodecSelectListener((mp, mime, profile, level) -> {
+                    String hardware = selectHardwareDecoder(mime);
+                    if (hardware != null) return hardware;
+                    return IjkMediaPlayer.DefaultMediaCodecSelector.sInstance
+                            .onMediaCodecSelect(mp, mime, profile, level);
+                });
+                p.setScreenOnWhilePlaying(false);
+                if (surface != null && surface.isValid()) p.setSurface(surface);
+                p.setDataSource(new HttpIjkDataSource(context, url));
+                p.setVolume(volume, volume);
+                p.setLooping(false);
+                p.setOnPreparedListener(mp -> {
+                    if (!isActive(p, gen)) return;
+                    videoPresent = videoPresent || p.getVideoWidth() > 0;
+                    updateMetrics();
+                    if (videoWidth <= 0 || videoHeight <= 0) {
+                        videoWidth = p.getVideoWidth();
+                        videoHeight = p.getVideoHeight();
+                    }
+                    audioOnly = !videoPresent && videoWidth <= 0 && videoHeight <= 0;
+                    updateVideoGeometry();
+                    phase = Phase.PREPARED;
+                    emit(playId, EventType.PREPARED, null);
+                    if (wantPlay) startCurrent();
+                    else { phase = Phase.PAUSED; emit(pauseId, EventType.PAUSED, null); }
+                });
+                p.setOnVideoSizeChangedListener((mp, w, h, n, d) -> {
+                    if (!isActive(p, gen) || w < 1 || h < 1) return;
+                    videoPresent = true;
+                    audioOnly = false;
+                    videoWidth = w;
+                    videoHeight = h;
+                    if (n > 0 && d > 0) { videoSarNum = n; videoSarDen = d; }
+                    updateVideoGeometry();
+                });
+                p.setOnInfoListener((mp, what, extra) -> {
+                    if (!isActive(p, gen)) return false;
+                    if (what == IMediaPlayer.MEDIA_INFO_VIDEO_SEEK_RENDERING_START) {
+                        previewSeekPending = false;
+                        refresh();
+                        return true;
+                    }
+                    if (what == IMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                        videoPresent = true;
+                        audioOnly = false;
+                        previewSeekPending = false;
+                        refresh();
+                        outputHasStarted();
+                        return true;
+                    }
+                    if (what == IMediaPlayer.MEDIA_INFO_AUDIO_RENDERING_START && audioOnly) {
+                        outputHasStarted();
+                        return true;
+                    }
+                    return false;
+                });
+                p.setOnCompletionListener(mp -> {
+                    if (!isActive(p, gen)) return;
+                    updateMetrics();
+                    if (duration > 0) position = duration;
+                    phase = Phase.COMPLETED;
+                    wantPlay = false;
+                    emit(playId, EventType.COMPLETED, null);
+                });
+                p.setOnSeekCompleteListener(mp -> {
+                    if (!isActive(p, gen)) return;
+                    seekPending = false;
+                    previewSeekPending = false;
+                    updateMetrics();
+                    emit(seekId, EventType.SEEKED, null);
+                });
+                p.setOnErrorListener((mp, what, extra) -> {
+                    if (isActive(p, gen)) fail(playId, "IJK cast stream error " + what + "/" + extra);
+                    return true;
+                });
+                p.prepareAsync();
+            } catch (RuntimeException | LinkageError e) {
+                fail(id, "IJK could not open cast stream (" + e.getClass().getSimpleName() + ")");
+            }
+        });
     }
 
     public long play(String pathOrUri) { return play(pathOrUri, LoopMode.CONTINUOUS); }
@@ -521,8 +792,106 @@ public final class PlaybackController implements AutoCloseable {
                     fail(playId, "Timed out waiting for preparation or first output");
             }, 60_000L);
             io.execute(() -> stageAndPrepare(uri, scheme, pathOrUri, gen, id));
-            });
+            }, () -> { closeLease(lease); reject(id, "Superseded before video capture completed"); });
         }, () -> closeLease(lease));
+    }
+
+    public long playNdi(String ndiName, String urlAddress) {
+        return playNdiOwned(ndiName, urlAddress, null);
+    }
+
+    public long playNdiOwned(String ndiName, String urlAddress, AutoCloseable lease) {
+        return submit(id -> {
+            cancelPendingCapture();
+            cancelVideoStill();
+            if (switchEffects != null) switchEffects.cut();
+            if (!NdiNative.isAvailable()) {
+                closeLease(lease);
+                reject(id, "NDI native library is unavailable");
+                return;
+            }
+            releaseSession();
+            mediaLease = lease;
+            final long gen = generation;
+            playId = id;
+            startId = id;
+            source = ndiName == null ? "" : ndiName;
+            requested = LoopMode.NONE;
+            effective = LoopMode.NONE;
+            position = 0;
+            duration = 0;
+            decoder = "NDI";
+            error = "";
+            videoPresent = true;
+            audioOnly = false;
+            wantPlay = true;
+            phase = Phase.STARTING;
+            pendingNdiName = ndiName == null ? "" : ndiName;
+            pendingNdiUrl = urlAddress == null ? "" : urlAddress;
+            pendingNdiId = id;
+            pendingNdiGen = gen;
+            emit(id, EventType.ACCEPTED, null);
+            emit(id, EventType.PREPARING, null);
+            if (surface != null && surface.isValid()) {
+                startPendingNdi();
+            } else {
+                main.postDelayed(() -> {
+                    if (!closed && generation == gen && pendingNdiName != null && ndiPlayer == null) {
+                        if (surface != null && surface.isValid()) {
+                            startPendingNdi();
+                        } else {
+                            fail(playId, "Playback display surface is not ready");
+                        }
+                    }
+                }, 2500L);
+            }
+        }, () -> closeLease(lease));
+    }
+
+    private void startPendingNdi() {
+        final String ndiName = pendingNdiName;
+        final String urlAddress = pendingNdiUrl;
+        final long id = pendingNdiId;
+        final long gen = pendingNdiGen;
+        if (ndiName == null || surface == null || !surface.isValid() || generation != gen) return;
+        pendingNdiName = null;
+        pendingNdiUrl = null;
+        activeNdiName = ndiName;
+        activeNdiUrl = urlAddress;
+        NetworkSetupManager.ensureDualNicLocalRoutesAsync();
+        final NdiLivePlayer[] holder = new NdiLivePlayer[1];
+        NdiLivePlayer np = new NdiLivePlayer(ndiName, urlAddress, surface, new NdiLivePlayer.Callback() {
+            @Override public void onFirstFrame(int w, int h) {
+                main.post(() -> {
+                    if (closed || ndiPlayer != holder[0] || generation != gen) return;
+                    videoPresent = true;
+                    videoWidth = w;
+                    videoHeight = h;
+                    updateVideoGeometry();
+                    if (switchEffects != null) switchEffects.onVideoFirstFrame(id);
+                    refresh();
+                    outputHasStarted();
+                });
+            }
+            @Override public void onSizeChanged(int w, int h) {
+                main.post(() -> {
+                    if (closed || ndiPlayer != holder[0] || generation != gen) return;
+                    videoWidth = w;
+                    videoHeight = h;
+                    updateVideoGeometry();
+                    refresh();
+                });
+            }
+            @Override public void onError(String message) {
+                main.post(() -> {
+                    if (closed || ndiPlayer != holder[0] || generation != gen) return;
+                    fail(playId, message);
+                });
+            }
+        });
+        holder[0] = np;
+        ndiPlayer = np;
+        np.startAsync();
     }
 
     public long pause() {
@@ -543,7 +912,16 @@ public final class PlaybackController implements AutoCloseable {
                 main.removeCallbacks(stillEnd);main.removeCallbacks(stillTick);
                 phase=Phase.PAUSED;emit(id,EventType.PAUSED,null);return;
             }
-            try { if (player != null && player.isPlaying()) player.pause(); }
+            if(syncPlayer!=null) {
+                syncPlayer.setPaused(true);
+                updateMetrics();
+                phase=Phase.PAUSED;
+                emit(id,EventType.PAUSED,null);
+                return;
+            }
+            try {
+                if (player != null && player.isPlaying()) player.pause();
+            }
             catch (RuntimeException e) { fail(id, "Pause failed"); return; }
             updateMetrics();
             phase=Phase.PAUSED;
@@ -561,12 +939,20 @@ public final class PlaybackController implements AutoCloseable {
             }
             wantPlay=true; startId=id;
             emit(id, EventType.ACCEPTED, null);
-            if (phase != Phase.PREPARING) {if(still) startStill(); else startCurrent();}
+            if (phase != Phase.PREPARING) {
+                if(still) startStill();
+                else if(syncPlayer!=null) {
+                    syncPlayer.setPaused(false);
+                    phase=Phase.STARTING; refresh();
+                    outputHasStarted();
+                } else startCurrent();
+            }
         });
     }
 
     public long stop() {
         return submit(id -> {
+            cancelPendingCapture();
             cancelVideoStill();
             if(switchEffects!=null) switchEffects.cut();
             emit(id, EventType.ACCEPTED, null);
@@ -587,15 +973,27 @@ public final class PlaybackController implements AutoCloseable {
                 emit(id,EventType.SEEKED,null);
                 scheduleStill();return;
             }
+            if(syncPlayer!=null) {
+                if (positionMs < 0 || (duration > 0 && positionMs > duration) ||
+                    !(phase == Phase.PREPARED || phase == Phase.PLAYING || phase == Phase.PAUSED || phase == Phase.STARTING)) {
+                    reject(id, "Seek unavailable or outside the current duration"); return;
+                }
+                emit(id, EventType.ACCEPTED, null);
+                syncPlayer.seekTo(positionMs);
+                position = positionMs;
+                emit(id, EventType.SEEKED, null);
+                return;
+            }
             if (player == null || positionMs < 0 || (duration > 0 && positionMs > duration) ||
-                !(phase == Phase.PREPARED || phase == Phase.PLAYING || phase == Phase.PAUSED || phase == Phase.STARTING)) {
+                !(phase == Phase.PREPARED || phase == Phase.PLAYING || phase == Phase.PAUSED || phase == Phase.STARTING || phase == Phase.COMPLETED)) {
                 reject(id, "Seek unavailable or outside the current duration"); return;
             }
-            if (seekPending) { reject(id, "A seek is already pending"); return; }
             seekPending=true; previewSeekPending=videoPresent; seekId=id;
             emit(id, EventType.ACCEPTED, null);
             try {
                 player.seekTo(positionMs);
+                position = positionMs;
+                refresh();
             } catch (RuntimeException e) {
                 seekPending=false; previewSeekPending=false; reject(id, "Seek failed");
             }
@@ -606,11 +1004,21 @@ public final class PlaybackController implements AutoCloseable {
         return submit(id -> {
             if (Float.isNaN(next) || next < 0f || next > 1f) { reject(id, "Volume must be in [0, 1]"); return; }
             emit(id, EventType.ACCEPTED, null);
-            try { if (player != null) player.setVolume(next, next); }
+            try {
+                if (player != null) player.setVolume(next, next);
+            }
             catch (RuntimeException e) { reject(id, "Setting volume failed"); return; }
             volume=next;
             emit(id, EventType.VOLUME_CHANGED, null);
         });
+    }
+
+    /** Gently adjust playback speed (0.94x - 1.06x) for multi-box phase-locked sync. */
+    public void setSpeed(float next) {
+        if (Float.isNaN(next) || next < 0.5f || next > 2.0f) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post(() -> setSpeed(next)); return; }
+        if (closed || still || player == null) return;
+        try { player.setSpeed(next); } catch (RuntimeException ignored) { }
     }
 
     /** If native continuity was not configured on open, the current session uses standard looping. */
@@ -619,7 +1027,10 @@ public final class PlaybackController implements AutoCloseable {
             if (mode == null) { reject(id, "Loop mode is required"); return; }
             emit(id, EventType.ACCEPTED, null);
             LoopMode next=effectiveFor(mode);
-            try { if (player != null) player.setLooping(next != LoopMode.NONE); }
+            try {
+                if (player != null) player.setLooping(next != LoopMode.NONE);
+                if (syncPlayer != null) syncPlayer.setLooping(next != LoopMode.NONE);
+            }
             catch (RuntimeException e) { reject(id, "Changing loop mode failed"); return; }
             requested=mode;
             effective=next;
@@ -637,6 +1048,7 @@ public final class PlaybackController implements AutoCloseable {
     public long setBlank(boolean next) {
         return submit(id -> {
             if(next) {
+                cancelPendingCapture();
                 if(switchEffects!=null) switchEffects.cut();
             }
             emit(id, EventType.ACCEPTED, null);
@@ -711,6 +1123,73 @@ public final class PlaybackController implements AutoCloseable {
 
     private void open(File local, long gen, boolean verified) {
         initStarted=true; continuousArmed=verified;
+        if (syncRenderClockEnabled && syncClock != null && surface != null && surface.isValid()) {
+            openSyncMediaCodec(local, gen, verified);
+            return;
+        }
+        openIjk(local, gen, verified);
+    }
+
+    private void openSyncMediaCodec(File local, long gen, boolean verified) {
+        final SyncMediaCodecPlayer[] holder = new SyncMediaCodecPlayer[1];
+        final SyncMediaCodecPlayer sp = new SyncMediaCodecPlayer(local, surface, effective != LoopMode.NONE, syncClock, new SyncMediaCodecPlayer.Callback() {
+            @Override public void onPrepared(int w, int h, long durMs, String decName) {
+                main.post(() -> {
+                    if (closed || syncPlayer != holder[0] || generation != gen) return;
+                    videoPresent = true;
+                    audioOnly = false;
+                    videoWidth = w; videoHeight = h;
+                    duration = Math.max(0L, durMs);
+                    decoder = decName;
+                    updateVideoGeometry();
+                    phase = Phase.PREPARED;
+                    emit(playId, EventType.PREPARED, null);
+                    if (wantPlay) {
+                        phase = Phase.STARTING;
+                        refresh();
+                    } else {
+                        holder[0].setPaused(true);
+                        phase = Phase.PAUSED;
+                        emit(pauseId, EventType.PAUSED, null);
+                    }
+                });
+            }
+            @Override public void onFirstFrame() {
+                main.post(() -> {
+                    if (closed || syncPlayer != holder[0] || generation != gen) return;
+                    videoPresent = true;
+                    if (switchEffects != null && wantPlay && (phase == Phase.STARTING || phase == Phase.PLAYING))
+                        switchEffects.onVideoFirstFrame(playId);
+                    refresh();
+                    outputHasStarted();
+                });
+            }
+            @Override public void onCompleted() {
+                main.post(() -> {
+                    if (closed || syncPlayer != holder[0] || generation != gen) return;
+                    updateMetrics();
+                    phase = Phase.COMPLETED;
+                    wantPlay = false;
+                    emit(playId, EventType.COMPLETED, null);
+                });
+            }
+            @Override public void onError(String message) {
+                main.post(() -> {
+                    if (closed || syncPlayer != holder[0] || generation != gen) return;
+                    android.util.Log.w("SyncMediaCodec", "Falling back to IJK: " + message);
+                    syncPlayer = null;
+                    holder[0].release();
+                    if (surface != null && surface.isValid()) openIjk(local, gen, verified);
+                    else fail(playId, message);
+                });
+            }
+        });
+        holder[0] = sp;
+        syncPlayer = sp;
+        sp.startAsync();
+    }
+
+    private void openIjk(File local, long gen, boolean verified) {
         try {
             IjkMediaPlayer p = new IjkMediaPlayer();
             player=p;
@@ -719,10 +1198,8 @@ public final class PlaybackController implements AutoCloseable {
             // Let the existing Android hardware decoder rotate the buffer, not app GL.
             p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1);
             p.setOnMediaCodecSelectListener((mp, mime, profile, level) -> {
-                if ("video/hevc".equalsIgnoreCase(mime)) {
-                    String hardware=selectHardwareHevc();
-                    if (hardware != null) return hardware;
-                }
+                String hardware=selectHardwareDecoder(mime);
+                if (hardware != null) return hardware;
                 return IjkMediaPlayer.DefaultMediaCodecSelector.sInstance
                     .onMediaCodecSelect(mp, mime, profile, level);
             });
@@ -761,6 +1238,11 @@ public final class PlaybackController implements AutoCloseable {
                 }
                 updateVideoGeometry();
                 phase=Phase.PREPARED;
+                if (resumeAfterSurfaceSwapMs > 0L) {
+                    long targetMs = resumeAfterSurfaceSwapMs;
+                    resumeAfterSurfaceSwapMs = 0L;
+                    try { p.seekTo(targetMs); } catch (RuntimeException ignored) { }
+                }
                 emit(playId, EventType.PREPARED,
                      requested == LoopMode.CONTINUOUS && effective == LoopMode.STANDARD
                        ? "Continuous loop is unverified for this source; using standard loop" : null);
@@ -849,14 +1331,36 @@ public final class PlaybackController implements AutoCloseable {
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            if (closed || phase != Phase.PLAYING || player == null) return;
+            if (closed || phase != Phase.PLAYING || (player == null && syncPlayer == null && ndiPlayer == null)) return;
             updateMetrics(); refresh();
+            if (switchEffects != null && !still && pendingFile != null && duration > 1500 && duration - position <= 2500) {
+                int w = videoWidth > 0 ? videoWidth : codedWidth;
+                int h = videoHeight > 0 ? videoHeight : codedHeight;
+                if (w > 4096 || h > 4096) switchEffects.prewarmVideoTail(pendingFile, duration, w, h);
+            }
             main.postDelayed(this, 250L);
         }
     };
 
     private void updateMetrics() {
-        if(still && stillClock!=null) {position=stillClock.position(SystemClock.uptimeMillis());return;}
+        if(still && stillClock!=null) {position=stillClock.position(SystemClock.uptimeMillis());outputFps=0f;decodeFps=0f;return;}
+        if(ndiPlayer!=null) {
+            position=0L; duration=0L;
+            decoder="NDI";
+            float out=ndiPlayer.getOutputFps();
+            outputFps=Float.isFinite(out) && out >= 0f ? out : 0f;
+            decodeFps=outputFps;
+            return;
+        }
+        if(syncPlayer!=null) {
+            position=Math.max(0L, syncPlayer.getCurrentPositionMs());
+            if(syncPlayer.getDurationMs()>0) duration=syncPlayer.getDurationMs();
+            decoder="MediaCodec";
+            float out=syncPlayer.getOutputFps();
+            outputFps=Float.isFinite(out) && out >= 0f ? out : 0f;
+            decodeFps=outputFps;
+            return;
+        }
         if (player == null) return;
         try {
             position=Math.max(0, player.getCurrentPosition());
@@ -864,12 +1368,17 @@ public final class PlaybackController implements AutoCloseable {
             int result=player.getVideoDecoder();
             decoder=result == IjkMediaPlayer.FFP_PROPV_DECODER_MEDIACODEC ? "MediaCodec"
                     : result == IjkMediaPlayer.FFP_PROPV_DECODER_AVCODEC ? "FFmpeg" : "";
+            float out=player.getVideoOutputFramesPerSecond();
+            float dec=player.getVideoDecodeFramesPerSecond();
+            outputFps=Float.isFinite(out) && out >= 0f ? out : 0f;
+            decodeFps=Float.isFinite(dec) && dec >= 0f ? dec : 0f;
         } catch (RuntimeException ignored) { }
     }
 
     private boolean isActive(IjkMediaPlayer p, long gen) { return !closed && p == player && generation == gen; }
 
-    private static String selectHardwareHevc() {
+    private static String selectHardwareDecoder(String mime) {
+        if (mime == null || mime.isEmpty()) return null;
         try {
             for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
                 if (info.isEncoder()) continue;
@@ -877,7 +1386,7 @@ public final class PlaybackController implements AutoCloseable {
                 boolean hardware=Build.VERSION.SDK_INT >= 29 ? info.isHardwareAccelerated()
                     : !(name.startsWith("omx.google.") || name.startsWith("c2.android.") || name.startsWith("c2.google."));
                 if (!hardware) continue;
-                for (String type : info.getSupportedTypes()) if ("video/hevc".equalsIgnoreCase(type)) return info.getName();
+                for (String type : info.getSupportedTypes()) if (mime.equalsIgnoreCase(type)) return info.getName();
             }
         } catch (RuntimeException ignored) { }
         return null;
@@ -886,7 +1395,7 @@ public final class PlaybackController implements AutoCloseable {
     private Snapshot state() {
         return new Snapshot(phase,source,position,duration,playId,volume,blank,requested,effective,decoder,error,
             videoPresent && rendered && !seekPending && !previewSeekPending,still && stillPosted,
-            still?"image":videoPresent?"video":audioOnly?"audio":null);
+            (ndiPlayer!=null || pendingNdiName!=null)?"ndi":still?(welcomeProgram?"welcome":"image"):videoPresent?"video":audioOnly?"audio":null,outputFps,decodeFps);
     }
 
     private void refresh() { current=state(); }
@@ -919,6 +1428,7 @@ public final class PlaybackController implements AutoCloseable {
 
     private void releaseSession() {
         videoOutputProof.clear();
+        outputFps=0f; decodeFps=0f;
         videoWidth=videoHeight=videoSarNum=videoSarDen=codedWidth=codedHeight=0;
         updateVideoGeometry();
         generation++;
@@ -933,10 +1443,21 @@ public final class PlaybackController implements AutoCloseable {
             if(stillBitmap!=null && !retained && !sharedRevealBitmap) stillBitmap.recycle();
             sharedRevealBitmap=false;
             stillBitmap=null;
-            stillClock=null;stillPosted=false;still=false;
+            stillClock=null;stillPosted=false;still=false;welcomeProgram=false;
         }
-        pendingVerified=continuousArmed=pendingLoaded=initStarted=videoPresent=audioOnly=rendered=wantPlay=sawOutputWhilePaused=seekPending=previewSeekPending=false;
+        pendingVerified=continuousArmed=pendingLoaded=initStarted=videoPresent=audioOnly=rendered=wantPlay=sawOutputWhilePaused=seekPending=previewSeekPending=externalMirror=false;
+        resumeAfterSurfaceSwapMs=0L;
         pendingFile=null;
+        final SyncMediaCodecPlayer oldSync=syncPlayer;
+        syncPlayer=null;
+        if(oldSync!=null) oldSync.release();
+        final NdiLivePlayer oldNdi=ndiPlayer;
+        ndiPlayer=null;
+        activeNdiName=null;
+        activeNdiUrl=null;
+        pendingNdiName=null;
+        pendingNdiUrl=null;
+        if(oldNdi!=null) oldNdi.release();
         final IjkMediaPlayer old=player;
         player=null;
         AutoCloseable previousLease=mediaLease;
@@ -968,6 +1489,7 @@ public final class PlaybackController implements AutoCloseable {
         incoming.post(() -> {
             if (closed) return;
             closed=true;
+            cancelPendingCapture();
             cancelVideoStill();
             if(switchEffects!=null) switchEffects.cut();
             releaseSession();

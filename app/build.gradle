@@ -12,8 +12,6 @@ if (!(existingDeveloperDevice in ['true', 'false']) || (existingDeveloperDevice 
 final String dedicatedHome = providers.gradleProperty('ampDedicatedHome').orElse('false').get()
 if (!(dedicatedHome in ['true', 'false']))
     throw new GradleException('ampDedicatedHome must be true or false.')
-if (existingDeveloperDevice == 'true' && dedicatedHome == 'true')
-    throw new GradleException('The existing-device development build cannot add a Home launcher role.')
 
 android {
     namespace 'io.github.linghanliu.player'
@@ -23,25 +21,52 @@ android {
         minSdk 26
         targetSdk 35
         manifestPlaceholders = [ampDedicatedHomeEnabled: dedicatedHome,
-            ampPlayerLabel: existingDeveloperDevice == 'true' ? 'AndroidMediaPlayer Developer' :
-                (directHttpsLab == 'true' ? 'AMP HTTPS Developer Lab' : 'AndroidMediaPlayer V1 C22')]
+            ampPlayerLabel: '智播系统']
         buildConfigField 'boolean', 'AMP_DIRECT_HTTPS_LAB', directHttpsLab
         buildConfigField 'boolean', 'AMP_BOOT_WEB_LAB', bootWebLab
         buildConfigField 'boolean', 'AMP_EXISTING_DEVELOPER_DEVICE', existingDeveloperDevice
         if (existingDeveloperDevice == 'true') {
-            versionNameSuffix '-developer-direct'
+            versionNameSuffix '-simple-http'
         } else if (directHttpsLab == 'true') {
             applicationIdSuffix '.directhttpslab'
             versionNameSuffix bootWebLab == 'true' ? '-boot-web-lab' : '-dev-owned-web-lab-keystore2'
         }
-        versionCode existingDeveloperDevice == 'true' ? 40 : (bootWebLab == 'true' ? 39 : (directHttpsLab == 'true' ? 38 : 37))
+        versionCode existingDeveloperDevice == 'true' ? 42 : (bootWebLab == 'true' ? 39 : (directHttpsLab == 'true' ? 38 : 37))
         versionName '1.0.0-v1-http-c22.1-managed-ip'
         ndk { abiFilters 'arm64-v8a' }
     }
     buildFeatures { buildConfig = true }
+    signingConfigs {
+        platform {
+            storeFile file('platform.jks')
+            storePassword 'android'
+            keyAlias 'platform'
+            keyPassword 'android'
+        }
+    }
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.platform
+        }
+        release {
+            signingConfig signingConfigs.platform
+        }
+    }
     if (bootWebLab == 'true') sourceSets.debug.manifest.srcFile 'src/bootWebLab/AndroidManifest.xml'
     androidResources { noCompress += 'mp4' }
-    packaging { jniLibs { useLegacyPackaging = true }; resources.excludes += 'META-INF/versions/9/OSGI-INF/MANIFEST.MF' }
+    packaging {
+        jniLibs { useLegacyPackaging = true }
+        resources.excludes += [
+            'META-INF/versions/9/OSGI-INF/MANIFEST.MF',
+            'META-INF/beans.xml',
+            'META-INF/DEPENDENCIES',
+            'META-INF/LICENSE*',
+            'META-INF/NOTICE*',
+            'META-INF/INDEX.LIST',
+            'META-INF/*.kotlin_module',
+            'org/eclipse/jetty/http/encoding.properties'
+        ]
+    }
 }
 
 androidComponents {
@@ -54,9 +79,13 @@ dependencies {
     implementation 'tv.danmaku.ijk.media:ijkplayer-java:0.8.8'
     implementation 'com.yanzhenjie.apache:httpcore:4.4.16'
     implementation 'com.google.code.gson:gson:2.13.2'
-    implementation 'org.bouncycastle:bcpkix-jdk18on:1.79'
-
-
+    implementation 'org.jupnp:org.jupnp:3.0.5'
+    implementation 'org.jupnp:org.jupnp.android:3.0.5'
+    implementation 'org.jupnp:org.jupnp.support:3.0.5'
+    implementation 'org.eclipse.jetty:jetty-server:9.4.53.v20231009'
+    implementation 'org.eclipse.jetty:jetty-servlet:9.4.53.v20231009'
+    implementation 'org.eclipse.jetty:jetty-client:9.4.53.v20231009'
+    implementation 'org.slf4j:slf4j-jdk14:2.0.13'
 }
 
 

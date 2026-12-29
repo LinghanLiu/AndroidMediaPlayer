@@ -21,13 +21,15 @@ public final class LanHttpServer implements Closeable {
     private final int idleMs;
     private final long requestDeadlineMs;
     private final ThreadPoolExecutor workers;
+    private final ThreadPoolExecutor streamWorkers = new ThreadPoolExecutor(
+            0, 8, 30L, TimeUnit.SECONDS, new SynchronousQueue<Runnable>());
     private final ScheduledThreadPoolExecutor deadlines = new ScheduledThreadPoolExecutor(1);
     private final Set<Socket> clients = Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
 
     /** Construction binds and starts. Supply an exact management interface address, not 0.0.0.0. */
     public LanHttpServer(Routes routes, InetAddress address, int port, int workers,
                          int idleMs, long requestDeadlineMs, ServerSocketFactory factory) throws IOException {
-        if(address==null || address.isAnyLocalAddress() || address.isMulticastAddress()
+        if(address==null || address.isMulticastAddress()
                 || workers<2 || workers>32 || idleMs<1000 || requestDeadlineMs<idleMs)
             throw new IllegalArgumentException("Explicit bind address and bounded connection limits required");
         this.routes=Objects.requireNonNull(routes);
@@ -67,6 +69,7 @@ public final class LanHttpServer implements Closeable {
 
     private void serve(Socket socket){
         ScheduledFuture<?> timeout=null;
+        boolean handedOff=false;
         try {
             timeout=deadlines.schedule(() -> forget(socket),requestDeadlineMs,TimeUnit.MILLISECONDS);
             DefaultBHttpServerConnection connection=new DefaultBHttpServerConnection(8192,null,null,
@@ -117,12 +120,46 @@ public final class LanHttpServer implements Closeable {
             String query=q<0 ? null : target.substring(q+1);
             Routes.Response response=routes.handle(new Routes.Request(method,path,query,
                     socket.getInetAddress().getHostAddress(),scheme,headers,len==null ? -1 : length,body));
+            if (response.stream != null && !"HEAD".equals(method)) {
+                if (timeout!=null) { timeout.cancel(false); timeout=null; }
+                try {
+                    final Socket streamSocket=socket;
+                    final Routes.Response streamResponse=response;
+                    streamWorkers.execute(() -> serveStream(streamSocket, streamResponse));
+                    handedOff=true; // Ownership transferred to streamWorkers.
+                    return;
+                } catch (RejectedExecutionException busy) {
+                    write(connection,bad(503,"preview_busy"),false);
+                    return;
+                }
+            }
             // One request per connection: never drain an unauthorized or rejected upload.
             write(connection,response,"HEAD".equals(method));
         } catch(IOException | HttpException | RejectedExecutionException ignored){
             // Cloud/box disconnects and slow headers are connection-local, not listener failures.
         } finally {
             if (timeout!=null) timeout.cancel(false);
+            if (!handedOff) forget(socket);
+        }
+    }
+
+    private void serveStream(Socket socket, Routes.Response result) {
+        try {
+            socket.setSoTimeout(15_000);
+            socket.setTcpNoDelay(true);
+            OutputStream out=new BufferedOutputStream(socket.getOutputStream(), 16384);
+            StringBuilder head=new StringBuilder("HTTP/1.1 ")
+                    .append(result.status).append(' ').append(reason(result.status)).append("\r\n");
+            for (Map.Entry<String,String> h:result.headers.entrySet()) {
+                head.append(h.getKey()).append(": ").append(h.getValue()).append("\r\n");
+            }
+            head.append("Connection: close\r\n\r\n");
+            out.write(head.toString().getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            result.stream.write(out);
+        } catch (IOException ignored) {
+            // Client closed preview tab/image or network dropped.
+        } finally {
             forget(socket);
         }
     }
@@ -143,10 +180,11 @@ public final class LanHttpServer implements Closeable {
     }
     private static String reason(int n){
         switch(n){
-            case 200:return "OK"; case 201:return "Created"; case 202:return "Accepted"; case 204:return "No Content";
+            case 200:return "OK"; case 201:return "Created"; case 202:return "Accepted"; case 204:return "No Content"; case 206:return "Partial Content";
             case 400:return "Bad Request"; case 401:return "Unauthorized"; case 403:return "Forbidden"; case 404:return "Not Found";
             case 405:return "Method Not Allowed"; case 408:return "Request Timeout"; case 411:return "Length Required";
             case 412:return "Precondition Failed"; case 413:return "Content Too Large"; case 415:return "Unsupported Media Type";
+            case 416:return "Range Not Satisfiable";
             case 417:return "Expectation Failed"; case 422:return "Unprocessable Content"; case 428:return "Precondition Required";
             case 429:return "Too Many Requests"; case 503:return "Service Unavailable"; case 507:return "Insufficient Storage";
             default:return "Error";
@@ -156,7 +194,7 @@ public final class LanHttpServer implements Closeable {
     @Override public void close(){
         try{listener.close();}catch(IOException ignored){}
         for(Socket socket:clients) forget(socket);
-        workers.shutdownNow(); deadlines.shutdownNow();
+        workers.shutdownNow(); streamWorkers.shutdownNow(); deadlines.shutdownNow();
     }
 }
 
