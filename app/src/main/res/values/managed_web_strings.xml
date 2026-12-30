@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="managed_web_address_mode">HTTPS address mode (dns or ip, equipment provisioning)</string>
+    <string name="managed_web_host">HTTPS hostname (equipment provisioning)</string>
+    <string name="managed_web_key">Granted HTTPS key alias (equipment provisioning)</string>
+    <string name="managed_web_subnet">Explicit authorized LAN subnet (equipment provisioning)</string>
+    <string name="managed_web_peer">Authorized control peer (equipment provisioning)</string>
+    <string name="managed_web_user">Initial device administrator username (equipment provisioning)</string>
+    <string name="managed_web_verifier">Initial device administrator password verifier (equipment provisioning)</string>
+</resources>

@@ -1,0 +1,17 @@
+# Android 13 headless web startup fallback
+
+This is a separate experimental fallback if the box's normal vendor startup-app setting is unavailable. Prefer the vendor-supported option if it reliably opens the actual playback Activity. Do not replace vendor HOME or install this fallback without a separate explicit test decision. It has **no live X98K or boot result**.
+
+Build the already isolated debug package, with the existing v38 identity retained:
+
+`gradlew.bat --offline -PampDirectHttpsLab=true -PampBootWebLab=true assembleDebug`
+
+Do not set `ampDedicatedHome`. The APK keeps the same isolated debug app ID/signing key and goes forward to v39. It reuses the exact v38 private fixture, public trust anchor, approved peer, protected key alias, saved public chain, account, storage and media state. The original application and its account are unrelated; this does not establish direct access for that account. Same IP requires the existing static network and matching certificate; no plaintext, proxy/forwarding, scope change, trust injection, re-enrollment, or new signing capability.
+
+Only the opted-in build includes non-exported boot receiver/foreground service and their permissions. The receiver handles normal unlocked BOOT_COMPLETED on **Android 13/API 33 only**. The actual foreground web service posts a notification and never programmatically opens video UI; tapping its notification, when the firmware surfaces it, opens the normal Activity. Android or OEM background restrictions and manual force-stop can still prevent boot delivery. This is not a device-owner workflow, foreground-service type claim on API 34+, schedule, or launcher override.
+
+The service and local Activity share one process owner, HTTPS listener, existing player and storage model. Without a resumed Activity that has acquired its display, the authenticated page says management online and playback unavailable. Media, explicit playlist edits and playback settings continue through the same store. Playback writes return HTTP 503 `display_unavailable` rather than queuing or reporting success; preview returns no image. Attaching the view doesn't recreate the web listener or session; detaching revokes its command lease and cancels pending receipts. Actual visible rendering depends on the original Activity and native player.
+
+Offline evidence: exact APK SHA-256 `fc3b217757ed23ba133b74675521a15ffcaa888ec79e81ea3f9a2662db6ed064`. Binary manifest checked for unchanged disabled HOME candidate and non-exported boot pieces. Edge exercised actual shipped assets with isolated synthetic API replies and verified view status, settings, and control availability. Real listener/strict HTTPS and the real store passed 45 JVM checks on Linux/POSIX; the display controller in that test is a fixture. Windows' `File.renameTo` can't overwrite the existing Android store revision head, so run the optional `--boot-contract` host test on a Linux filesystem; the routine cert tests still run on Windows. These are not Android FGS/device boot tests or HDMI tests.
+
+If later needed, test exact address and peer, trusted isolated browser, real reboot while retaining vendor HOME, management sign-in and state **before opening Activity**, denied playback, media/list/settings, then physical synthetic output after manually opening the player. Confirm former account/media and preferred launcher remain unchanged. Do not infer first-boot trust or renderer startup from a desktop fixture.
