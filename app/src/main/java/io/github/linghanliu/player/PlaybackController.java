@@ -163,6 +163,8 @@ public final class PlaybackController implements AutoCloseable {
         start.run();
     }
     private SurfaceViewGeometryListener videoGeometryListener;
+    private java.util.function.IntConsumer videoRotationListener;
+    private int videoRotationDegrees;
     private boolean fillWindow;
     private int videoWidth,videoHeight,videoSarNum,videoSarDen,codedWidth,codedHeight;
 
@@ -172,6 +174,16 @@ public final class PlaybackController implements AutoCloseable {
     void setVideoGeometryListener(SurfaceViewGeometryListener listener) {
         videoGeometryListener=listener;
         updateVideoGeometry();
+    }
+    void setVideoRotationListener(java.util.function.IntConsumer listener) {
+        videoRotationListener=listener;
+        if (listener != null) listener.accept(videoRotationDegrees);
+    }
+    private void setVideoRotation(int degrees) {
+        int norm = ((degrees % 360) + 360) % 360;
+        if (videoRotationDegrees == norm) return;
+        videoRotationDegrees = norm;
+        if (videoRotationListener != null) videoRotationListener.accept(norm);
     }
     void setFillWindow(boolean next) {
         if(Looper.myLooper()!=Looper.getMainLooper()) {main.post(() -> setFillWindow(next));return;}
@@ -544,18 +556,24 @@ public final class PlaybackController implements AutoCloseable {
         if(surfaceChanged && player!=null) {
             if(videoStill!=null) interruptVideoStill(videoStill.play);
             if(switchEffects!=null) switchEffects.onVideoSurfaceLost();
+            if(rgaBridge!=null) { rgaBridge.close(); rgaBridge=null; }
         }
         surface = next;
         if (surfaceChanged && player != null && pendingFile != null && pendingLoaded) {
             // IjkMediaPlayer + RK3528 MediaCodec cannot reliably hot-swap SurfaceView <-> SurfaceTexture;
             // cleanly release and reopen at the current playback position when the new Surface arrives.
-            if (position > 0L) resumeAfterSurfaceSwapMs = position;
+            boolean canResume = phase != Phase.COMPLETED && phase != Phase.STOPPED && phase != Phase.ERROR;
+            if (canResume && position > 0L && (duration <= 0L || position < duration - 300L)) {
+                resumeAfterSurfaceSwapMs = position;
+            } else {
+                resumeAfterSurfaceSwapMs = 0L;
+            }
             IjkMediaPlayer old = player;
             player = null;
             initStarted = false;
             try { old.setSurface(null); } catch (RuntimeException ignored) { }
             try { old.release(); } catch (RuntimeException ignored) { }
-            if (surface != null && surface.isValid()) {
+            if (canResume && surface != null && surface.isValid()) {
                 open(pendingFile, generation, effective == LoopMode.CONTINUOUS);
             }
         } else if (surfaceChanged && syncPlayer != null && pendingFile != null && pendingLoaded) {
@@ -565,6 +583,27 @@ public final class PlaybackController implements AutoCloseable {
             oldSync.release();
             if (surface != null && surface.isValid()) {
                 open(pendingFile, generation, effective == LoopMode.CONTINUOUS);
+            }
+        } else if (surfaceChanged && player != null && activeRemoteUrl != null) {
+            boolean canResume = phase != Phase.COMPLETED && phase != Phase.STOPPED && phase != Phase.ERROR;
+            if (canResume && position > 0L && (duration <= 0L || position < duration - 300L)) {
+                resumeAfterSurfaceSwapMs = position;
+            } else {
+                resumeAfterSurfaceSwapMs = 0L;
+            }
+            IjkMediaPlayer old = player;
+            player = null;
+            initStarted = false;
+            try { old.setSurface(null); } catch (RuntimeException ignored) { }
+            try { old.release(); } catch (RuntimeException ignored) { }
+            if (canResume) {
+                if (surface != null && surface.isValid()) {
+                    openRemoteIjkLocked(playId, generation, activeRemoteUrl);
+                } else {
+                    pendingRemoteUrl = activeRemoteUrl;
+                    pendingRemoteId = playId;
+                    pendingRemoteGen = generation;
+                }
             }
         } else if (player != null) {
             try { player.setSurface(next); } catch (RuntimeException e) { fail(playId, "Could not attach output surface"); }
@@ -583,9 +622,81 @@ public final class PlaybackController implements AutoCloseable {
             if (next.isValid()) open(pendingFile, generation, effective == LoopMode.CONTINUOUS);
         } else if (surface != null && next.isValid() && pendingNdiName != null && ndiPlayer == null) {
             startPendingNdi();
+        } else if (surface != null && next.isValid() && pendingRemoteUrl != null && player == null) {
+            String urlToOpen = pendingRemoteUrl;
+            long idToOpen = pendingRemoteId;
+            long genToOpen = pendingRemoteGen;
+            pendingRemoteUrl = null;
+            if (genToOpen == generation) openRemoteIjkLocked(idToOpen, genToOpen, urlToOpen);
         }
         if (surfaceChanged && surfaceChangeListener != null) {
             surfaceChangeListener.onSurfaceChanged(next);
+        }
+    }
+
+    private volatile boolean projectionGlSurface = false;
+    private Runnable glSurfaceResetCallback;
+    private RkRga10BitBridge rgaBridge;
+    void setProjectionGlSurface(boolean enabled) { projectionGlSurface = enabled; }
+    void setGlSurfaceResetCallback(Runnable cb) { glSurfaceResetCallback = cb; }
+
+    private String selectCodecForSurface(IMediaPlayer mp, String mime, int profile, int level) {
+        String hardware = selectHardwareDecoder(mime);
+        boolean rgaAvail = RkRga10BitBridge.isAvailable();
+        android.util.Log.i("AmpRga10Bit", "selectCodec: mime=" + mime + " profile=" + profile
+                + " gl=" + projectionGlSurface + " hw=" + hardware + " rgaAvail=" + rgaAvail);
+        // HEVC RExt 4:4:4 (profile=4) is not supported by RK3528 rkvdec silicon;
+        // return null so IjkPlayer cleanly uses FFmpeg SW decoding instead of black-screening on HW.
+        if ("video/hevc".equalsIgnoreCase(mime) && profile == 4) {
+            android.util.Log.i("AmpRga10Bit", "HEVC RExt 4:4:4 (profile=4) -> fallback to FFmpeg SW");
+            return null;
+        }
+        // Attach RGA2 10-bit->8-bit bridge for all 10-bit 4:2:0 HEVC (Main10=2, HDR10=4096, HDR10+=8192)
+        // on both ProjectionGlView and direct SurfaceView so RK3528 never feeds unsampleable nv12_10 (0x17)
+        // buffers into Mali-450 GPU composition / rotated SurfaceView / scrcpy.
+        boolean isHevc10Bit = "video/hevc".equalsIgnoreCase(mime)
+                && (profile == 2 || profile == 4096 || profile == 8192);
+        if (isHevc10Bit && hardware != null && rgaAvail) {
+            final IjkMediaPlayer targetPlayer = (mp instanceof IjkMediaPlayer) ? (IjkMediaPlayer) mp : null;
+            final long expectedGen = generation;
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            main.post(() -> {
+                try {
+                    if (closed || player == null || player != targetPlayer || generation != expectedGen) return;
+                    if (surface == null || !surface.isValid()) return;
+                    if (rgaBridge != null) { rgaBridge.close(); rgaBridge = null; }
+                    rgaBridge = new RkRga10BitBridge(surface);
+                    player.setSurface(rgaBridge.getInputSurface());
+                    // ImageReader drops MediaCodec's KEY_ROTATION SurfaceTexture transform; apply MP4 rotation in GL UV.
+                    if (pendingFile != null) {
+                        int rot = readVideoRotation(pendingFile);
+                        if (rot != 0) setVideoRotation(rot);
+                    }
+                    android.util.Log.i("AmpRga10Bit", "Attached RK3528 RGA2 HW 10-bit->8-bit bridge for " + hardware
+                            + " (gl=" + projectionGlSurface + ")");
+                } catch (Throwable t) {
+                    android.util.Log.w("AmpRga10Bit", "Failed to attach RGA2 bridge: " + t.getMessage());
+                } finally {
+                    latch.countDown();
+                }
+            });
+            try { latch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS); }
+            catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        }
+        if (hardware != null) return hardware;
+        return IjkMediaPlayer.DefaultMediaCodecSelector.sInstance.onMediaCodecSelect(mp, mime, profile, level);
+    }
+
+    private static int readVideoRotation(File file) {
+        android.media.MediaMetadataRetriever mmr = new android.media.MediaMetadataRetriever();
+        try {
+            mmr.setDataSource(file.getAbsolutePath());
+            String r = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+            return r != null ? Integer.parseInt(r.trim()) : 0;
+        } catch (RuntimeException ignored) {
+            return 0;
+        } finally {
+            try { mmr.release(); } catch (Exception ignored) { }
         }
     }
 
@@ -642,48 +753,233 @@ public final class PlaybackController implements AutoCloseable {
         });
     }
 
-    /** Play an HTTP/HTTPS stream URL (used by DLNA and AirPlay video) via IjkMediaPlayer + HttpIjkDataSource. */
+    /**
+     * Play an HTTP/HTTPS/HLS stream URL or remote photo (used by DLNA and AirPlay).
+     * Automatically routes image/* (e.g. phone gallery DLNA photos) to the still-image renderer
+     * and video/audio/HLS streams to IjkMediaPlayer + HttpIjkDataSource.
+     */
+    private volatile long remoteProbeSeq = 0L;
+    private final java.util.concurrent.atomic.AtomicReference<java.net.HttpURLConnection> activeRemoteConn =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    private String activeRemoteUrl = null;
+    private long activeRemoteUrlMs = 0L;
+    private String pendingRemoteUrl = null;
+    private long pendingRemoteId = 0L;
+    private long pendingRemoteGen = 0L;
+
+    private void abortActiveRemoteConn() {
+        RemoteImageLoader.cancelTag(null);
+        final java.net.HttpURLConnection oldConn = activeRemoteConn.getAndSet(null);
+        if (oldConn != null) {
+            io.execute(() -> {
+                try { oldConn.disconnect(); } catch (RuntimeException ignored) { }
+            });
+        }
+    }
+
     public long playRemoteUrl(String url, String title) {
+        return playRemoteUrl(url, title, null);
+    }
+
+    public long playRemoteUrl(String url, String title, String thumbnailUrl) {
         return submit(id -> {
             if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) {
                 reject(id, "Unsupported remote cast URL");
                 return;
             }
-            cancelPendingCapture();
-            cancelVideoStill();
-            if (switchEffects != null) switchEffects.cut();
-            releaseSession();
+            long now = android.os.SystemClock.uptimeMillis();
+            if (url.equals(activeRemoteUrl)
+                    && (phase == Phase.PREPARING || phase == Phase.STARTING || (still && phase == Phase.PLAYING))
+                    && (now - activeRemoteUrlMs) < 3000L) {
+                android.util.Log.d("AmpHttpIjk", "Deduped duplicate remote cast request: " + url);
+                emit(id, EventType.ACCEPTED, null);
+                return;
+            }
+
+            final long probeGen = ++remoteProbeSeq;
+            abortActiveRemoteConn();
+            activeRemoteUrl = url;
+            activeRemoteUrlMs = now;
+
+            final boolean keepCurrentStill = still && player == null;
+            if (!keepCurrentStill) {
+                cancelPendingCapture();
+                cancelVideoStill();
+                if (switchEffects != null) switchEffects.cut();
+                releaseSession();
+                // Restore probe tracking cleared by releaseSession()
+                remoteProbeSeq = probeGen;
+                activeRemoteUrl = url;
+                activeRemoteUrlMs = now;
+                playId = id;
+                startId = id;
+                source = (title != null && !title.isEmpty()) ? title : url;
+                requested = LoopMode.NONE;
+                effective = LoopMode.NONE;
+                position = duration = 0;
+                decoder = "";
+                error = "";
+                phase = Phase.PREPARING;
+                wantPlay = true;
+                emit(id, EventType.ACCEPTED, null);
+                emit(id, EventType.PREPARING, null);
+            } else {
+                emit(id, EventType.ACCEPTED, null);
+            }
+
             final long gen = generation;
-            playId = id;
-            startId = id;
-            source = (title != null && !title.isEmpty()) ? title : url;
-            requested = LoopMode.NONE;
-            effective = LoopMode.NONE;
-            position = duration = 0;
-            decoder = "";
-            error = "";
-            phase = Phase.PREPARING;
+            final java.util.concurrent.atomic.AtomicBoolean fullReady = new java.util.concurrent.atomic.AtomicBoolean(false);
+            if (thumbnailUrl != null && !thumbnailUrl.isEmpty()) {
+                Thread thumbThread = new Thread(() -> {
+                    RemoteImageLoader.LoadedPhoto thumb = RemoteImageLoader.loadImage(
+                            context, thumbnailUrl, "thumb-" + probeGen,
+                            () -> closed || remoteProbeSeq != probeGen || fullReady.get());
+                    if (thumb == null || thumb.bitmap == null) return;
+                    if (closed || remoteProbeSeq != probeGen || fullReady.get()) {
+                        thumb.bitmap.recycle();
+                        return;
+                    }
+                    android.util.Log.i("AmpRemoteImg", "DLNA thumbnail preview ready ("
+                            + (thumb.bytesLength / 1024) + "KB, dl=" + thumb.downloadMs + "ms, dec=" + thumb.decodeMs + "ms)");
+                    final Bitmap thumbBmp = thumb.bitmap;
+                    main.post(() -> {
+                        if (closed || remoteProbeSeq != probeGen || fullReady.get()) {
+                            thumbBmp.recycle();
+                            return;
+                        }
+                        presentRemoteStill(id, thumbBmp);
+                        activeRemoteUrl = url;
+                        activeRemoteUrlMs = android.os.SystemClock.uptimeMillis();
+                    });
+                }, "AMP-remote-thumb");
+                thumbThread.setDaemon(true);
+                thumbThread.start();
+            }
+            Thread probe = new Thread(() -> {
+                RemoteImageLoader.LoadedPhoto photo = RemoteImageLoader.loadImage(
+                        context, url, probeGen, () -> closed || remoteProbeSeq != probeGen);
+                if (closed || remoteProbeSeq != probeGen) {
+                    if (photo != null && photo.bitmap != null) photo.bitmap.recycle();
+                    return;
+                }
+                if (photo != null && photo.bitmap != null) {
+                    fullReady.set(true);
+                    RemoteImageLoader.cancelTag("thumb-" + probeGen);
+                    final long postStart = android.os.SystemClock.uptimeMillis();
+                    final Bitmap readyBmp = photo.bitmap;
+                    final RemoteImageLoader.LoadedPhoto stats = photo;
+                    main.post(() -> {
+                        if (closed || remoteProbeSeq != probeGen) {
+                            readyBmp.recycle();
+                            return;
+                        }
+                        long tPresentStart = android.os.SystemClock.uptimeMillis();
+                        presentRemoteStill(id, readyBmp);
+                        long presentMs = android.os.SystemClock.uptimeMillis() - tPresentStart;
+                        long totalMs = android.os.SystemClock.uptimeMillis() - now;
+                        android.util.Log.i("AmpRemoteImg", "DLNA photo TIMING ("
+                                + (stats.bytesLength / 1024) + "KB, "
+                                + readyBmp.getWidth() + "x" + readyBmp.getHeight()
+                                + ") | dl=" + stats.downloadMs + "ms"
+                                + " | dec=" + stats.decodeMs + "ms"
+                                + " | uiQueue=" + (tPresentStart - postStart) + "ms"
+                                + " | present=" + presentMs + "ms"
+                                + " | TOTAL=" + totalMs + "ms");
+                        // Keep activeRemoteUrl set so late duplicate Play calls are still deduped
+                        activeRemoteUrl = url;
+                        activeRemoteUrlMs = android.os.SystemClock.uptimeMillis();
+                    });
+                    return;
+                }
+                main.post(() -> {
+                    if (closed || remoteProbeSeq != probeGen) return;
+                    if (keepCurrentStill) {
+                        cancelPendingCapture();
+                        cancelVideoStill();
+                        if (switchEffects != null) switchEffects.cut();
+                        releaseSession();
+                        remoteProbeSeq = probeGen;
+                        activeRemoteUrl = url;
+                        activeRemoteUrlMs = android.os.SystemClock.uptimeMillis();
+                        playId = id;
+                        startId = id;
+                        source = (title != null && !title.isEmpty()) ? title : url;
+                        requested = LoopMode.NONE;
+                        effective = LoopMode.NONE;
+                        position = duration = 0;
+                        decoder = "";
+                        error = "";
+                        phase = Phase.PREPARING;
+                        wantPlay = true;
+                        emit(id, EventType.PREPARING, null);
+                    } else if (generation != gen) {
+                        return;
+                    }
+                    openRemoteIjkLocked(id, generation, url);
+                });
+            }, "AMP-remote-probe");
+            probe.setDaemon(true);
+            probe.start();
+        });
+    }
+
+    /**
+     * Swap a remote DLNA/AirPlay photo in-place when already displaying a still image,
+     * avoiding SurfaceView teardown/recreation and background thread hops on every photo swipe.
+     */
+    private void presentRemoteStill(long id, Bitmap readyBmp) {
+        if (still && player == null && stillSurface != null) {
+            Bitmap oldBmp = stillBitmap;
+            boolean oldShared = sharedRevealBitmap;
+            boolean oldRetained = stillSurface.isRetainedForTransition(oldBmp);
+            stillBitmap = readyBmp;
+            sharedRevealBitmap = false;
+            welcomeProgram = false;
+            stillClock = new StillPlaybackClock(StillPlaybackClock.MAX_DURATION_MS);
+            playId = startId = id;
+            position = 0;
+            duration = StillPlaybackClock.MAX_DURATION_MS;
+            phase = Phase.STARTING;
             wantPlay = true;
-            emit(id, EventType.ACCEPTED, null);
-            emit(id, EventType.PREPARING, null);
-            try {
+            stillPosted = false;
+            final long gen = generation;
+            stillSurface.present(readyBmp, () -> stillPresented(gen));
+            if (oldBmp != null && oldBmp != readyBmp && !oldRetained && !oldShared) {
+                oldBmp.recycle();
+            }
+            return;
+        }
+        playStill(StillPlaybackClock.MAX_DURATION_MS, () -> new StillInput(readyBmp, null), false);
+    }
+
+    private void openRemoteIjkLocked(long id, long gen, String url) {
+        if (surface == null || !surface.isValid()) {
+            pendingRemoteUrl = url;
+            pendingRemoteId = id;
+            pendingRemoteGen = gen;
+            return;
+        }
+        pendingRemoteUrl = null;
+        try {
                 IjkMediaPlayer p = new IjkMediaPlayer();
                 player = p;
                 initStarted = true;
                 p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-all-videos", 1);
                 p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-hevc", 1);
-                p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1);
+                // When ProjectionGlView is active, disable MediaCodec auto-rotate so IjkPlayer always reports
+                // the true MP4 rotation via MEDIA_INFO_VIDEO_ROTATION_CHANGED and GL rotates UV cleanly
+                // (works uniformly for 8-bit OES, 10-bit RGA2, local files, and DLNA/AirPlay portrait videos).
+                p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", projectionGlSurface ? 0 : 1);
+                p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "overlay-format", IjkMediaPlayer.SDL_FCC_RV32);
+                p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", 5);
+                p.setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "skip_loop_filter", 48);
+                p.setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "threads", 4);
                 p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "enable-accurate-seek", 1);
                 p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "start-on-prepared", 0);
                 p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "render-wait-start", 0);
-                p.setOnMediaCodecSelectListener((mp, mime, profile, level) -> {
-                    String hardware = selectHardwareDecoder(mime);
-                    if (hardware != null) return hardware;
-                    return IjkMediaPlayer.DefaultMediaCodecSelector.sInstance
-                            .onMediaCodecSelect(mp, mime, profile, level);
-                });
+                p.setOnMediaCodecSelectListener(this::selectCodecForSurface);
                 p.setScreenOnWhilePlaying(false);
-                if (surface != null && surface.isValid()) p.setSurface(surface);
+                p.setSurface(surface);
                 p.setDataSource(new HttpIjkDataSource(context, url));
                 p.setVolume(volume, volume);
                 p.setLooping(false);
@@ -698,6 +994,11 @@ public final class PlaybackController implements AutoCloseable {
                     audioOnly = !videoPresent && videoWidth <= 0 && videoHeight <= 0;
                     updateVideoGeometry();
                     phase = Phase.PREPARED;
+                    if (resumeAfterSurfaceSwapMs > 0L) {
+                        long targetMs = resumeAfterSurfaceSwapMs;
+                        resumeAfterSurfaceSwapMs = 0L;
+                        try { p.seekTo(targetMs); } catch (RuntimeException ignored) { }
+                    }
                     emit(playId, EventType.PREPARED, null);
                     if (wantPlay) startCurrent();
                     else { phase = Phase.PAUSED; emit(pauseId, EventType.PAUSED, null); }
@@ -713,12 +1014,23 @@ public final class PlaybackController implements AutoCloseable {
                 });
                 p.setOnInfoListener((mp, what, extra) -> {
                     if (!isActive(p, gen)) return false;
+                    if (what == IMediaPlayer.MEDIA_INFO_VIDEO_ROTATION_CHANGED) {
+                        setVideoRotation(extra);
+                        return true;
+                    }
                     if (what == IMediaPlayer.MEDIA_INFO_VIDEO_SEEK_RENDERING_START) {
                         previewSeekPending = false;
                         refresh();
                         return true;
                     }
                     if (what == IMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                        if (surface != null && surface.isValid()) {
+                            videoOutputProof.record(gen, p, surface);
+                            audioOnly = false;
+                            if (switchEffects != null && wantPlay && (phase == Phase.STARTING || phase == Phase.PLAYING)) {
+                                switchEffects.onVideoFirstFrame(playId);
+                            }
+                        }
                         videoPresent = true;
                         audioOnly = false;
                         previewSeekPending = false;
@@ -755,7 +1067,6 @@ public final class PlaybackController implements AutoCloseable {
             } catch (RuntimeException | LinkageError e) {
                 fail(id, "IJK could not open cast stream (" + e.getClass().getSimpleName() + ")");
             }
-        });
     }
 
     public long play(String pathOrUri) { return play(pathOrUri, LoopMode.CONTINUOUS); }
@@ -1195,14 +1506,13 @@ public final class PlaybackController implements AutoCloseable {
             player=p;
             p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-all-videos", 1);
             p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-hevc", 1);
-            // Let the existing Android hardware decoder rotate the buffer, not app GL.
-            p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1);
-            p.setOnMediaCodecSelectListener((mp, mime, profile, level) -> {
-                String hardware=selectHardwareDecoder(mime);
-                if (hardware != null) return hardware;
-                return IjkMediaPlayer.DefaultMediaCodecSelector.sInstance
-                    .onMediaCodecSelect(mp, mime, profile, level);
-            });
+            // When ProjectionGlView is active, rotate in GL UV via MEDIA_INFO_VIDEO_ROTATION_CHANGED.
+            p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", projectionGlSurface ? 0 : 1);
+            p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "overlay-format", IjkMediaPlayer.SDL_FCC_RV32);
+            p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", 5);
+            p.setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "skip_loop_filter", 48);
+            p.setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "threads", 4);
+            p.setOnMediaCodecSelectListener(this::selectCodecForSurface);
             p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "start-on-prepared", 0);
             // Explicit upstream default: never request a paused/pre-start rendering notification.
             p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "render-wait-start", 0);
@@ -1258,6 +1568,10 @@ public final class PlaybackController implements AutoCloseable {
             });
             p.setOnInfoListener((mp, what, extra) -> {
                 if (!isActive(p, gen)) return false;
+                if (what == IMediaPlayer.MEDIA_INFO_VIDEO_ROTATION_CHANGED) {
+                    if (rgaBridge == null || extra != 0) setVideoRotation(extra);
+                    return true;
+                }
                 if (what == IMediaPlayer.MEDIA_INFO_VIDEO_SEEK_RENDERING_START) {
                     previewSeekPending=false;
                     refresh();
@@ -1430,6 +1744,7 @@ public final class PlaybackController implements AutoCloseable {
         videoOutputProof.clear();
         outputFps=0f; decodeFps=0f;
         videoWidth=videoHeight=videoSarNum=videoSarDen=codedWidth=codedHeight=0;
+        setVideoRotation(0);
         updateVideoGeometry();
         generation++;
         main.removeCallbacks(tick);
@@ -1457,15 +1772,28 @@ public final class PlaybackController implements AutoCloseable {
         activeNdiUrl=null;
         pendingNdiName=null;
         pendingNdiUrl=null;
+        remoteProbeSeq++;
+        abortActiveRemoteConn();
+        activeRemoteUrl=null;
+        pendingRemoteUrl=null;
         if(oldNdi!=null) oldNdi.release();
         final IjkMediaPlayer old=player;
         player=null;
+        final RkRga10BitBridge oldRga = rgaBridge;
+        rgaBridge = null;
         AutoCloseable previousLease=mediaLease;
         mediaLease=null;
         boolean nativeReleased=true;
         if (old != null) {
             try { old.setSurface(null); } catch (RuntimeException ignored) { }
             try { old.release(); } catch (RuntimeException ignored) { nativeReleased=false; }
+        }
+        if (oldRga != null) {
+            oldRga.close();
+            if (projectionGlSurface && glSurfaceResetCallback != null) {
+                surface = null;
+                glSurfaceResetCallback.run();
+            }
         }
         if(nativeReleased) closeLease(previousLease);
         else if(previousLease!=null) {

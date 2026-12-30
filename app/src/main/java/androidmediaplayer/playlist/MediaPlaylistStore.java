@@ -333,6 +333,49 @@ public final class MediaPlaylistStore {
         }
     }
 
+    /** Rename an existing media item in-place without changing its mediaId, payload, or playlist links. */
+    public MediaRecord renameMedia(String mediaId, String newDisplayName) throws IOException {
+        requireMediaId(mediaId);
+        if (newDisplayName == null) throw new IllegalArgumentException("Invalid display name");
+        String cleaned = newDisplayName.trim();
+        requireDisplayName(cleaned);
+        synchronized (UPLOAD_LOCK) {
+            synchronized (LOCK) {
+                MediaRecord existing = readMedia(mediaId);
+                String finalName = cleaned;
+                if (existing.media == PlaylistPolicy.Media.VIDEO
+                        || existing.media == PlaylistPolicy.Media.STILL_IMAGE
+                        || existing.media == PlaylistPolicy.Media.AUDIO) {
+                    int dot = existing.displayName != null ? existing.displayName.lastIndexOf('.') : -1;
+                    if (dot > 0 && dot < existing.displayName.length() - 1) {
+                        String ext = existing.displayName.substring(dot);
+                        if (!finalName.toLowerCase(Locale.ROOT).endsWith(ext.toLowerCase(Locale.ROOT))) {
+                            finalName = finalName + ext;
+                        }
+                    }
+                }
+                requireDisplayName(finalName);
+                File dir = directoryFor(mediaId);
+                File recordFile = new File(dir, "record");
+                File recordTmp = new File(dir, "record.tmp");
+                long prevModMs = recordFile.lastModified();
+                MediaRecord updated = new MediaRecord(
+                        existing.mediaId, finalName, existing.media, existing.sizeBytes, existing.sha256,
+                        existing.stillFormat, existing.width, existing.height, existing.receivedBytes, existing.modifiedAtMs);
+                try {
+                    writeFrame(recordTmp, encodeMedia(updated));
+                    java.nio.file.Files.move(recordTmp.toPath(), recordFile.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    if (prevModMs > 0L) recordFile.setLastModified(prevModMs);
+                    return readMedia(mediaId);
+                } catch (IOException | RuntimeException e) {
+                    delete(recordTmp);
+                    throw e;
+                }
+            }
+        }
+    }
+
     /** Read the persisted JSON configuration of an editable welcome banner program. */
     public WelcomeData readWelcome(String mediaId) throws IOException {
         requireMediaId(mediaId);

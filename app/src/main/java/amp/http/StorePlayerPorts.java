@@ -277,6 +277,17 @@ public final class StorePlayerPorts implements Routes.Ports {
             return new Routes.Storage(capacity.availableBytes,capacity.totalBytes,capacity.mediaUsedBytes,capacity.mediaQuotaBytes);
         } catch(IOException e) {throw unavailable();}
     }
+    @Override public Routes.Media renameMedia(String id, String name) throws Routes.Failure {
+        try {
+            return dto(store.renameMedia(id, name));
+        } catch (MediaPlaylistStore.MediaNotFoundException e) {
+            throw new Routes.Failure(404, "media_not_found", "Media not found.");
+        } catch (IllegalArgumentException e) {
+            throw new Routes.Failure(400, "invalid_name", e.getMessage());
+        } catch (IOException e) {
+            throw unavailable();
+        }
+    }
     @Override public void deleteMedia(String id) throws Routes.Failure {
         try {store.deleteMedia(id);}
         catch(MediaPlaylistStore.MediaInUseException e){

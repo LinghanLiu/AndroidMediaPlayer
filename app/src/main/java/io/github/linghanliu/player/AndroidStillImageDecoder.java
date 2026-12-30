@@ -2,11 +2,13 @@ package io.github.linghanliu.player;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.ImageDecoder;
 import android.os.Build;
 import androidmediaplayer.playlist.ImagePayload;
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.Locale;
 
 /** Bounds untrusted JPEG/PNG before decode. No partial, animated or hardware bitmap is accepted. */
@@ -25,6 +27,15 @@ final class AndroidStillImageDecoder {
     static Bitmap decode(File file,String mime) throws IOException {
         if(!supported()) throw new IOException("Still images require Android API 28 or higher.");
         return Api28.decode(file,mime,dimensions(file,mime));
+    }
+
+    /** Fast single-pass in-memory decode for DLNA/AirPlay remote photos (zero disk I/O). */
+    static Bitmap decodeBytes(byte[] data, String mime) throws IOException {
+        if (!supported()) throw new IOException("Still images require Android API 28 or higher.");
+        if (data == null || data.length == 0 || data.length > 32L * 1024L * 1024L) {
+            throw new IOException("Remote still image is empty or exceeds its byte budget.");
+        }
+        return Api28.decodeBytes(data);
     }
 
     /** Return encoded dimensions, not already EXIF-oriented or sampled dimensions. */
@@ -73,7 +84,46 @@ final class AndroidStillImageDecoder {
                 result.recycle();
                 throw new IOException("Sampled image exceeds its pixel budget.");
             }
-            return result;
+            return ensureArgb8888(result);
+        }
+
+        static Bitmap decodeBytes(byte[] data) throws IOException {
+            Bitmap result;
+            try {
+                result = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(data)), (decoder, info, ignored) -> {
+                    int w = info.getSize().getWidth(), h = info.getSize().getHeight();
+                    if (w <= 0 || h <= 0) throw new BadHeader();
+                    decoder.setTargetSampleSize(sample(w, h));
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                    decoder.setOnPartialImageListener(error -> false);
+                });
+            } catch (BadHeader invalid) {
+                throw new IOException("Remote image dimensions are invalid.");
+            } catch (OutOfMemoryError allocation) {
+                throw new IOException("Remote image exceeds available decode resources", allocation);
+            }
+            if (result.getWidth() <= 0 || result.getHeight() <= 0) {
+                result.recycle();
+                throw new IOException("Decoded remote image is empty.");
+            }
+            return ensureArgb8888(result);
+        }
+
+        /** Convert 16-bit PNG (RGBA_F16) or other non-8-bit configs to sRGB ARGB_8888 for OpenGL ES 2.0 compatibility. */
+        private static Bitmap ensureArgb8888(Bitmap src) throws IOException {
+            if (src.getConfig() == Bitmap.Config.ARGB_8888) return src;
+            Bitmap converted = null;
+            try {
+                converted = Bitmap.createBitmap(src.getWidth(), src.getHeight(), Bitmap.Config.ARGB_8888);
+                Canvas canvas = new Canvas(converted);
+                canvas.drawBitmap(src, 0f, 0f, null);
+                src.recycle();
+                return converted;
+            } catch (OutOfMemoryError | RuntimeException e) {
+                if (converted != null) converted.recycle();
+                src.recycle();
+                throw new IOException("Failed to convert still image to ARGB_8888", e);
+            }
         }
     }
     private static final class BadHeader extends RuntimeException {

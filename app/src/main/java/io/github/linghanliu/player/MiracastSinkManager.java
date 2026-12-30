@@ -51,6 +51,7 @@ final class MiracastSinkManager implements AutoCloseable {
     private volatile boolean started;
     private volatile boolean mirroring;
     private volatile boolean negotiating;
+    private volatile boolean externalCastPaused;
     private volatile long negotiationSeq;
     private volatile String deviceName = "智播系统";
     private volatile int peerControlPort = 7236;
@@ -276,8 +277,29 @@ final class MiracastSinkManager implements AutoCloseable {
         }
     }
 
+    void pauseListeningForExternalCast() {
+        externalCastPaused = true;
+        if (!started || p2pManager == null || channel == null || mirroring || negotiating) return;
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                p2pManager.stopListening(channel, new WifiP2pManager.ActionListener() {
+                    @Override public void onSuccess() { Log.i(TAG, "Paused P2P Listen for active DLNA/AirPlay cast"); }
+                    @Override public void onFailure(int reason) { Log.d(TAG, "stopListening for external cast: " + reason); }
+                });
+            } catch (RuntimeException ignored) { }
+        }
+    }
+
+    void resumeListeningAfterExternalCast() {
+        if (!externalCastPaused) return;
+        externalCastPaused = false;
+        if (started && !mirroring && !negotiating && rtspSink == null) {
+            scheduleListenResume(1500L);
+        }
+    }
+
     private void configureWfdAndDiscover() {
-        if (!started || p2pManager == null || channel == null) return;
+        if (!started || externalCastPaused || p2pManager == null || channel == null) return;
         writeWfdWant(true);
         setNativeDeviceName(deviceName);
         setNativeWfdInfo(true);
@@ -314,17 +336,17 @@ final class MiracastSinkManager implements AutoCloseable {
         ScheduledExecutorService exec = scheduler;
         if (exec != null && !exec.isShutdown()) {
             exec.schedule(() -> {
-                if (started && !mirroring && !negotiating && rtspSink == null) {
+                if (started && !externalCastPaused && !mirroring && !negotiating && rtspSink == null) {
                     configureWfdAndDiscover();
                 }
             }, delayMs, TimeUnit.MILLISECONDS);
-        } else if (started && !mirroring && !negotiating && rtspSink == null) {
+        } else if (started && !externalCastPaused && !mirroring && !negotiating && rtspSink == null) {
             configureWfdAndDiscover();
         }
     }
 
     private void refreshDiscoveryIfIdle() {
-        if (!started || mirroring || negotiating || rtspSink != null) return;
+        if (!started || externalCastPaused || mirroring || negotiating || rtspSink != null) return;
         configureWfdAndDiscover();
     }
 
@@ -333,7 +355,7 @@ final class MiracastSinkManager implements AutoCloseable {
         String action = intent.getAction();
         if (WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION.equals(action)) {
             int state = intent.getIntExtra(WifiP2pManager.EXTRA_WIFI_STATE, -1);
-            if (state == WifiP2pManager.WIFI_P2P_STATE_ENABLED && !mirroring && !negotiating) {
+            if (state == WifiP2pManager.WIFI_P2P_STATE_ENABLED && !externalCastPaused && !mirroring && !negotiating) {
                 scheduleListenResume(1000L);
             }
             return;

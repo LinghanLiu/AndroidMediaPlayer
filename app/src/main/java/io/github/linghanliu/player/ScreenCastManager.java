@@ -19,6 +19,13 @@ final class ScreenCastManager implements AutoCloseable {
     private volatile boolean airplayEnabled = true;
     private volatile boolean miracastEnabled = true;
     private volatile boolean dlnaEnabled = true;
+    private final java.util.concurrent.ScheduledExecutorService castCoord =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "AMP-cast-coord");
+                t.setDaemon(true);
+                return t;
+            });
+    private java.util.concurrent.ScheduledFuture<?> resumeMiracastTask;
 
     ScreenCastManager(Context context, AirPlayReceiver.Host airplayHost,
                       MiracastSinkManager.Host miracastHost, DlnaCastReceiver.Host dlnaHost) {
@@ -51,6 +58,20 @@ final class ScreenCastManager implements AutoCloseable {
     void attachMirrorSurface(android.view.Surface surface) {
         airPlay.attachSurface(surface);
         miracast.attachSurface(surface);
+    }
+
+    synchronized void setExternalCastActive(boolean active) {
+        if (resumeMiracastTask != null) {
+            resumeMiracastTask.cancel(false);
+            resumeMiracastTask = null;
+        }
+        if (active) {
+            miracast.pauseListeningForExternalCast();
+        } else if (miracastEnabled && !castCoord.isShutdown()) {
+            resumeMiracastTask = castCoord.schedule(
+                    miracast::resumeListeningAfterExternalCast,
+                    20L, java.util.concurrent.TimeUnit.SECONDS);
+        }
     }
 
     void notifyDlnaStateChanged() {
@@ -123,6 +144,7 @@ final class ScreenCastManager implements AutoCloseable {
     }
 
     @Override public void close() {
+        castCoord.shutdownNow();
         airPlay.close();
         miracast.close();
         dlna.close();

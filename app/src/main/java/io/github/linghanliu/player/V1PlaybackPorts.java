@@ -81,6 +81,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         this.ndi=new NdiDiscoveryManager(context);
         this.cast=new ScreenCastManager(context, new AirPlayReceiver.Host() {
             @Override public void onAirPlayMirrorStart(String clientInfo) {
+                cast.setExternalCastActive(true);
                 owner.post(() -> {
                     synchronized (lock) {
                         if (closed) return;
@@ -93,12 +94,14 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                 });
             }
             @Override public void onAirPlayMirrorStop() {
+                cast.setExternalCastActive(false);
                 owner.post(() -> playback.endExternalMirror());
             }
             @Override public void onAirPlayVideoSize(int width, int height) {
                 playback.updateExternalMirrorSize(width, height);
             }
             @Override public void onAirPlayUrlPlay(String url) {
+                cast.setExternalCastActive(true);
                 owner.post(() -> {
                     synchronized (lock) {
                         if (closed) return;
@@ -136,19 +139,26 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             }
         }, new DlnaCastReceiver.Host() {
             @Override public void onDlnaPlayUrl(String url, String title) {
+                onDlnaPlayUrl(url, title, null);
+            }
+            @Override public void onDlnaPlayUrl(String url, String title, String thumbnailUrl) {
+                cast.setExternalCastActive(true);
                 owner.post(() -> {
                     synchronized (lock) {
                         if (closed) return;
                         cancelWork("Superseded by DLNA cast.");
                         eof.committed(); eof.start();
                         adHoc = true; targetEntry = null; committedEntry = null;
-                        lastPlaybackId = playback.playRemoteUrl(url, title);
+                        lastPlaybackId = playback.playRemoteUrl(url, title, thumbnailUrl);
                     }
                 });
             }
             @Override public void onDlnaPause() { playback.pause(); }
             @Override public void onDlnaResume() { playback.resume(); }
-            @Override public void onDlnaStop() { synchronized (lock) { if (!closed) stopActive(0, "Stopped by DLNA."); } }
+            @Override public void onDlnaStop() {
+                cast.setExternalCastActive(false);
+                synchronized (lock) { if (!closed) stopActive(0, "Stopped by DLNA."); }
+            }
             @Override public void onDlnaSeek(long positionMs) { playback.seek(positionMs); }
             @Override public void onDlnaVolume(int percent) { playback.setVolume(percent / 100f); }
             @Override public long dlnaPositionMs() { return playback.getState().positionMs; }

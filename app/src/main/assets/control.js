@@ -74,6 +74,66 @@
     $(id).textContent = value;
     $(id).classList.toggle('error', error);
   }
+  let activeUiDialogCancel = null;
+  function openUiDialog({title = '确认操作', message = '', mode = 'confirm', defaultValue = '', suffix = '', confirmText = '确定', cancelText = '取消', danger = false} = {}) {
+    if (activeUiDialogCancel) activeUiDialogCancel();
+    const modal = $('uiDialogModal');
+    const form = $('uiDialogForm');
+    const titleEl = $('uiDialogTitle');
+    const msgEl = $('uiDialogMessage');
+    const inputWrap = $('uiDialogInputWrap');
+    const inputEl = $('uiDialogInput');
+    const suffixEl = $('uiDialogSuffix');
+    const cancelBtn = $('uiDialogCancel');
+    const confirmBtn = $('uiDialogConfirm');
+    const closeBtn = $('uiDialogClose');
+    if (!modal || !form) {
+      return Promise.resolve(mode === 'prompt' ? window.prompt(message, defaultValue) : window.confirm(message));
+    }
+    titleEl.textContent = title;
+    msgEl.textContent = message;
+    msgEl.hidden = !message;
+    const isPrompt = mode === 'prompt';
+    inputWrap.hidden = !isPrompt;
+    inputEl.value = isPrompt ? String(defaultValue ?? '') : '';
+    inputEl.required = isPrompt;
+    suffixEl.textContent = suffix || '';
+    suffixEl.hidden = !isPrompt || !suffix;
+    cancelBtn.textContent = cancelText;
+    confirmBtn.textContent = confirmText;
+    confirmBtn.classList.toggle('danger', !!danger);
+    confirmBtn.classList.toggle('primary', !danger);
+    modal.hidden = false;
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        activeUiDialogCancel = null;
+        modal.hidden = true;
+        form.onsubmit = null;
+        cancelBtn.onclick = null;
+        closeBtn.onclick = null;
+        modal.onclick = null;
+        document.removeEventListener('keydown', onKey);
+        resolve(val);
+      };
+      const cancel = () => finish(isPrompt ? null : false);
+      const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); cancel(); } };
+      activeUiDialogCancel = cancel;
+      form.onsubmit = (e) => { e.preventDefault(); finish(isPrompt ? inputEl.value : true); };
+      cancelBtn.onclick = cancel;
+      closeBtn.onclick = cancel;
+      modal.onclick = (e) => { if (e.target === modal) cancel(); };
+      document.addEventListener('keydown', onKey);
+      setTimeout(() => {
+        if (isPrompt) { inputEl.focus(); inputEl.select(); }
+        else { (danger ? cancelBtn : confirmBtn).focus(); }
+      }, 0);
+    });
+  }
+  const uiConfirm = (message, opts = {}) => openUiDialog({mode: 'confirm', message, ...opts});
+  const uiPrompt = (message, defaultValue = '', opts = {}) => openUiDialog({mode: 'prompt', message, defaultValue, ...opts});
   const option = (value, label) => { const el = node('option', label); el.value = value; return el; };
   const modeOptions = (select) => select.replaceChildren(...Object.entries(modes).map(([id,label]) => option(id,label)));
   modeOptions($('controlMode'));
@@ -240,7 +300,7 @@
   });
   $('logout').addEventListener('click', async () => {
     if (model.loginPending || model.signedIn!==true) return;
-    if ((model.dirty||model.settingsDirty) && !confirm('退出后列表草稿保留在此标签页，未应用的播放设置将丢弃。确定退出？')) return;
+    if ((model.dirty||model.settingsDirty) && !(await uiConfirm('退出后列表草稿保留在此标签页，未应用的播放设置将丢弃。确定退出？', {title: '退出登录', confirmText: '确定退出'}))) return;
     try { await request('/session','DELETE'); lock('已退出管理。'); }
     catch (error) {
       if (error.status === 401) lock('管理会话已经结束，请重新登录。');
@@ -566,6 +626,13 @@
         editButton.disabled = model.signedIn !== true;
         editButton.onclick = () => openWelcomeModal(item.id);
         actWrap.append(editButton);
+      } else {
+        const renameButton = node('button', '重命名');
+        renameButton.type = 'button'; renameButton.className = 'ghost small';
+        renameButton.setAttribute('aria-label', '重命名 ' + item.name);
+        renameButton.disabled = model.deleting || model.uploading || model.signedIn !== true;
+        renameButton.onclick = () => renameMedia(item);
+        actWrap.append(renameButton);
       }
       const removeButton=node('button','删除');removeButton.className='danger';
       removeButton.setAttribute('aria-label','永久删除 '+item.name);
@@ -574,8 +641,9 @@
       actWrap.append(removeButton);
       row.append(label,inUse,size,actWrap);list.append(row);
     }
-    $('upload').disabled=model.uploading || model.signedIn!==true;
+    if ($('upload')) $('upload').disabled=model.uploading || model.signedIn!==true;
     $('file').disabled=model.uploading || model.signedIn!==true;
+    $('dropzone')?.classList.toggle('uploading', !!model.uploading);
     $('reloadMedia').disabled=model.uploading || model.signedIn!==true;
     $('uploadForm').setAttribute('aria-busy',String(!!model.uploading));
     selectionUI();
@@ -623,9 +691,44 @@
       renderMedia(); return true;
     } catch (e) { fail(message,e,'未能刷新素材'); return false; }
   }
+  async function renameMedia(item) {
+    if (model.deleting || model.uploading || model.signedIn!==true || model.page!=='/playlist') return;
+    const keepExt = item.mediaKind === 'video' || item.mediaKind === 'image' || item.mediaKind === 'audio';
+    const dot = keepExt ? item.name.lastIndexOf('.') : -1;
+    const baseName = dot > 0 ? item.name.slice(0, dot) : item.name;
+    const ext = dot > 0 ? item.name.slice(dot) : '';
+    const tip = ext ? '请输入新的素材名称（原后缀将自动保留）：' : '请输入新的素材名称：';
+    const entered = await uiPrompt(tip, baseName, {title: '重命名素材', suffix: ext, confirmText: '保存名称'});
+    if (entered === null) return;
+    const trimmed = entered.trim();
+    if (!trimmed) {
+      notice('mediaMessage', '名称不能为空。', true);
+      return;
+    }
+    if (trimmed === item.name || (ext && trimmed === baseName)) return;
+    model.deleting = true; renderMedia();
+    try {
+      const {value} = await request('/media/' + encodeURIComponent(item.id), 'PUT', {name: trimmed});
+      const updatedName = value?.name || (ext && !trimmed.toLowerCase().endsWith(ext.toLowerCase()) ? trimmed + ext : trimmed);
+      for (const m of model.media) if (m.id === item.id) m.name = updatedName;
+      for (const c of model.controlItems) if (c.mediaId === item.id) c.name = updatedName;
+      if (model.draft?.items) {
+        for (const d of model.draft.items) if (d.mediaId === item.id) d.name = updatedName;
+      }
+      renderMedia();
+      renderDraft();
+      renderState();
+      notice('mediaMessage', '已重命名为「' + updatedName + '」，播放列表已同步更新。');
+    } catch (error) {
+      if (error.status === 404) notice('mediaMessage', '该素材已不存在，请刷新。', true);
+      else fail('mediaMessage', error, '重命名失败');
+    } finally {
+      model.deleting = false; renderMedia();
+    }
+  }
   async function deleteMedia(item) {
     if (model.deleting || model.uploading || model.signedIn!==true || model.page!=='/playlist') return;
-    if (!confirm('永久删除「'+item.name+'」？此操作不可恢复。')) return;
+    if (!(await uiConfirm('永久删除「'+item.name+'」？此操作不可恢复。', {title: '删除素材', confirmText: '永久删除', danger: true}))) return;
     model.deleting=true; renderMedia();
     try {
       await request('/media/'+encodeURIComponent(item.id),'DELETE');
@@ -772,41 +875,15 @@
       try{xhr.send(file);}catch(error){settle(reject,error);}
     });
   }
-  function updateFileNote() {
-    const count = $('file').files?.length || 0;
-    $('selectedFilesNote').textContent = count ? '已选择 ' + count + ' 个文件，点击下方“上传入库”开始上传' : '';
-  }
-  $('file').addEventListener('change', updateFileNote);
-  const dropzone = $('dropzone');
-  dropzone.addEventListener('dragover', (e) => {
-    if (model.uploading || model.signedIn !== true) return;
-    e.preventDefault();
-    dropzone.classList.add('drag-over');
-  });
-  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag-over'));
-  dropzone.addEventListener('drop', (e) => {
-    e.preventDefault();
-    dropzone.classList.remove('drag-over');
-    if (model.uploading || model.signedIn !== true || !e.dataTransfer?.files?.length) return;
-    try {
-      const dt = new DataTransfer();
-      for (const file of e.dataTransfer.files) dt.items.add(file);
-      $('file').files = dt.files;
-      updateFileNote();
-    } catch { /* fallback: user clicks dropzone */ }
-  });
-  $('uploadForm').addEventListener('submit',async(e)=>{
-    e.preventDefault();
+  async function startUpload(rawFiles) {
     if(model.uploading || model.signedIn!==true) return;
-    const files=Array.from($('file').files || []);
+    const files=Array.from(rawFiles || []);
     if(!files.length) return;
     setUploadDrawer(true);
     model.uploading=true;
     const epoch=model.epoch;
-    // Hold the selected File objects, but clear the input so a completed item
-    // cannot be resent by clicking Submit again.
     $('file').value='';
-    updateFileNote();
+    $('selectedFilesNote').textContent='正在上传 ' + files.length + ' 个文件…';
     uploadResults=files.map(file=>({name:file.name,phase:'pending',message:'等待上传'}));
     const bar=$('uploadProgress');
     renderMedia();renderUploadResults();
@@ -857,8 +934,30 @@
       if(!refreshed) message+='素材列表未刷新，请手动刷新。';
       notice('mediaMessage',message,!!(failed||unknown||!refreshed));
     }finally{
-      model.uploading=false;bar.hidden=true;activeUpload=null;renderMedia();
+      model.uploading=false;bar.hidden=true;activeUpload=null;$('selectedFilesNote').textContent='';renderMedia();
     }
+  }
+  $('file').addEventListener('change', () => {
+    const files = Array.from($('file').files || []);
+    if (files.length) void startUpload(files);
+  });
+  const dropzone = $('dropzone');
+  dropzone.addEventListener('dragover', (e) => {
+    if (model.uploading || model.signedIn !== true) return;
+    e.preventDefault();
+    dropzone.classList.add('drag-over');
+  });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag-over'));
+  dropzone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropzone.classList.remove('drag-over');
+    if (model.uploading || model.signedIn !== true || !e.dataTransfer?.files?.length) return;
+    void startUpload(e.dataTransfer.files);
+  });
+  $('uploadForm').addEventListener('submit',(e)=>{
+    e.preventDefault();
+    const files=Array.from($('file').files || []);
+    if(files.length) void startUpload(files);
   });
 
   function normalized(value) {
@@ -1014,15 +1113,15 @@
     } catch (error) { if(error.status!==401) orderNotice('未能读取设备列表，请检查连接后重试。',true); }
     finally { model.loadingDraft=false; renderDraft(); renderMedia(); renderSettings(); renderState(); }
   }
-  $('reloadPlaylist').onclick=$('reloadControlOrder').onclick=()=>{
-    if (model.dirty&&!confirm('重新读取会放弃此标签页的列表草稿，确定继续？')) return;
+  $('reloadPlaylist').onclick=$('reloadControlOrder').onclick=async()=>{
+    if (model.dirty&&!(await uiConfirm('重新读取会放弃此标签页的列表草稿，确定继续？', {title: '放弃草稿并重新读取', confirmText: '继续读取', danger: true}))) return;
     return loadDraft(true);
   };
   const savePlaylistFn = async()=>{
     if (!model.etag || !model.draft || model.saving || model.conflict) return;
     if (model.page==='/' && (model.draft.items.length!==model.controlItems.length ||
         model.draft.items.some(item=>!model.controlItems.some(old=>old.entryId===item.entryId))) &&
-       !confirm('当前草稿还包含添加或移除条目的更改。保存将同步整个列表。确定保存？')) return;
+       !(await uiConfirm('当前草稿还包含添加或移除条目的更改。保存将同步整个列表。确定保存？', {title: '确认保存列表', confirmText: '确定保存'}))) return;
     model.saving=true; renderDraft(); renderMedia();
     try {
       const {value,etag}=await request('/playlist','PUT',{items:model.draft.items.map(({entryId,mediaId,name})=>({entryId,mediaId,name}))},{'If-Match':model.etag});
@@ -1609,8 +1708,8 @@
     } catch (e) { fail('settingsMessage',e,'未能读取播放设置'); }
     finally { model.settingsLoading=false;renderSettings(); }
   }
-  $('reloadSettings').onclick=()=>{
-    if ((model.settingsDirty || model.syncDirty) && !confirm('重新读取会放弃尚未应用的播放与同步设置，确定继续？')) return;
+  $('reloadSettings').onclick=async()=>{
+    if ((model.settingsDirty || model.syncDirty) && !(await uiConfirm('重新读取会放弃尚未应用的播放与同步设置，确定继续？', {title: '放弃未应用设置', confirmText: '继续读取', danger: true}))) return;
     model.syncDirty=false;
     notice('syncMessage','');
     void loadSync(true);
@@ -2908,7 +3007,7 @@
   $('sysRefreshBtn').onclick = () => void loadSystemHealth();
   $('systemModal').onclick = (e) => { if (e.target === $('systemModal')) closeSystemModal(); };
   $('sysRebootBtn').onclick = async () => {
-    if (!window.confirm('确认要立即重启设备吗？重启约需 30 秒。')) return;
+    if (!(await uiConfirm('确认要立即重启设备吗？重启约需 30 秒。', {title: '重启设备', confirmText: '立即重启', danger: true}))) return;
     try {
       const { value } = await request('/system/reboot', 'POST', {});
       notice('systemMessage', (value && value.message) || '正在重启设备…');
@@ -2928,7 +3027,7 @@
     } catch (_) { }
   }
   $('sysResetBtn').onclick = async () => {
-    if (!window.confirm('警告：重置设备将清空所有素材库、播放列表和全部配置，并自动重启设备，且无法撤销！\n\n确认继续重置吗？')) return;
+    if (!(await uiConfirm('警告：重置设备将清空所有素材库、播放列表和全部配置，并自动重启设备，且无法撤销！\n\n确认继续重置吗？', {title: '重置设备', confirmText: '确认重置', danger: true}))) return;
     try {
       notice('systemMessage', '正在重置设备…');
       const { value } = await request('/system/reset', 'POST', {});
@@ -3022,14 +3121,14 @@
     if (f) setApkSelection(f);
   };
   $('sysImportConfigBtn').onclick = () => { $('sysImportConfigInput').value = ''; $('sysImportConfigInput').click(); };
-  $('sysImportConfigInput').onchange = () => {
+  $('sysImportConfigInput').onchange = async () => {
     const file = $('sysImportConfigInput').files && $('sysImportConfigInput').files[0];
     if (!file) return;
     const isZip = file.name.toLowerCase().endsWith('.zip');
     const tip = isZip
       ? ('确认恢复全量备份「' + file.name + '」？将覆盖当前素材库、播放列表与全部设置。')
       : ('确认恢复基础备份「' + file.name + '」？将覆盖当前设备设置。');
-    if (!window.confirm(tip)) return;
+    if (!(await uiConfirm(tip, {title: '恢复备份', confirmText: '确认恢复', danger: true}))) return;
     const wrap = $('sysBackupProgressWrap');
     const txt = $('sysBackupProgressText');
     const prog = $('sysRestoreProgress');
@@ -3074,10 +3173,10 @@
     };
     xhr.send(file);
   };
-  $('sysUpgradeBtn').onclick = () => {
+  $('sysUpgradeBtn').onclick = async () => {
     const file = selectedApkFile || ($('sysApkInput').files && $('sysApkInput').files[0]);
     if (!file) { notice('systemMessage', '请先选择升级包文件'); return; }
-    if (!window.confirm('确认使用「' + file.name + '」升级系统？升级完成后将自动重新启动。')) return;
+    if (!(await uiConfirm('确认使用「' + file.name + '」升级系统？升级完成后将自动重新启动。', {title: '系统升级', confirmText: '开始升级'}))) return;
     const prog = $('sysUpgradeProgress');
     prog.value = 0; prog.hidden = false;
     $('sysUpgradeBtn').disabled = true;
@@ -3702,7 +3801,7 @@
   if ($('projRevertBtn')) $('projRevertBtn').onclick = async () => {
     const snap = projSavedSnapshots.get(projActiveHost);
     if (!snap) { notice('projMessage', '暂无可回滚的保存基准'); return; }
-    if (!window.confirm('确认撤销当前修改，回滚到上次保存的基准参数？')) return;
+    if (!(await uiConfirm('确认撤销当前修改，回滚到上次保存的基准参数？', {title: '回滚投影参数', confirmText: '确认回滚'}))) return;
     try {
       const { value } = await request('/projection' + projHostQuery(), 'PUT', snap);
       projCfg = value;
@@ -3719,7 +3818,7 @@
     queueProjPatch({ mode }, true);
   };
   if ($('projResetAllBtn')) $('projResetAllBtn').onclick = async () => {
-    if (!window.confirm('确认恢复当前设备的默认投影融合参数？')) return;
+    if (!(await uiConfirm('确认恢复当前设备的默认投影融合参数？', {title: '恢复默认参数', confirmText: '恢复默认', danger: true}))) return;
     try {
       const { value } = await request('/projection/reset' + projHostQuery(), 'POST');
       projCfg = value;

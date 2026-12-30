@@ -71,6 +71,9 @@ final class DlnaCastReceiver implements AutoCloseable {
 
     interface Host {
         void onDlnaPlayUrl(String url, String title);
+        default void onDlnaPlayUrl(String url, String title, String thumbnailUrl) {
+            onDlnaPlayUrl(url, title);
+        }
         void onDlnaPause();
         void onDlnaResume();
         void onDlnaStop();
@@ -95,6 +98,7 @@ final class DlnaCastReceiver implements AutoCloseable {
 
     // Tracked DLNA session state
     private volatile String currentUri = "";
+    private volatile String startedUri = "";
     private volatile String currentMetaData = "";
     private volatile String currentTitle = "";
     private volatile long metaDurationMs = 0L;
@@ -105,6 +109,9 @@ final class DlnaCastReceiver implements AutoCloseable {
     private volatile boolean currentMuted = false;
     private volatile String lastPublishedState = "";
     private volatile long lastPublishedDurationSec = -1L;
+    private volatile String boundNetSig = "";
+    private volatile boolean restarting = false;
+    private int netCheckTicks = 0;
 
     DlnaCastReceiver(Context context, Host host, String stableSeed) {
         this.appContext = context.getApplicationContext();
@@ -136,6 +143,7 @@ final class DlnaCastReceiver implements AutoCloseable {
             LocalDevice device = buildMediaRendererDevice();
             service.getRegistry().addDevice(device);
 
+            String netSig = currentNetworkSignature();
             synchronized (this) {
                 if (!running) {
                     service.shutdown();
@@ -143,16 +151,22 @@ final class DlnaCastReceiver implements AutoCloseable {
                     return;
                 }
                 this.upnpService = service;
-                this.eventPoller = Executors.newSingleThreadScheduledExecutor(r -> {
-                    Thread t = new Thread(r, "AMP-jupnp-events");
-                    t.setDaemon(true);
-                    return t;
-                });
-                this.eventPoller.scheduleWithFixedDelay(this::syncAndFireLastChange, 500, 500, TimeUnit.MILLISECONDS);
+                this.boundNetSig = netSig;
+                this.restarting = false;
+                if (this.eventPoller == null || this.eventPoller.isShutdown()) {
+                    this.eventPoller = Executors.newSingleThreadScheduledExecutor(r -> {
+                        Thread t = new Thread(r, "AMP-jupnp-events");
+                        t.setDaemon(true);
+                        return t;
+                    });
+                    this.eventPoller.scheduleWithFixedDelay(this::syncAndFireLastChange, 500, 500, TimeUnit.MILLISECONDS);
+                }
             }
-            Log.i(TAG, "jUPnP DLNA MediaRenderer started: name=" + friendlyName + " udn=" + udn + " port=" + STREAM_LISTEN_PORT);
+            Log.i(TAG, "jUPnP DLNA MediaRenderer started: name=" + friendlyName + " udn=" + udn
+                    + " port=" + STREAM_LISTEN_PORT + " net=" + netSig);
         } catch (Throwable t) {
             Log.e(TAG, "Failed to start jUPnP DLNA MediaRenderer", t);
+            restarting = false;
             running = false;
             releaseMulticastLock();
         }
@@ -191,9 +205,14 @@ final class DlnaCastReceiver implements AutoCloseable {
     }
 
     private void syncAndFireLastChange() {
+        if (!running) return;
+        if (++netCheckTicks >= 6) {
+            netCheckTicks = 0;
+            checkNetworkChange();
+        }
         LastChangeAwareServiceManager<ZhiBoAVTransportService> mgr = avTransportManager;
         ZhiBoAVTransportService svc = avTransportService;
-        if (!running || mgr == null || svc == null) return;
+        if (mgr == null || svc == null) return;
         try {
             String rawState = safeHostState();
             long durSec = Math.max(0L, Math.round(effectiveDurationMs() / 1000.0));
@@ -215,6 +234,66 @@ final class DlnaCastReceiver implements AutoCloseable {
                 mgr.fireLastChange();
             }
         } catch (Throwable ignored) { }
+    }
+
+    private void checkNetworkChange() {
+        if (!running || restarting) return;
+        String sig = currentNetworkSignature();
+        if (sig.isEmpty() || sig.equals(boundNetSig)) return;
+        final String oldSig = boundNetSig;
+        restarting = true;
+        Log.i(TAG, "DLNA network changed (" + oldSig + " -> " + sig + "), rebinding jUPnP MediaRenderer");
+        Thread rebind = new Thread(() -> {
+            UpnpService oldSvc;
+            synchronized (DlnaCastReceiver.this) {
+                if (!running) { restarting = false; return; }
+                oldSvc = upnpService;
+                upnpService = null;
+                avTransportManager = null;
+                renderingControlManager = null;
+                avTransportService = null;
+            }
+            if (oldSvc != null) {
+                try { oldSvc.shutdown(); } catch (Throwable ignored) { }
+            }
+            try { Thread.sleep(350L); } catch (InterruptedException ignored) { }
+            if (running) {
+                startUpnpStack();
+            } else {
+                restarting = false;
+            }
+        }, "AMP-jupnp-rebind");
+        rebind.setDaemon(true);
+        rebind.start();
+    }
+
+    private static String currentNetworkSignature() {
+        java.util.List<String> items = new java.util.ArrayList<>();
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> nifs = java.net.NetworkInterface.getNetworkInterfaces();
+            if (nifs != null) {
+                for (java.net.NetworkInterface nif : java.util.Collections.list(nifs)) {
+                    if (!nif.isUp() || nif.isLoopback()) continue;
+                    String name = nif.getName() == null ? "" : nif.getName();
+                    if (name.startsWith("p2p") || name.startsWith("dummy")) continue;
+                    for (java.net.InetAddress addr : java.util.Collections.list(nif.getInetAddresses())) {
+                        if (addr instanceof java.net.Inet4Address && !addr.isLoopbackAddress()) {
+                            String ip = addr.getHostAddress();
+                            if (ip != null && !ip.startsWith("169.254.")) {
+                                items.add(name + "=" + ip);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) { }
+        java.util.Collections.sort(items);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(items.get(i));
+        }
+        return sb.toString();
     }
 
     @SuppressWarnings("unchecked")
@@ -395,6 +474,25 @@ final class DlnaCastReceiver implements AutoCloseable {
         return 0L;
     }
 
+    private static String extractThumbnailUrl(String meta, String mainUri) {
+        if (meta == null || meta.isEmpty()) return null;
+        String lower = meta.toLowerCase(java.util.Locale.ROOT);
+        int s = lower.indexOf("albumarturi");
+        if (s >= 0) {
+            int gt = meta.indexOf('>', s);
+            int end = gt >= 0 ? lower.indexOf("</", gt + 1) : -1;
+            if (gt >= 0 && end > gt + 1) {
+                String candidate = meta.substring(gt + 1, end).trim()
+                        .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">");
+                if ((candidate.startsWith("http://") || candidate.startsWith("https://"))
+                        && !candidate.equals(mainUri)) {
+                    return candidate;
+                }
+            }
+        }
+        return null;
+    }
+
     private static String extractTitle(String metaData, String fallbackUri) {
         if (metaData != null && !metaData.isEmpty()) {
             Matcher m = DC_TITLE_PATTERN.matcher(metaData);
@@ -428,6 +526,7 @@ final class DlnaCastReceiver implements AutoCloseable {
                 throws AVTransportException {
             if (uri == null || uri.trim().isEmpty()) {
                 currentUri = "";
+                startedUri = "";
                 currentMetaData = "";
                 currentTitle = "";
                 metaDurationMs = 0L;
@@ -453,19 +552,33 @@ final class DlnaCastReceiver implements AutoCloseable {
             String cleanMeta = metaData == null ? "" : metaData;
             String title = extractTitle(cleanMeta, cleanUri);
 
-            // If something was actively playing, stop it cleanly before loading the new URI.
             String prev = host.dlnaTransportState();
-            if ("PLAYING".equals(prev) || "PAUSED_PLAYBACK".equals(prev) || "TRANSITIONING".equals(prev)) {
-                host.onDlnaStop();
+            if (cleanUri.equals(currentUri) && cleanUri.equals(startedUri)
+                    && ("PLAYING".equals(prev) || "TRANSITIONING".equals(prev))) {
+                Log.d(TAG, "Ignoring duplicate SetAVTransportURI for active URI: " + cleanUri);
+                return;
             }
 
             currentUri = cleanUri;
+            startedUri = "";
             currentMetaData = cleanMeta;
             currentTitle = title;
             metaDurationMs = extractMetaDurationMs(cleanMeta);
             pendingSeekTargetMs = -1L;
             String initDurStr = formatTime(Math.round(metaDurationMs / 1000.0));
-            lastPublishedState = "STOPPED";
+            boolean isImageHint = cleanMeta.contains("imageItem")
+                    || cleanMeta.contains("image/")
+                    || cleanUri.contains("/images/")
+                    || cleanUri.contains("%2Fimages%2F");
+            Log.i(TAG, "SetAVTransportURI (imgHint=" + isImageHint + "): " + cleanUri);
+            if (isImageHint) {
+                // Start fetching & displaying the photo immediately on SetAVTransportURI without
+                // waiting for the phone's delayed Play SOAP call.
+                startedUri = cleanUri;
+                playRequestedUntilMs = android.os.SystemClock.uptimeMillis() + 2000L;
+                host.onDlnaPlayUrl(cleanUri, currentTitle, extractThumbnailUrl(cleanMeta, cleanUri));
+            }
+            lastPublishedState = isImageHint ? "TRANSITIONING" : "STOPPED";
             lastPublishedDurationSec = Math.round(metaDurationMs / 1000.0);
 
             URI parsedUri = safeUri(cleanUri);
@@ -479,7 +592,7 @@ final class DlnaCastReceiver implements AutoCloseable {
                 new AVTransportVariable.CurrentTrack(new UnsignedIntegerFourBytes(1)),
                 new AVTransportVariable.CurrentTrackDuration(initDurStr),
                 new AVTransportVariable.CurrentMediaDuration(initDurStr),
-                new AVTransportVariable.TransportState(TransportState.STOPPED),
+                new AVTransportVariable.TransportState(isImageHint ? TransportState.TRANSITIONING : TransportState.STOPPED),
                 new AVTransportVariable.TransportStatus(TransportStatus.OK),
                 new AVTransportVariable.CurrentTransportActions(new TransportAction[]{ TransportAction.Play, TransportAction.Stop, TransportAction.Seek })
             );
@@ -543,12 +656,23 @@ final class DlnaCastReceiver implements AutoCloseable {
                 throw new AVTransportException(AVTransportErrorCode.TRANSITION_NOT_AVAILABLE, "No media URI set");
             }
             String st = host.dlnaTransportState();
-            if ("PAUSED_PLAYBACK".equals(st)) {
-                host.onDlnaResume();
-            } else if (!"PLAYING".equals(st)) {
-                // Covers fresh SetAVTransportURI, Stop -> Play, and Completed -> Replay!
+            Log.i(TAG, "Play (state=" + st + "): " + currentUri);
+            if (currentUri.equals(startedUri)) {
+                if ("PAUSED_PLAYBACK".equals(st)) {
+                    host.onDlnaResume();
+                } else if ("PLAYING".equals(st) || "TRANSITIONING".equals(st)) {
+                    Log.d(TAG, "Ignoring duplicate Play for active URI (" + st + "): " + currentUri);
+                    return;
+                } else {
+                    // Covers Stop -> Play and Completed -> Replay for the same URI.
+                    playRequestedUntilMs = android.os.SystemClock.uptimeMillis() + 2000L;
+                    host.onDlnaPlayUrl(currentUri, currentTitle, extractThumbnailUrl(currentMetaData, currentUri));
+                }
+            } else {
+                // Fresh SetAVTransportURI -> Play.
+                startedUri = currentUri;
                 playRequestedUntilMs = android.os.SystemClock.uptimeMillis() + 2000L;
-                host.onDlnaPlayUrl(currentUri, currentTitle);
+                host.onDlnaPlayUrl(currentUri, currentTitle, extractThumbnailUrl(currentMetaData, currentUri));
             }
             lastPublishedState = "TRANSITIONING";
             getLastChange().setEventedValue(
@@ -574,6 +698,7 @@ final class DlnaCastReceiver implements AutoCloseable {
 
         @Override
         public void stop(UnsignedIntegerFourBytes instanceId) {
+            startedUri = "";
             playRequestedUntilMs = 0L;
             pendingSeekTargetMs = -1L;
             host.onDlnaStop();

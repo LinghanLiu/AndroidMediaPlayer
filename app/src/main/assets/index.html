@@ -258,14 +258,11 @@
       </div>
       <form id="uploadForm">
         <label for="file" id="dropzone" class="dropzone">
-          <strong>点击选择文件，或将视频 / 图片拖拽到此处</strong>
-          <span id="uploadHint" class="muted">支持视频、JPG、PNG</span>
+          <strong>点击选择文件，或将视频 / 图片拖拽到此处自动上传</strong>
+          <span id="uploadHint" class="muted">支持视频、JPG、PNG，选中或拖入后立即入库</span>
           <span id="selectedFilesNote" class="selected-files-note"></span>
         </label>
-        <input type="file" id="file" class="sr" multiple aria-describedby="uploadHint" required>
-        <div class="btn-row">
-          <button type="submit" id="upload" class="primary" data-with-icon="upload">上传入库</button>
-        </div>
+        <input type="file" id="file" class="sr" multiple aria-describedby="uploadHint">
       </form>
       <progress id="uploadProgress" hidden max="100" aria-label="当前文件上传进度"></progress>
       <p id="mediaMessage" class="feedback" role="status" aria-live="polite"></p>
@@ -1003,6 +1000,27 @@
         <button id="projDoneBtn" type="button" class="primary small">完成</button>
       </div>
     </div>
+  </div>
+</div>
+<div id="uiDialogModal" class="modal-backdrop ui-dialog-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="uiDialogTitle">
+  <div class="modal-dialog ui-dialog card">
+    <div class="modal-head">
+      <h2 id="uiDialogTitle">确认操作</h2>
+      <button id="uiDialogClose" type="button" class="ghost small" aria-label="关闭">✕</button>
+    </div>
+    <form id="uiDialogForm" class="ui-dialog-body">
+      <p id="uiDialogMessage" class="ui-dialog-message"></p>
+      <div id="uiDialogInputWrap" class="field" hidden>
+        <div class="ui-dialog-input-row">
+          <input id="uiDialogInput" type="text" autocomplete="off" spellcheck="false">
+          <span id="uiDialogSuffix" class="ui-dialog-suffix" hidden></span>
+        </div>
+      </div>
+      <div class="modal-foot ui-dialog-foot">
+        <button id="uiDialogCancel" type="button" class="ghost">取消</button>
+        <button id="uiDialogConfirm" type="submit" class="primary">确定</button>
+      </div>
+    </form>
   </div>
 </div>
 </body>

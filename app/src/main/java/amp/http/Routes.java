@@ -109,6 +109,9 @@ public final class Routes {
                                              Integer imageDurationMs, String displayMode, Integer transitionDurationMs) throws Failure;
         Storage storage() throws Failure;
         void deleteMedia(String id) throws Failure;
+        default Media renameMedia(String id, String name) throws Failure {
+            throw new Failure(501, "rename_unavailable", "Media rename is unavailable.");
+        }
         default MediaStream openMediaStream(String id) throws Failure {
             throw new Failure(404, "not_found", "Media stream is unavailable.");
         }
@@ -529,7 +532,8 @@ public final class Routes {
             }
             if(!rest.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
                 throw fail(404,"not_found","Media resource not found.");
-            if(!"DELETE".equals(r.method)) return method("DELETE");
+            if("PUT".equals(r.method)) return mediaRenamePut(r, rest);
+            if(!"DELETE".equals(r.method)) return method("PUT, DELETE");
             ports.deleteMedia(rest);
             return new Response(204,null,new byte[0]);
         }
@@ -988,6 +992,17 @@ public final class Routes {
         } finally {
             uploads.release();
         }
+    }
+
+    private Response mediaRenamePut(Request r, String mediaId) throws Failure, IOException {
+        JsonObject input = readObject(r, 4096);
+        String name = string(input, "name", 255).trim();
+        if (name.isEmpty() || ".".equals(name) || "..".equals(name)
+                || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\uFFFD') >= 0
+                || name.matches("(?s).*\\p{Cntrl}.*")) {
+            throw bad("Invalid media filename.");
+        }
+        return json(200, ports.renameMedia(mediaId, name));
     }
 
     private Response welcomePost(Request r) throws Failure, IOException {

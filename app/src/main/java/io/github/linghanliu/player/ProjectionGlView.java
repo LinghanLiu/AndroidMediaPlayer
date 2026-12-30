@@ -102,6 +102,11 @@ final class ProjectionGlView extends GLSurfaceView {
         requestRender();
     }
 
+    void setVideoAspect(boolean fill, double ratio) {
+        renderer.setVideoAspect(fill, ratio);
+        requestRender();
+    }
+
     void setVideoActive(boolean active) {
         renderer.setVideoActive(active);
         requestRender();
@@ -109,6 +114,11 @@ final class ProjectionGlView extends GLSurfaceView {
 
     void setVideoSuppressed(boolean suppressed) {
         renderer.setVideoSuppressed(suppressed);
+        requestRender();
+    }
+
+    void setVideoRotation(int degrees) {
+        renderer.setVideoRotation(degrees);
         requestRender();
     }
 
@@ -129,6 +139,12 @@ final class ProjectionGlView extends GLSurfaceView {
     /** Synchronously invalidates the SurfaceTexture-backed Surface before pausing/hiding the GL view. */
     void invalidateVideoSurface() {
         renderer.invalidateVideoSurface();
+    }
+
+    /** Recreates the SurfaceTexture/Surface cleanly after an RGA2 CPU-locked session so MediaCodec can reconnect. */
+    void resetVideoSurface() {
+        renderer.invalidateVideoSurface();
+        queueEvent(renderer::recreateVideoSurface);
     }
 
     float measuredFps() {
@@ -232,7 +248,10 @@ final class ProjectionGlView extends GLSurfaceView {
                 "}\n";
 
         private static final String OES_SAMPLE_FN =
-                "vec3 sampleSource(vec2 uv) { return texture2D(uTex, uv).rgb; }\n";
+                "vec3 sampleSource(vec2 uv) {\n" +
+                "  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec3(0.0);\n" +
+                "  return texture2D(uTex, uv).rgb;\n" +
+                "}\n";
 
         private static final String FRAG_OES =
                 "#extension GL_OES_EGL_image_external : require\n" +
@@ -305,7 +324,10 @@ final class ProjectionGlView extends GLSurfaceView {
                 "#extension GL_OES_standard_derivatives : enable\n" +
                 "precision mediump float;\n" +
                 "uniform sampler2D uTex;\n" +
-                "vec3 sampleSource(vec2 uv) { return texture2D(uTex, uv).rgb; }\n" +
+                "vec3 sampleSource(vec2 uv) {\n" +
+                "  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec3(0.0);\n" +
+                "  return texture2D(uTex, uv).rgb;\n" +
+                "}\n" +
                 FRAG_BODY;
 
         private static final class ProgramLocs {
@@ -349,6 +371,10 @@ final class ProjectionGlView extends GLSurfaceView {
         private boolean meshDirty = true;
         private volatile boolean videoActive = false;
         private volatile boolean videoSuppressed = false;
+        private volatile int videoRotationDegrees = 0;
+        private volatile double videoAspectRatio = 0d;
+        private volatile boolean videoFill = false;
+        private volatile double stillAspectRatio = 0d;
         private volatile boolean stillModeActive = false;
         private volatile boolean ndiPlaceholderActive = false;
         private volatile boolean videoFrameLatched = false;
@@ -373,6 +399,10 @@ final class ProjectionGlView extends GLSurfaceView {
         private SurfaceTexture surfaceTexture;
         private volatile Surface videoSurface;
         private final float[] stMatrix = new float[16];
+        private final float[] rotMatrix = new float[16];
+        private final float[] aspectMatrix = new float[16];
+        private final float[] tmpMatrix = new float[16];
+        private final float[] effectiveStMatrix = new float[16];
         private final float[] identityMatrix = new float[16];
         private FloatBuffer vertexBuffer;
         private ShortBuffer indexBuffer;
@@ -456,7 +486,8 @@ final class ProjectionGlView extends GLSurfaceView {
             synchronized (stateLock) {
                 pendingStill = bmp;
                 stillDirty = true;
-                if (bmp != null) {
+                if (bmp != null && bmp.getWidth() > 0 && bmp.getHeight() > 0) {
+                    stillAspectRatio = (double) bmp.getWidth() / bmp.getHeight();
                     stillModeActive = true;
                     ndiPlaceholderActive = false;
                     videoActive = false;
@@ -470,11 +501,13 @@ final class ProjectionGlView extends GLSurfaceView {
 
         void setStillFill(boolean fill) {
             synchronized (stateLock) {
-                if (stillFill != fill) {
-                    stillFill = fill;
-                    if (pendingStill != null) stillDirty = true;
-                }
+                stillFill = fill;
             }
+        }
+
+        void setVideoAspect(boolean fill, double ratio) {
+            videoFill = fill;
+            videoAspectRatio = ratio;
         }
 
         void setVideoActive(boolean active) {
@@ -502,6 +535,10 @@ final class ProjectionGlView extends GLSurfaceView {
                     videoFrameLatched = false;
                 }
             }
+        }
+
+        void setVideoRotation(int degrees) {
+            videoRotationDegrees = ((degrees % 360) + 360) % 360;
         }
 
         void showNdiPlaceholder(String sourceName) {
@@ -661,7 +698,20 @@ final class ProjectionGlView extends GLSurfaceView {
                 if (pendingUserMask != null) userMaskDirty = true;
             }
 
+            recreateVideoSurface();
+            buildIndices();
+            buildFullscreenQuad();
+            synchronized (stateLock) {
+                meshDirty = true;
+                if (pendingStill != null) stillDirty = true;
+                if (pendingLut != null) lutDirty = true;
+                if (pendingUserMask != null) userMaskDirty = true;
+            }
+        }
+
+        void recreateVideoSurface() {
             invalidateVideoSurface();
+            if (texOes == 0) return;
             videoFrameLatched = false;
             SurfaceTexture newSt = new SurfaceTexture(texOes);
             newSt.setOnFrameAvailableListener(st -> {
@@ -676,17 +726,8 @@ final class ProjectionGlView extends GLSurfaceView {
                 surfaceTexture = newSt;
                 videoSurface = newSurf;
             }
-            buildIndices();
-            buildFullscreenQuad();
-            synchronized (stateLock) {
-                meshDirty = true;
-                if (pendingStill != null) stillDirty = true;
-                if (pendingLut != null) lutDirty = true;
-                if (pendingUserMask != null) userMaskDirty = true;
-            }
             if (listener != null) {
-                final Surface ready = newSurf;
-                hostView.post(() -> listener.onVideoSurfaceReady(ready));
+                hostView.post(() -> listener.onVideoSurfaceReady(newSurf));
             }
         }
 
@@ -770,11 +811,11 @@ final class ProjectionGlView extends GLSurfaceView {
 
             if (doStillUpdate) {
                 if (uploadStill != null && !uploadStill.isRecycled()) {
-                    Bitmap fitted = fitStillForCanvas(uploadStill, surfaceW, surfaceH, fillStill);
+                    Bitmap glBmp = ensureGlTextureBitmap(uploadStill);
                     GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex2d);
-                    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, fitted, 0);
+                    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, glBmp, 0);
                     if (npotMipmapSupported) GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D);
-                    if (fitted != uploadStill) fitted.recycle();
+                    if (glBmp != uploadStill) glBmp.recycle();
                     hasStillTexture = true;
                 } else {
                     hasStillTexture = false;
@@ -805,8 +846,10 @@ final class ProjectionGlView extends GLSurfaceView {
 
             if (doMaskUpdate) {
                 if (uploadMask != null && !uploadMask.isRecycled()) {
+                    Bitmap glMask = ensureGlTextureBitmap(uploadMask);
                     GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texUserMask);
-                    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, uploadMask, 0);
+                    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, glMask, 0);
+                    if (glMask != uploadMask) glMask.recycle();
                     hasUserMask = true;
                 } else {
                     hasUserMask = false;
@@ -871,7 +914,44 @@ final class ProjectionGlView extends GLSurfaceView {
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex2d);
             }
             GLES20.glUniform1i(loc.uTex, 0);
-            GLES20.glUniformMatrix4fv(loc.uSt, 1, false, drawVideo ? stMatrix : identityMatrix, 0);
+            double canvasAspect = surfaceH > 0 ? ((double) surfaceW / surfaceH) : (16.0 / 9.0);
+            float[] texMat;
+            if (drawVideo) {
+                int rotDeg = videoRotationDegrees;
+                double vRatio = videoAspectRatio;
+                if (vRatio > 0.01 && (rotDeg == 90 || rotDeg == 270)) {
+                    vRatio = 1.0 / vRatio;
+                }
+                boolean hasAspect = buildAspectUvMatrix(vRatio, canvasAspect, videoFill, aspectMatrix);
+                if (rotDeg == 0 && !hasAspect) {
+                    texMat = stMatrix;
+                } else {
+                    float[] cur = stMatrix;
+                    if (rotDeg != 0) {
+                        Matrix.setIdentityM(rotMatrix, 0);
+                        Matrix.translateM(rotMatrix, 0, 0.5f, 0.5f, 0f);
+                        Matrix.rotateM(rotMatrix, 0, (float) rotDeg, 0f, 0f, 1f);
+                        Matrix.translateM(rotMatrix, 0, -0.5f, -0.5f, 0f);
+                        Matrix.multiplyMM(tmpMatrix, 0, cur, 0, rotMatrix, 0);
+                        cur = tmpMatrix;
+                    }
+                    if (hasAspect) {
+                        Matrix.multiplyMM(effectiveStMatrix, 0, cur, 0, aspectMatrix, 0);
+                        texMat = effectiveStMatrix;
+                    } else {
+                        texMat = cur;
+                    }
+                }
+            } else {
+                boolean hasAspect = buildAspectUvMatrix(stillAspectRatio, canvasAspect, fillStill, aspectMatrix);
+                if (hasAspect) {
+                    Matrix.multiplyMM(effectiveStMatrix, 0, identityMatrix, 0, aspectMatrix, 0);
+                    texMat = effectiveStMatrix;
+                } else {
+                    texMat = identityMatrix;
+                }
+            }
+            GLES20.glUniformMatrix4fv(loc.uSt, 1, false, texMat, 0);
 
             if (!passthroughPath) {
                 GLES20.glUniform4f(loc.uEdges, cfg.blendLeft, cfg.blendRight, cfg.blendTop, cfg.blendBottom);
@@ -1114,23 +1194,45 @@ final class ProjectionGlView extends GLSurfaceView {
             identityMatrix[13] = 1f;
         }
 
-        private static Bitmap fitStillForCanvas(Bitmap src, int outW, int outH, boolean fill) {
-            int sw = src.getWidth();
-            int sh = src.getHeight();
-            if (sw <= 0 || sh <= 0 || outW <= 0 || outH <= 0) return src;
-            double srcAspect = (double) sw / sh;
-            double outAspect = (double) outW / outH;
-            if (Math.abs(srcAspect - outAspect) < 0.005) return src;
-            int cw = Math.min(1920, outW);
-            int ch = Math.max(1, (int) Math.round(cw / outAspect));
-            DisplayGeometry.Bounds b = DisplayGeometry.fit(cw, ch, srcAspect, fill);
+        /**
+         * Adjusts only texture UV coordinates (never the projection mesh!) to preserve aspect ratio
+         * in either Contain (fill=false) or Cover (fill=true) mode.
+         */
+        private static boolean buildAspectUvMatrix(double contentAspect, double canvasAspect, boolean fill, float[] outMat) {
+            if (contentAspect <= 0.01 || canvasAspect <= 0.01) return false;
+            double rel = canvasAspect / contentAspect;
+            if (Math.abs(rel - 1.0) < 0.005) return false;
+            float sx = 1f;
+            float sy = 1f;
+            if (fill) {
+                // Cover: zoom in via UV (< 1.0) so content fills 100% of the warped mesh without distortion.
+                if (rel > 1.0) {
+                    sy = (float) (1.0 / rel);
+                } else {
+                    sx = (float) rel;
+                }
+            } else {
+                // Contain: shrink content into the mesh via UV (> 1.0); out-of-range UVs sample black.
+                if (rel > 1.0) {
+                    sx = (float) rel;
+                } else {
+                    sy = (float) (1.0 / rel);
+                }
+            }
+            Matrix.setIdentityM(outMat, 0);
+            Matrix.translateM(outMat, 0, 0.5f, 0.5f, 0f);
+            Matrix.scaleM(outMat, 0, sx, sy, 1f);
+            Matrix.translateM(outMat, 0, -0.5f, -0.5f, 0f);
+            return true;
+        }
+
+        private static Bitmap ensureGlTextureBitmap(Bitmap src) {
+            Bitmap.Config cfg = src.getConfig();
+            if (cfg == Bitmap.Config.ARGB_8888 || cfg == Bitmap.Config.RGB_565) return src;
             try {
-                Bitmap framed = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888);
-                Canvas cv = new Canvas(framed);
-                cv.drawColor(Color.BLACK);
-                Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
-                cv.drawBitmap(src, null, new android.graphics.RectF(b.left, b.top, b.left + b.width, b.top + b.height), p);
-                return framed;
+                Bitmap copy = Bitmap.createBitmap(src.getWidth(), src.getHeight(), Bitmap.Config.ARGB_8888);
+                new Canvas(copy).drawBitmap(src, 0f, 0f, null);
+                return copy;
             } catch (OutOfMemoryError | RuntimeException ignored) {
                 return src;
             }
