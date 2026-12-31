@@ -243,6 +243,38 @@ public final class StorePlayerPorts implements Routes.Ports {
             throw unavailable();
         }
     }
+    @Override public JsonObject getNdiMedia(String mediaId) throws Routes.Failure {
+        try {
+            MediaPlaylistStore.NdiData data = store.readNdi(mediaId);
+            JsonObject cfg = com.google.gson.JsonParser.parseString(data.configJson).getAsJsonObject();
+            JsonObject out = new JsonObject();
+            out.addProperty("id", data.mediaId);
+            out.addProperty("name", data.displayName);
+            out.addProperty("ndiName", cfg.has("ndiName") ? cfg.get("ndiName").getAsString() : "");
+            out.addProperty("host", cfg.has("host") ? cfg.get("host").getAsString() : "");
+            out.addProperty("port", cfg.has("port") ? cfg.get("port").getAsInt() : 0);
+            return out;
+        } catch (MediaPlaylistStore.MediaNotFoundException e) {
+            throw new Routes.Failure(404, "media_not_found", "NDI source not found.");
+        } catch (IllegalArgumentException e) {
+            throw new Routes.Failure(400, "invalid_ndi", e.getMessage());
+        } catch (IOException e) {
+            throw unavailable();
+        }
+    }
+    @Override public Routes.Media updateNdiMedia(String mediaId, String displayName, String ndiName, String host, int port) throws Routes.Failure {
+        try {
+            MediaPlaylistStore.MediaRecord rec = store.updateNdi(mediaId, displayName, ndiName, host, port);
+            try { player.welcomeUpdated(mediaId); } catch (RuntimeException ignored) { }
+            return dto(rec);
+        } catch (MediaPlaylistStore.MediaNotFoundException e) {
+            throw new Routes.Failure(404, "media_not_found", "NDI source not found.");
+        } catch (IllegalArgumentException e) {
+            throw new Routes.Failure(400, "invalid_ndi", e.getMessage());
+        } catch (IOException e) {
+            throw unavailable();
+        }
+    }
     @Override public Routes.Media createWelcome(String displayName, JsonObject config) throws Routes.Failure {
         try {
             return dto(store.importWelcome(displayName, config.toString()));

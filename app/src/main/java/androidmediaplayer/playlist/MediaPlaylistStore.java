@@ -266,6 +266,85 @@ public final class MediaPlaylistStore {
         }
     }
 
+    public static final class NdiData {
+        public final String mediaId;
+        public final String displayName;
+        public final String configJson;
+        private NdiData(String mediaId, String displayName, String configJson) {
+            this.mediaId = mediaId;
+            this.displayName = displayName;
+            this.configJson = configJson;
+        }
+    }
+
+    /** Read an existing NDI source library entry for editing. */
+    public NdiData readNdi(String mediaId) throws IOException {
+        requireMediaId(mediaId);
+        synchronized (LOCK) {
+            MediaRecord rec = readMedia(mediaId);
+            if (rec.media != PlaylistPolicy.Media.NDI_STREAM) {
+                throw new IllegalArgumentException("Media is not an NDI source");
+            }
+            File payloadFile = new File(directoryFor(mediaId), "payload");
+            String json = new String(java.nio.file.Files.readAllBytes(payloadFile.toPath()),
+                                     java.nio.charset.StandardCharsets.UTF_8);
+            return new NdiData(rec.mediaId, rec.displayName, json);
+        }
+    }
+
+    /** Update an existing NDI source library entry in-place without changing its mediaId or playlist links. */
+    public MediaRecord updateNdi(String mediaId, String displayName, String ndiName, String host, int port) throws IOException {
+        requireMediaId(mediaId);
+        requireDisplayName(displayName);
+        String cleanNdi = ndiName == null ? "" : ndiName.trim();
+        String cleanHost = host == null ? "" : host.trim();
+        int cleanPort = (port > 0 && port <= 65535) ? port : 0;
+        if (cleanNdi.isEmpty() && cleanHost.isEmpty()) {
+            throw new IllegalArgumentException("NDI source name or host is required");
+        }
+        StringBuilder sb = new StringBuilder(128);
+        sb.append("{\"ndiName\":\"");
+        appendJsonEscaped(sb, cleanNdi);
+        sb.append("\",\"host\":\"");
+        appendJsonEscaped(sb, cleanHost);
+        sb.append("\",\"port\":").append(cleanPort).append('}');
+        byte[] payload = sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String sha = hex(digest().digest(payload));
+        synchronized (UPLOAD_LOCK) {
+            synchronized (LOCK) {
+                MediaRecord existing = readMedia(mediaId);
+                if (existing.media != PlaylistPolicy.Media.NDI_STREAM) {
+                    throw new IllegalArgumentException("Media is not an NDI source");
+                }
+                File dir = directoryFor(mediaId);
+                File payloadTmp = new File(dir, "payload.tmp");
+                File recordTmp = new File(dir, "record.tmp");
+                File payloadFile = new File(dir, "payload");
+                File recordFile = new File(dir, "record");
+                long now = System.currentTimeMillis();
+                MediaRecord updated = new MediaRecord(mediaId, displayName, PlaylistPolicy.Media.NDI_STREAM,
+                                                      payload.length, sha, null, 0, 0, payload.length, now);
+                try {
+                    try (FileOutputStream fos = new FileOutputStream(payloadTmp)) {
+                        fos.write(payload);
+                        fos.flush();
+                        fos.getFD().sync();
+                    }
+                    writeFrame(recordTmp, encodeMedia(updated));
+                    java.nio.file.Files.move(payloadTmp.toPath(), payloadFile.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    java.nio.file.Files.move(recordTmp.toPath(), recordFile.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    return readMedia(mediaId);
+                } catch (IOException | RuntimeException e) {
+                    delete(payloadTmp);
+                    delete(recordTmp);
+                    throw e;
+                }
+            }
+        }
+    }
+
     public static final class WelcomeData {
         public final String mediaId;
         public final String displayName;

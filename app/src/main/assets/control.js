@@ -627,6 +627,12 @@
         editButton.disabled = model.signedIn !== true;
         editButton.onclick = () => openWelcomeModal(item.id);
         actWrap.append(editButton);
+      } else if (item.mediaKind === 'ndi') {
+        const editButton = node('button', '编辑');
+        editButton.type = 'button'; editButton.className = 'ghost small';
+        editButton.disabled = model.signedIn !== true;
+        editButton.onclick = () => void openNdiModal(item.id);
+        actWrap.append(editButton);
       } else {
         const renameButton = node('button', '重命名');
         renameButton.type = 'button'; renameButton.className = 'ghost small';
@@ -1076,13 +1082,6 @@
       const title=node('span',name); title.className='ellipsis';title.title=name;
       main.append(...(tag?[tag]:[]),title);
       const buttons=node('div');buttons.className='editor-actions';
-      if (item.mediaKind === 'welcome') {
-        const editBtn = node('button', '编辑');
-        editBtn.type = 'button'; editBtn.className = 'ghost small';
-        editBtn.disabled = locked;
-        editBtn.onclick = () => openWelcomeModal(item.mediaId);
-        buttons.append(editBtn);
-      }
       for (const [label,caption,disabled,action] of [
         ['↑','上移',index===0,()=>move(index,index-1)],
         ['↓','下移',index===items.length-1,()=>move(index,index+1)],
@@ -2834,10 +2833,21 @@
         const meta = node('span', (src.host ? src.host + (src.port ? ':' + src.port : '') : '正在解析地址…') + ' · 在线');
         meta.className = 'ndi-row-meta';
         info.append(nm, meta);
-        const addBtn = node('button', '加入列表');
+        const isEditing = !!(ndiEditState && ndiEditState.mediaId);
+        const addBtn = node('button', isEditing ? '选用此源' : '加入列表');
         addBtn.type = 'button'; addBtn.className = 'primary small';
         addBtn.disabled = !ndiData.sdkAvailable;
-        addBtn.onclick = () => addNdiToPlaylist(src.ndiName, src.ndiName, src.host || '', src.port || 0);
+        addBtn.onclick = () => {
+          if (ndiEditState && ndiEditState.mediaId) {
+            $('ndiManualSource').value = src.ndiName || '';
+            if (!$('ndiManualAlias').value.trim()) $('ndiManualAlias').value = src.ndiName || '';
+            ndiEditState.host = src.host || '';
+            ndiEditState.port = Number(src.port) || 0;
+            notice('ndiMessage', '已填入源「' + src.ndiName + '」，点击“保存修改”生效');
+          } else {
+            addNdiToPlaylist(src.ndiName, src.ndiName, src.host || '', src.port || 0);
+          }
+        };
         const playBtn = node('button', '试播');
         playBtn.type = 'button'; playBtn.className = 'ghost small';
         playBtn.disabled = !ndiData.sdkAvailable;
@@ -2924,19 +2934,47 @@
       fail('ndiMessage', e, '解绑失败');
     }
   }
-  function openNdiModal() {
+  let ndiEditState = { mediaId: null, host: '', port: 0 };
+  async function openNdiModal(editMediaId = null) {
     if (model.signedIn !== true) return;
+    ndiEditState = { mediaId: (typeof editMediaId === 'string' && editMediaId) ? editMediaId : null, host: '', port: 0 };
     notice('ndiMessage', '');
-    $('ndiModal').hidden = false;
+    const titleEl = $('ndiModalTitle');
+    const submitBtn = $('ndiManualForm')?.querySelector('button[type="submit"]');
+    if (ndiEditState.mediaId) {
+      if (titleEl) titleEl.textContent = '编辑 NDI 信号';
+      if (submitBtn) submitBtn.textContent = '保存修改';
+      $('ndiManualSource').value = '';
+      $('ndiManualAlias').value = '';
+      $('ndiModal').hidden = false;
+      notice('ndiMessage', '正在读取…');
+      try {
+        const { value } = await request('/ndi/media/' + encodeURIComponent(ndiEditState.mediaId));
+        if (value) {
+          $('ndiManualSource').value = value.ndiName || '';
+          $('ndiManualAlias').value = value.name || '';
+          ndiEditState.host = value.host || '';
+          ndiEditState.port = Number(value.port) || 0;
+        }
+        notice('ndiMessage', '');
+      } catch (e) { fail('ndiMessage', e, '未能读取 NDI 信息'); }
+    } else {
+      if (titleEl) titleEl.textContent = 'NDI 局域网信号';
+      if (submitBtn) submitBtn.textContent = '加入列表';
+      $('ndiManualSource').value = '';
+      $('ndiManualAlias').value = '';
+      $('ndiModal').hidden = false;
+    }
     void loadNdi(false);
     if (ndiPollTimer) clearInterval(ndiPollTimer);
     ndiPollTimer = setInterval(() => { if (!$('ndiModal').hidden) void loadNdi(true); }, 2000);
   }
   function closeNdiModal() {
+    ndiEditState = { mediaId: null, host: '', port: 0 };
     $('ndiModal').hidden = true;
     if (ndiPollTimer) { clearInterval(ndiPollTimer); ndiPollTimer = null; }
   }
-  $('openNdiModal').onclick = openNdiModal;
+  $('openNdiModal').onclick = () => void openNdiModal(null);
   $('closeNdiModal').onclick = closeNdiModal;
   $('ndiDoneBtn').onclick = closeNdiModal;
   $('ndiModal').onclick = (e) => { if (e.target === $('ndiModal')) closeNdiModal(); };
@@ -2953,6 +2991,22 @@
     const src = $('ndiManualSource').value.trim();
     const alias = $('ndiManualAlias').value.trim();
     if (!src) return;
+    if (ndiEditState.mediaId) {
+      try {
+        await request('/ndi/media/' + encodeURIComponent(ndiEditState.mediaId), 'PUT', {
+          ndiName: src,
+          name: alias || src,
+          host: ndiEditState.host,
+          port: ndiEditState.port
+        });
+        await Promise.all([media(), controlPlaylist()]);
+        if (model.draft) renderDraft();
+        closeNdiModal();
+      } catch (err) {
+        fail('ndiMessage', err, '保存 NDI 失败');
+      }
+      return;
+    }
     await addNdiToPlaylist(src, alias || src, '', 0);
     $('ndiManualSource').value = '';
     $('ndiManualAlias').value = '';

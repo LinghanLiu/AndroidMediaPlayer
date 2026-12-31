@@ -148,6 +148,12 @@ public final class Routes {
         default Media createWelcome(String displayName, JsonObject config) throws Failure {
             throw new Failure(501, "welcome_unavailable", "Welcome banner programs are unavailable.");
         }
+        default JsonObject getNdiMedia(String mediaId) throws Failure {
+            throw new Failure(404, "not_found", "NDI media editing is not enabled.");
+        }
+        default Media updateNdiMedia(String mediaId, String displayName, String ndiName, String host, int port) throws Failure {
+            throw new Failure(404, "not_found", "NDI media editing is not enabled.");
+        }
         default JsonObject getWelcome(String mediaId) throws Failure {
             throw new Failure(501, "welcome_unavailable", "Welcome banner programs are unavailable.");
         }
@@ -563,6 +569,14 @@ public final class Routes {
                 throw fail(404,"not_found","Welcome program not found.");
             if("GET".equals(r.method)) return json(200, ports.getWelcome(mediaId));
             if("PUT".equals(r.method)) return welcomePut(r, mediaId);
+            return method("GET, PUT");
+        }
+        if(resource.startsWith("/ndi/media/")) {
+            String mediaId=resource.substring("/ndi/media/".length());
+            if(!mediaId.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+                throw fail(404,"not_found","NDI source not found.");
+            if("GET".equals(r.method)) return json(200, ports.getNdiMedia(mediaId));
+            if("PUT".equals(r.method)) return ndiMediaPut(r, mediaId);
             return method("GET, PUT");
         }
         if(resource.startsWith("/ndi/bindings/")) {
@@ -1078,6 +1092,25 @@ public final class Routes {
         if (displayName.isEmpty()) displayName = ndiName.isEmpty() ? ("NDI " + host) : ndiName;
         if (displayName.length() > 200) displayName = displayName.substring(0, 200);
         return json(201, ports.addNdiMedia(displayName, ndiName, host, port));
+    }
+
+    private Response ndiMediaPut(Request r, String mediaId) throws Failure, IOException {
+        JsonObject input = readObject(r);
+        String ndiName = input.has("ndiName") && input.get("ndiName").isJsonPrimitive()
+            ? input.get("ndiName").getAsString().trim() : "";
+        String displayName = input.has("name") && input.get("name").isJsonPrimitive()
+            ? input.get("name").getAsString().trim() : "";
+        String host = input.has("host") && input.get("host").isJsonPrimitive()
+            ? input.get("host").getAsString().trim() : "";
+        int port = 0;
+        if (input.has("port") && input.get("port").isJsonPrimitive() && input.get("port").getAsJsonPrimitive().isNumber()) {
+            long p = integer(input, "port");
+            if (p > 0 && p <= 65535) port = (int) p;
+        }
+        if (ndiName.isEmpty() && host.isEmpty()) throw bad("Expected ndiName or host.");
+        if (displayName.isEmpty()) displayName = ndiName.isEmpty() ? ("NDI " + host) : ndiName;
+        if (displayName.length() > 200) displayName = displayName.substring(0, 200);
+        return json(200, ports.updateNdiMedia(mediaId, displayName, ndiName, host, port));
     }
 
     private Response playlistPut(Request r) throws Failure, IOException {
