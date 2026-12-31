@@ -225,7 +225,8 @@ final class ProjectionGlView extends GLSurfaceView {
                 "#else\n" +
                 "    vec4 pat = texture2D(uPatternTex, tpCoord);\n" +
                 "#endif\n" +
-                "    col = mix(col * 0.45 + vec3(0.02, 0.03, 0.06), clamp(pat.rgb * uColorGain + uColorMin, 0.0, 1.0), pat.a);\n" +
+                "    vec3 patCol = clamp(((pat.rgb - 0.5) * uColorBC.y + 0.5 + uColorBC.x) * uColorGain + uColorMin, 0.0, 1.0);\n" +
+                "    col = mix(col * 0.45 + vec3(0.02, 0.03, 0.06), patCol, pat.a);\n" +
                 "  }\n" +
                 "  if (uUseScalable < 0.5) {\n" +
                 "    if (uBlendEdges.x > 0.001) alpha *= pow(clamp(vBlend.x / uBlendEdges.x, 0.0, 1.0), uBlendParams.x);\n" +

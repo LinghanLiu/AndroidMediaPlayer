@@ -3435,16 +3435,39 @@
   const projSeamValuesX = [];
   const projSeamValuesY = [];
   const projSlotRotations = new Map();
+  let projOverlapUnit = 'percent'; // 'percent' | 'px' (click any seam value pill to toggle)
+
+  function toggleProjOverlapUnit() {
+    const [baseOutW, baseOutH] = projPhysicalBaseRes();
+    const rot = Number($('projGrpRotation')?.value ?? (projCfg ? (projCfg.screenRotation || 0) : 0)) || 0;
+    const outW = (rot === 90 || rot === 270) ? baseOutH : baseOutW;
+    const outH = (rot === 90 || rot === 270) ? baseOutW : baseOutH;
+    const nextUnit = projOverlapUnit === 'px' ? 'percent' : 'px';
+    for (let i = 0; i < projSeamValuesX.length; i++) {
+      const v = Number(projSeamValuesX[i]) || 0;
+      projSeamValuesX[i] = nextUnit === 'px'
+        ? Math.round(outW * Math.min(45, v) / 100)
+        : Math.round((v * 100 / Math.max(1, outW)) * 2) / 2;
+    }
+    for (let i = 0; i < projSeamValuesY.length; i++) {
+      const v = Number(projSeamValuesY[i]) || 0;
+      projSeamValuesY[i] = nextUnit === 'px'
+        ? Math.round(outH * Math.min(45, v) / 100)
+        : Math.round((v * 100 / Math.max(1, outH)) * 2) / 2;
+    }
+    projOverlapUnit = nextUnit;
+    renderProjSeamInputs();
+    renderProjGroupAssign();
+    renderProjCanvas();
+  }
 
   function renderProjSeamInputs() {
     const box = $('projSeamOverlapsBox');
     if (!box) return;
-    const blendEnabled = ($('projGrpBlendMode')?.value || 'blend') === 'blend';
-    const unit = $('projGrpOverlapUnit')?.value || 'percent';
+    const unit = projOverlapUnit;
     const cols = Math.max(1, Math.min(8, Number($('projGrpCols')?.value) || 2));
     const rows = Math.max(1, Math.min(8, Number($('projGrpRows')?.value) || 1));
-    if ($('projGrpOverlapUnit')) $('projGrpOverlapUnit').disabled = !blendEnabled;
-    box.hidden = !blendEnabled || (cols <= 1 && rows <= 1);
+    box.hidden = (cols <= 1 && rows <= 1);
     box.innerHTML = '';
     if (box.hidden) return;
 
@@ -3461,14 +3484,18 @@
       const head = document.createElement('div');
       head.className = 'proj-seam-head';
       const lbl = document.createElement('span');
-      lbl.textContent = `一键统一全部 ${totalSeams} 条接缝`;
-      const stat = document.createElement('strong');
+      lbl.textContent = `统一全部 ${totalSeams} 条接缝`;
+      const stat = document.createElement('button');
+      stat.type = 'button';
+      stat.className = 'proj-unit-btn';
+      stat.title = '点击切换 像素(px) / 百分比(%)';
+      stat.onclick = toggleProjOverlapUnit;
       const refDim = cols > 1 ? outW : outH;
       const maxVal = unit === 'px' ? Math.round(refDim * 0.45) : 45;
       const initVal = unit === 'px'
         ? Math.min(maxVal, Number(projSeamValuesX[0] ?? projSeamValuesY[0] ?? Math.round(refDim * 0.15)))
         : Math.min(45, Number(projSeamValuesX[0] ?? projSeamValuesY[0] ?? 15));
-      stat.textContent = unit === 'px' ? `${Math.round(initVal)}px` : `${initVal}%`;
+      stat.textContent = unit === 'px' ? `${Math.round(initVal)}px ⇄` : `${initVal}% ⇄`;
       head.append(lbl, stat);
       const inputs = document.createElement('div');
       inputs.className = 'proj-seam-inputs';
@@ -3482,13 +3509,13 @@
         const clamped = Math.max(0, Math.min(maxVal, Number(v) || 0));
         rng.value = String(clamped);
         num.value = String(clamped);
-        stat.textContent = unit === 'px' ? `${Math.round(clamped)}px` : `${clamped}%`;
+        stat.textContent = unit === 'px' ? `${Math.round(clamped)}px ⇄` : `${clamped}% ⇄`;
         for (let s = 0; s < cols - 1; s++) projSeamValuesX[s] = clamped;
         for (let s = 0; s < rows - 1; s++) projSeamValuesY[s] = clamped;
         box.querySelectorAll('.proj-seam-row[data-seam-axis]').forEach((rEl) => {
           const rRng = rEl.querySelector('input[type="range"]');
           const rNum = rEl.querySelector('input[type="number"]');
-          const rStat = rEl.querySelector('strong');
+          const rStat = rEl.querySelector('.proj-unit-btn');
           const dim = rEl.dataset.seamAxis === 'x' ? outW : outH;
           const cap = unit === 'px' ? Math.round(dim * 0.45) : 45;
           const val = Math.min(cap, clamped);
@@ -3497,7 +3524,7 @@
           if (rStat) {
             const px = unit === 'px' ? Math.round(val) : Math.round(dim * val / 100);
             const pct = dim > 0 ? ((px / dim) * 100).toFixed(1) : '0.0';
-            rStat.textContent = `${px}px (${pct}%)`;
+            rStat.textContent = unit === 'px' ? `${px}px (${pct}%)` : `${pct}% (${px}px)`;
           }
         });
         renderProjGroupAssign();
@@ -3526,11 +3553,15 @@
       head.className = 'proj-seam-head';
       const lbl = document.createElement('span');
       lbl.textContent = label;
-      const stat = document.createElement('strong');
+      const stat = document.createElement('button');
+      stat.type = 'button';
+      stat.className = 'proj-unit-btn';
+      stat.title = '点击切换 像素(px) / 百分比(%)';
+      stat.onclick = toggleProjOverlapUnit;
       const fmtStat = (v) => {
         const px = unit === 'px' ? Math.round(v) : Math.round(baseDim * v / 100);
         const pct = baseDim > 0 ? ((px / baseDim) * 100).toFixed(1) : '0.0';
-        return `${px}px (${pct}%)`;
+        return unit === 'px' ? `${px}px (${pct}%)` : `${pct}% (${px}px)`;
       };
       stat.textContent = fmtStat(curVal);
       head.append(lbl, stat);
@@ -3574,8 +3605,7 @@
     const [baseOutW, baseOutH] = projPhysicalBaseRes();
     const cols = Math.max(1, Math.min(8, Number($('projGrpCols')?.value) || 2));
     const rows = Math.max(1, Math.min(8, Number($('projGrpRows')?.value) || 1));
-    const blendEnabled = ($('projGrpBlendMode')?.value || 'blend') === 'blend';
-    const unit = $('projGrpOverlapUnit')?.value || 'percent';
+    const unit = projOverlapUnit;
     const screenRotation = Number($('projGrpRotation')?.value ?? (projCfg ? (projCfg.screenRotation || 0) : 0)) || 0;
     const effW = (screenRotation === 90 || screenRotation === 270) ? baseOutH : baseOutW;
     const effH = (screenRotation === 90 || screenRotation === 270) ? baseOutW : baseOutH;
@@ -3586,7 +3616,6 @@
     const seamPxX = [];
     for (let s = 0; s < cols - 1; s++) {
       const minW = Math.min(colW[s], colW[s + 1]);
-      if (!blendEnabled) { seamPxX.push(0); continue; }
       const raw = projSeamValuesX[s] !== undefined ? projSeamValuesX[s] : (unit === 'px' ? Math.round(minW * 0.15) : 15);
       const px = unit === 'px' ? Math.round(raw) : Math.round(minW * Math.min(45, Math.max(0, raw)) / 100);
       seamPxX.push(Math.max(0, Math.min(Math.round(minW * 0.45), px)));
@@ -3594,11 +3623,11 @@
     const seamPxY = [];
     for (let s = 0; s < rows - 1; s++) {
       const minH = Math.min(rowH[s], rowH[s + 1]);
-      if (!blendEnabled) { seamPxY.push(0); continue; }
       const raw = projSeamValuesY[s] !== undefined ? projSeamValuesY[s] : (unit === 'px' ? Math.round(minH * 0.15) : 15);
       const px = unit === 'px' ? Math.round(raw) : Math.round(minH * Math.min(45, Math.max(0, raw)) / 100);
       seamPxY.push(Math.max(0, Math.min(Math.round(minH * 0.45), px)));
     }
+    const blendEnabled = seamPxX.some(v => v > 0) || seamPxY.some(v => v > 0);
 
     const colX = [0];
     for (let c = 1; c < cols; c++) colX[c] = colX[c - 1] + colW[c - 1] - seamPxX[c - 1];
@@ -4566,22 +4595,7 @@
   };
   if ($('projGrpCols')) $('projGrpCols').oninput = () => { renderProjSeamInputs(); renderProjGroupAssign(); renderProjCanvas(); };
   if ($('projGrpRows')) $('projGrpRows').oninput = () => { renderProjSeamInputs(); renderProjGroupAssign(); renderProjCanvas(); };
-  if ($('projGrpBlendMode')) $('projGrpBlendMode').onchange = () => { renderProjSeamInputs(); renderProjGroupAssign(); renderProjCanvas(); };
   if ($('projGrpRotation')) $('projGrpRotation').onchange = () => { renderProjSeamInputs(); renderProjGroupAssign(); renderProjCanvas(); };
-  if ($('projGrpOverlapUnit')) $('projGrpOverlapUnit').onchange = () => {
-    const unit = $('projGrpOverlapUnit').value;
-    const [outW, outH] = projOutputRes();
-    for (let i = 0; i < projSeamValuesX.length; i++) {
-      projSeamValuesX[i] = unit === 'px' ? Math.round(outW * Math.min(45, projSeamValuesX[i] || 0) / 100) : Math.round((projSeamValuesX[i] || 0) * 100 / outW);
-    }
-    for (let i = 0; i < projSeamValuesY.length; i++) {
-      projSeamValuesY[i] = unit === 'px' ? Math.round(outH * Math.min(45, projSeamValuesY[i] || 0) / 100) : Math.round((projSeamValuesY[i] || 0) * 100 / outH);
-    }
-    renderProjSeamInputs();
-    renderProjGroupAssign();
-    renderProjCanvas();
-    updateProjUndoBtn();
-  };
   async function loadScreenRotation() {
     if (!$('screenRotation')) return;
     try {
@@ -4620,13 +4634,13 @@
   if ($('projApplyGroupLayoutBtn')) $('projApplyGroupLayoutBtn').onclick = async () => {
     const totalCols = Math.max(1, Math.min(8, Number($('projGrpCols').value) || 2));
     const totalRows = Math.max(1, Math.min(8, Number($('projGrpRows').value) || 1));
-    const blendEnabled = ($('projGrpBlendMode')?.value || 'blend') === 'blend';
-    const overlapUnit = $('projGrpOverlapUnit')?.value || 'percent';
+    const overlapUnit = projOverlapUnit;
     const screenRotation = Number($('projGrpRotation')?.value ?? 0) || 0;
     const seamOverlapsX = Array.from({ length: Math.max(0, totalCols - 1) }, (_, s) =>
       projSeamValuesX[s] !== undefined ? projSeamValuesX[s] : (overlapUnit === 'px' ? 288 : 15));
     const seamOverlapsY = Array.from({ length: Math.max(0, totalRows - 1) }, (_, s) =>
       projSeamValuesY[s] !== undefined ? projSeamValuesY[s] : (overlapUnit === 'px' ? 162 : 15));
+    const blendEnabled = seamOverlapsX.some(v => Number(v) > 0) || seamOverlapsY.some(v => Number(v) > 0);
     const sliceMode = $('projGrpSliceMode').value || 'auto';
     const linkSync = !!($('projLinkSync') && $('projLinkSync').checked);
     const assignments = Array.from($('projGrpAssignList').querySelectorAll('select[data-role="slot"]')).map(sel => {
