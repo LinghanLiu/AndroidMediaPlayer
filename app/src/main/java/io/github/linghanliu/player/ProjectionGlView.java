@@ -254,10 +254,17 @@ final class ProjectionGlView extends GLSurfaceView {
                 "  return texture2D(uTex, uv).rgb;\n" +
                 "}\n";
 
+        private static final String FRAG_PRECISION =
+                "#ifdef GL_FRAGMENT_PRECISION_HIGH\n" +
+                "precision highp float;\n" +
+                "#else\n" +
+                "precision mediump float;\n" +
+                "#endif\n";
+
         private static final String FRAG_OES =
                 "#extension GL_OES_EGL_image_external : require\n" +
                 "#extension GL_OES_standard_derivatives : enable\n" +
-                "precision highp float;\n" +
+                FRAG_PRECISION +
                 "uniform samplerExternalOES uTex;\n" +
                 OES_SAMPLE_FN +
                 FRAG_BODY;
@@ -266,7 +273,7 @@ final class ProjectionGlView extends GLSurfaceView {
         private static final String FRAG_OES_FAST =
                 "#extension GL_OES_EGL_image_external : require\n" +
                 "#extension GL_OES_standard_derivatives : enable\n" +
-                "precision highp float;\n" +
+                FRAG_PRECISION +
                 "varying vec2 vTex;\n" +
                 "varying vec2 vBlend;\n" +
                 "uniform samplerExternalOES uTex;\n" +
@@ -305,7 +312,7 @@ final class ProjectionGlView extends GLSurfaceView {
         private static final String FRAG_OES_PASSTHROUGH =
                 "#extension GL_OES_EGL_image_external : require\n" +
                 "#extension GL_OES_standard_derivatives : enable\n" +
-                "precision highp float;\n" +
+                FRAG_PRECISION +
                 "varying vec2 vTex;\n" +
                 "varying vec2 vBlend;\n" +
                 "uniform samplerExternalOES uTex;\n" +
@@ -323,7 +330,7 @@ final class ProjectionGlView extends GLSurfaceView {
 
         private static final String FRAG_2D =
                 "#extension GL_OES_standard_derivatives : enable\n" +
-                "precision highp float;\n" +
+                FRAG_PRECISION +
                 "uniform sampler2D uTex;\n" +
                 "vec3 sampleSource(vec2 uv) {\n" +
                 "  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec3(0.0);\n" +
