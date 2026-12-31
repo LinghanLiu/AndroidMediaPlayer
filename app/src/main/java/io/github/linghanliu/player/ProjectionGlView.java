@@ -1209,29 +1209,23 @@ final class ProjectionGlView extends GLSurfaceView {
         }
 
         /**
-         * Adjusts only texture UV coordinates (never the projection mesh!) to preserve aspect ratio
-         * in either Contain (fill=false) or Cover (fill=true) mode.
+         * Adjusts only texture UV coordinates (never the projection mesh!).
+         * - fill=true (窗口比例): stretch-to-fill via identity UV [0..1] with zero cropping,
+         *   matching DisplayGeometry.fit() and V1StillSurface.
+         * - fill=false (资源比例): Contain via UV (> 1.0); out-of-range UVs sample black.
          */
         private static boolean buildAspectUvMatrix(double contentAspect, double canvasAspect, boolean fill, float[] outMat) {
+            if (fill) return false;
             if (contentAspect <= 0.01 || canvasAspect <= 0.01) return false;
             double rel = canvasAspect / contentAspect;
             if (Math.abs(rel - 1.0) < 0.005) return false;
             float sx = 1f;
             float sy = 1f;
-            if (fill) {
-                // Cover: zoom in via UV (< 1.0) so content fills 100% of the warped mesh without distortion.
-                if (rel > 1.0) {
-                    sy = (float) (1.0 / rel);
-                } else {
-                    sx = (float) rel;
-                }
+            // Contain: shrink content into the mesh via UV (> 1.0); out-of-range UVs sample black.
+            if (rel > 1.0) {
+                sx = (float) rel;
             } else {
-                // Contain: shrink content into the mesh via UV (> 1.0); out-of-range UVs sample black.
-                if (rel > 1.0) {
-                    sx = (float) rel;
-                } else {
-                    sy = (float) (1.0 / rel);
-                }
+                sy = (float) (1.0 / rel);
             }
             Matrix.setIdentityM(outMat, 0);
             Matrix.translateM(outMat, 0, 0.5f, 0.5f, 0f);
