@@ -2,7 +2,7 @@
 
 > **用途**：供后续新对话 / 新协作者快速接手本项目。阅读本文档即可掌握硬件环境、构建部署方式、代码架构、近期进度、已踩过的坑与下一步工作重心。  
 > **最后更新**：2026-12-31  
-> **当前分支**：`feat/frame-sync-split-blending`（基线 `main = 2c1c542`，已完成阶段 1–4 全部核心开发与真机验证）
+> **当前分支**：`feat/frame-sync-split-blending`（基线 `main = 2c1c542`，已完成阶段 1–4、系统级旋转、投影融合 UI 重构及 Mali-450 FP24 纹理精度与帧率专项优化）
 
 ---
 
@@ -14,7 +14,7 @@
 | **系统级权限** | 已具备 ROM 平台签名，拥有 `CONFIGURE_WIFI_DISPLAY`（原生 Miracast）、`NETWORK_SETTINGS` / `OVERRIDE_WIFI_CONFIG`（原生 Wi-Fi 配网）、`TETHER_PRIVILEGED`（热点）、`INSTALL_PACKAGES`（静默 OTA 升级）、`REBOOT`、`WRITE_SECURE_SETTINGS`、`FORCE_STOP_PACKAGES` 等系统签名权限；直接 `adb install -r` 覆盖安装即可，**严禁改回普通 debug 签名** |
 | **包名 (`applicationId`)** | `io.github.linghanliu.player.v1httpc08` |
 | **活跃工作区 (Git Worktree)** | `D:\Unity\Project\AndroidMediaPlayer\.worktrees\v40-simple-http` |
-| **Git 分支 / 远程** | `codex/v40-simple-http` -> `https://github.com/LinghanLiu/AndroidMediaPlayer.git` |
+| **Git 分支 / 远程** | `feat/frame-sync-split-blending` -> `https://github.com/LinghanLiu/AndroidMediaPlayer.git` |
 | **目标硬件** | Rockchip **RK3528** 电视盒子（Rooted Android 13 / API 33，64-bit `arm64-v8a`） |
 | **GPU / 2D 引擎** | **Mali-450 MP**（仅支持 8-bit 纹理采样，不支持 10-bit `nv12_10`）+ **RGA2 Enhanced** (`rga2 core 4 v3.7.93215`, `/dev/rga`, `RK_IOMMU`) |
 | **无线网卡** | AIC8800 单射频 Wi-Fi（2.4G / 5G，注意 2.4G/弱信号下易跌落到 MCS1 导致吞吐暴跌） |
@@ -64,7 +64,7 @@ $adb = 'D:\Unity\Project\AndroidMediaPlayer\.build-tools\android-sdk\platform-to
 - `PlaybackController.java`：总控播放状态机（本地播放列表、DLNA/AirPlay 远程流、静图/欢迎词、IjkPlayer 与同步播放器切换、10-bit RGA2 桥接启用与销毁、远程图片原地刷新 `presentRemoteStill`）。
 - `RemoteImageLoader.java`：基于 OkHttp 4.12（Keep-Alive 连接池、双网卡 `SocketFactory` 路由绑定、256KB 首包探测 + 4 线程 Range 并发分片下载、HTTP 416 自动回退普通 GET、即时取消）+ `AndroidStillImageDecoder` 主解码（Glide 4.16 特殊格式兜底）的远程图片拉取与解码模块（无内存缓存，按用户要求直拉直显）。
 - `HttpIjkDataSource.java`：IjkPlayer 自定义远程流数据源，支持 HTTP/HTTPS 302 跳转、HLS `.m3u8`、双网卡路由绑定、Range 分片/416 回退与后台线程异步关闭连接。
-- `AndroidStillImageDecoder.java`：静图解码器，支持 `decodeBytes(byte[], mime)` 零磁盘 I/O 内存解码与 `RGBA_F16` -> `ARGB_8888` 标准化。
+- `AndroidStillImageDecoder.java`：4K UHD 静图解码器（最高 `3840×2160` 精确缩放，支持 `decodeBytes(byte[], mime)` 零磁盘 I/O 内存解码与 `RGBA_F16` -> `ARGB_8888` 标准化）。
 - `RkRga10BitBridge.java` + `app/src/main/cpp/amp_rga_jni.c`：RK3528 硬件 10-bit (`NV12_10`) -> RGA2 转换桥接器（`yuv2rgb_mode = 3` @ offset `274`）。
 - `SyncMediaCodecPlayer.java`：面向多机同步的低延迟硬件解码播放器。
 
@@ -76,7 +76,7 @@ $adb = 'D:\Unity\Project\AndroidMediaPlayer\.build-tools\android-sdk\platform-to
 - `ScreenCastManager.java`：投屏会话统一协调。
 
 ### 3.3 投影融合与 OpenGL 渲染
-- `ProjectionGlView.java`：OpenGL ES 2.0 投影几何变形（网格控制点）+ 边缘融合视图。支持视频 OES 纹理、静图 `tex2d` 纹理、旋转角度 (`setVideoRotation`)、GPU UV 纵横比适配 (`buildAspectUvMatrix`)、Surface 重置 (`resetVideoSurface`)。
+- `ProjectionGlView.java`：面向 ARM Mali-450 MP 深度优化的 OpenGL ES 2.0 投影几何变形 + 边缘融合视图。采用 **Utgard FP24 直接纹理采样**（静态图/欢迎词使用顶点 FP32 逆雅可比 4 点偏移 + 4 路 FP24 直接采样 Mode D+；视频使用零前置分支 FP24 直接采样）、支持「网格密度」低/中/高 3 档与未变形 2 三角形 `vboQuad` 快速通道、可选「边缘抗锯齿」无导数零损耗着色器变体、GPU UV 纵横比适配 (`buildAspectUvMatrix`，Stretch-to-Fill / Contain 不动网格) 与 Surface 重置 (`resetVideoSurface`)。
 - `ProjectionConfig.java` / `ScalableMeshParser.java` / `ClusterProjectionChannel.java`：融合配置、网格解析、多机投影通道。
 - `DisplayGeometry.java` / `CrossfadeGeometry.java` / `V1Crossfade.java`：显示几何与转场。
 
@@ -145,6 +145,14 @@ RGA2 写入 `ProjectionGlView` Surface 时调用了 `ANativeWindow_lock`（绑�
 ### 5.5 60fps 推送卡顿的真实原因
 此前测试 `test_hevc_10bit_60fps.mp4` 出现明显卡顿，经排查**不是解码问题**（`c2.rk.hevc.decoder` + RGA2 稳定 ~25ms/帧），而是当时盒子 `wlan0` 跌落到了 `34.4 MBit/s (MCS 1)`，`adb pull` 仅 `0.1 MB/s`，导致 30MB/15s 的高码率视频频繁触发 `FFP_MSG_BUFFERING`（卡顿 10–18 秒）。接回有线网 `eth0 (192.168.1.11)` 后即可消除网络瓶颈。
 
+### 5.6 Mali-450 MP (Utgard) 着色器编写铁律（实机验证）
+- **实机精度探测（`glGetShaderPrecisionFormat`）**：`GL_RENDERER = Mali-450 MP`，`GL_VERSION = OpenGL ES 2.0`，`MAX_TEX = 4096`，`MAX_VARYING_VEC = 12`；顶点着色器（VS）为完整 23-bit FP32，片元着色器（FS）仅为 10-bit FP16（`HIGH_FLOAT = 0`，**严禁在片元着色器无条件写 `precision highp float;`**，必须用 `#ifdef GL_FRAGMENT_PRECISION_HIGH` 保护，否则编译失败黑屏）。
+- **保持 Utgard FP24 Direct Texture Lookup 快速路径**：
+  - 片元着色器中若将 `varying vec2 vTex` 拷贝至临时变量、在采样前加 `if (uv.x < 0.0 ...)` 分支或做 `dFdx/clamp` 运算，Mali-450 会退回 10-bit FP16 依赖采样，在 1080p 右半屏产生 ~1.88px 周期性阶梯锯齿。
+  - **正确写法**：将所有矩阵变换与偏移计算放进 VS（FP32），FS 直接执行 `texture2D(uTex, vTex)`（或 4 路直接 varying `vTex0..vTex3`），越界裁黑用采样后的 `step(-0.0005, vTex.x) * ...`（带 `±0.0005` 浮点容差防止吃掉最外侧 1px 边框）。
+- **VS / FS 同名 uniform 精度一致**：OpenGL ES 2.0 链接器要求 VS 与 FS 中同名 uniform 精度一致；`VERT_SHADER` 中声明为 `uniform highp mat4 uStMatrix;` 后，FS（`FRAG_BODY`）必须使用独立名称 `uFragStMatrix`，否则报 `L0010 Uniform 'uStMatrix' differ on precision`。
+- **视频热路径禁开无谓导数**：开启 `GL_OES_standard_derivatives` 并调用 `fwidth()` 会增加每像素 ALU 开销；通过拆分无导数/带边缘抗锯齿两套着色器变体，确保默认关闭「边缘抗锯齿」时 4K60 视频 0 额外损耗且四边像素完整。
+
 ---
 
 ## 6. 当前遗留问题与下一步计划
@@ -165,6 +173,15 @@ RGA2 写入 `ProjectionGlView` Surface 时调用了 `ANativeWindow_lock`（绑�
    - `ClusterProjectionChannel.java` / `V1PlaybackPorts.java` / `Routes.java`：新增 TCP `48903` 64-bit 流式媒体传输协议（`MEDIA_PUT_STREAM`）、`MEDIA_LIST`（SHA-256 秒传去重）与 `PLAYLIST_SYNC`，提供 `POST /api/v1/cluster/sync-all`（Web 后台“一键同步素材与列表到从机”）及 `POST /api/v1/cluster/push-media` 定向推片接口。
 4. **阶段 4 · PC 浏览器端智能探测与 WebCodecs 硬件切片转码**：
    - `app/src/main/assets/media-slicer.js`：零外部依赖（离线局域网可用），上传前自动探测分辨率与编码；≤ 4K 硬解片源免转码免分割直接分发 + GPU 裁切，超 4K/不兼容片源自动调用浏览器 `VideoEncoder` 硬件加速按各屏拓扑区域（含独立重叠区与旋转）切片封装标准 MP4 并定向推送至各台盒子。
+5. **系统级硬件旋转、投屏比例、欢迎词与投影融合 UI 重构**：
+   - **原生系统级旋转**：通过平台签名 `IWindowManager` Binder API（`setFixedToUserRotation` + `freezeDisplayRotation` + `persist.sys.app.rotation=original` + `fullUser`）实现真正的系统级 0°/90°/180°/270° 旋转，竖屏满屏 `1080×1920` 零黑边；旋转设置统一纳入 Web 后台「应用设置」按钮并支持主从机联动。
+   - **欢迎词横竖屏自适应**：`WelcomeBannerRenderer` 与 Web 编辑器按 `min(W, H)/1080` 与 6% 水平安全边距自动排版，旋转屏幕后自动重绘并保持竖屏预览比例一致。
+   - **AirPlay / Miracast 比例适配**：移除强制锁定，统一跟随全局「窗口比例 / 资源比例」设置；修复 GL 窗口模式由裁切（Cover）改为满屏拉伸填充（Stretch-to-Fill）。
+   - **投影融合弹窗重构**：左侧全高画布（移除底部冗余文字/按钮）、密集拼接 4 级自适应 LOD（支持至 8×8）、40 步真操作撤销（`Ctrl+Z`）、专业 AV 术语规范化（`Gamma`、`黑电平`、`白平衡/黑位 R/G/B`、`线性/曲面`、`备份/导入`）、单滑条重置图标、点击融合带数值切换 `px/%`、主控开关同步从机；修复测试画面亮度/对比度失效与测试画面下 GL 管线未激活问题；新增素材库 NDI 编辑接口（`GET/PUT /api/v1/ndi/media/{id}`），移除播放列表内欢迎词编辑按钮。
+6. **4K UHD 静图解码 + Mali-450 纹理精度与视频帧率专项优化**：
+   - `AndroidStillImageDecoder.java` 升级至全 **4K UHD (`3840×2160`)** 精确解码，消除大图二次缩放模糊。
+   - 完成 RK3528 Mali-450 A/B/C/D/D+/E/F 全链路真机对照测试，正式上线 **Mode D+（静态图/欢迎词 4 路 FP24 直接采样，阶梯停滞率降至 `0.0%`，0 CPU 开销）** 与 **FP24 直接采样视频管线**（1080p60 = `60.0fps`，4K60 曲面融合 = `58.7fps`）。
+   - 新增「**网格密度**」低（`64px`/`30×17`）/中（`40px`/`48×27`，默认）/高（`20px`/`96×54`）3 档可选、未变形直走 2 三角形 `vboQuad`、新增「**边缘抗锯齿**」可选开关（默认关闭 0 帧率损耗且保留四边完整像素，开启后柔化变形外轮廓 `1.25px` 锯齿）。
 
 ---
 
