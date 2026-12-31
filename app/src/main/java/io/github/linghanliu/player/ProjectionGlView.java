@@ -335,16 +335,20 @@ final class ProjectionGlView extends GLSurfaceView {
                 "vec3 sampleSource(vec2 uv) {\n" +
                 "  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec3(0.0);\n" +
                 "#ifdef GL_OES_standard_derivatives\n" +
-                "  vec2 dx = dFdx(uv);\n" +
-                "  vec2 dy = dFdy(uv);\n" +
-                "  vec2 t1 = dx * 0.25 + dy * 0.08;\n" +
-                "  vec2 t2 = dx * 0.08 - dy * 0.25;\n" +
-                "  return 0.25 * (\n" +
-                "    texture2D(uTex, clamp(uv + t1, 0.0, 1.0)).rgb +\n" +
-                "    texture2D(uTex, clamp(uv - t1, 0.0, 1.0)).rgb +\n" +
-                "    texture2D(uTex, clamp(uv + t2, 0.0, 1.0)).rgb +\n" +
-                "    texture2D(uTex, clamp(uv - t2, 0.0, 1.0)).rgb\n" +
-                "  );\n" +
+                "  // 9-tap anisotropic tent-weighted supersampling over the exact warp Jacobian (dFdx/dFdy).\n" +
+                "  // Eliminates curved-mesh stair-stepping on 4K line-art & text while keeping edges razor-sharp.\n" +
+                "  vec2 dx = dFdx(uv) * 0.38;\n" +
+                "  vec2 dy = dFdy(uv) * 0.38;\n" +
+                "  vec3 c = texture2D(uTex, uv).rgb * 4.0;\n" +
+                "  c += texture2D(uTex, clamp(uv + dx, 0.0, 1.0)).rgb * 2.0;\n" +
+                "  c += texture2D(uTex, clamp(uv - dx, 0.0, 1.0)).rgb * 2.0;\n" +
+                "  c += texture2D(uTex, clamp(uv + dy, 0.0, 1.0)).rgb * 2.0;\n" +
+                "  c += texture2D(uTex, clamp(uv - dy, 0.0, 1.0)).rgb * 2.0;\n" +
+                "  c += texture2D(uTex, clamp(uv + dx + dy, 0.0, 1.0)).rgb;\n" +
+                "  c += texture2D(uTex, clamp(uv + dx - dy, 0.0, 1.0)).rgb;\n" +
+                "  c += texture2D(uTex, clamp(uv - dx + dy, 0.0, 1.0)).rgb;\n" +
+                "  c += texture2D(uTex, clamp(uv - dx - dy, 0.0, 1.0)).rgb;\n" +
+                "  return c * 0.0625;\n" +
                 "#else\n" +
                 "  return texture2D(uTex, uv).rgb;\n" +
                 "#endif\n" +
