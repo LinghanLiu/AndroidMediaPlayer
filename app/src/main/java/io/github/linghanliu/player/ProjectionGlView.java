@@ -232,12 +232,6 @@ final class ProjectionGlView extends GLSurfaceView {
                 "    if (uBlendEdges.y > 0.001) alpha *= pow(clamp((1.0 - vBlend.x) / uBlendEdges.y, 0.0, 1.0), uBlendParams.x);\n" +
                 "    if (uBlendEdges.z > 0.001) alpha *= pow(clamp(vBlend.y / uBlendEdges.z, 0.0, 1.0), uBlendParams.x);\n" +
                 "    if (uBlendEdges.w > 0.001) alpha *= pow(clamp((1.0 - vBlend.y) / uBlendEdges.w, 0.0, 1.0), uBlendParams.x);\n" +
-                "#ifdef GL_OES_standard_derivatives\n" +
-                "    vec2 eDist = min(vBlend, 1.0 - vBlend);\n" +
-                "    vec2 eFw = max(fwidth(vBlend), vec2(0.0001));\n" +
-                "    vec2 eAa = smoothstep(vec2(0.0), eFw * 1.75, eDist);\n" +
-                "    alpha *= (eAa.x * eAa.y);\n" +
-                "#endif\n" +
                 "  }\n" +
                 "  if (uHasUserMask > 0.5) {\n" +
                 "    alpha *= texture2D(uUserMaskTex, vBlend).r;\n" +
@@ -249,7 +243,7 @@ final class ProjectionGlView extends GLSurfaceView {
 
         private static final String OES_SAMPLE_FN =
                 "vec3 sampleSource(vec2 uv) {\n" +
-                "  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec3(0.0);\n" +
+                "  if (uv.x < -0.0005 || uv.x > 1.0005 || uv.y < -0.0005 || uv.y > 1.0005) return vec3(0.0);\n" +
                 "  return texture2D(uTex, uv).rgb;\n" +
                 "}\n";
 
@@ -283,7 +277,7 @@ final class ProjectionGlView extends GLSurfaceView {
                 "uniform float uHasBlend;\n" +
                 "void main() {\n" +
                 "  vec3 col = texture2D(uTex, vTex).rgb;\n" +
-                "  float inBounds = step(0.0, vTex.x) * step(vTex.x, 1.0) * step(0.0, vTex.y) * step(vTex.y, 1.0);\n" +
+                "  float inBounds = step(-0.0005, vTex.x) * step(vTex.x, 1.0005) * step(-0.0005, vTex.y) * step(vTex.y, 1.0005);\n" +
                 "  col = clamp(((col - 0.5) * uColorBC.y + 0.5 + uColorBC.x) * uColorGain + uColorMin, 0.0, 1.0) * inBounds;\n" +
                 "  if (uHasBlend > 0.5) {\n" +
                 "    float a = 1.0;\n" +
@@ -304,7 +298,7 @@ final class ProjectionGlView extends GLSurfaceView {
                 "uniform samplerExternalOES uTex;\n" +
                 "void main() {\n" +
                 "  vec3 col = texture2D(uTex, vTex).rgb;\n" +
-                "  float inBounds = step(0.0, vTex.x) * step(vTex.x, 1.0) * step(0.0, vTex.y) * step(vTex.y, 1.0);\n" +
+                "  float inBounds = step(-0.0005, vTex.x) * step(vTex.x, 1.0005) * step(-0.0005, vTex.y) * step(vTex.y, 1.0005);\n" +
                 "  gl_FragColor = vec4(col * inBounds, 1.0);\n" +
                 "}\n";
 
@@ -313,7 +307,7 @@ final class ProjectionGlView extends GLSurfaceView {
                 FRAG_PRECISION +
                 "uniform sampler2D uTex;\n" +
                 "vec3 sampleSource(vec2 uv) {\n" +
-                "  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec3(0.0);\n" +
+                "  if (uv.x < -0.0005 || uv.x > 1.0005 || uv.y < -0.0005 || uv.y > 1.0005) return vec3(0.0);\n" +
                 "  return texture2D(uTex, uv).rgb;\n" +
                 "}\n" +
                 FRAG_BODY;
@@ -351,7 +345,6 @@ final class ProjectionGlView extends GLSurfaceView {
 
         /** Production Anisotropic 4-Tap FP24 Direct Lookup Fragment Shader for still images & welcome banners. */
         private static final String FRAG_2D_ANISO =
-                "#extension GL_OES_standard_derivatives : enable\n" +
                 FRAG_PRECISION +
                 "varying vec2 vTex;\n" +
                 "varying vec2 vTex0;\n" +
@@ -373,22 +366,16 @@ final class ProjectionGlView extends GLSurfaceView {
                 "    texture2D(uTex, vTex2).rgb +\n" +
                 "    texture2D(uTex, vTex3).rgb\n" +
                 "  );\n" +
-                "  float inBounds = step(0.0, vTex.x) * step(vTex.x, 1.0) * step(0.0, vTex.y) * step(vTex.y, 1.0);\n" +
+                "  float inBounds = step(-0.0005, vTex.x) * step(vTex.x, 1.0005) * step(-0.0005, vTex.y) * step(vTex.y, 1.0005);\n" +
                 "  col = clamp(((col - 0.5) * uColorBC.y + 0.5 + uColorBC.x) * uColorGain + uColorMin, 0.0, 1.0) * inBounds;\n" +
-                "  float a = 1.0;\n" +
                 "  if (uHasBlend > 0.5) {\n" +
+                "    float a = 1.0;\n" +
                 "    if (uBlendEdges.x > 0.001 && vBlend.x < uBlendEdges.x) a *= pow(clamp(vBlend.x / uBlendEdges.x, 0.0, 1.0), uBlendParams.x);\n" +
                 "    if (uBlendEdges.y > 0.001 && (1.0 - vBlend.x) < uBlendEdges.y) a *= pow(clamp((1.0 - vBlend.x) / uBlendEdges.y, 0.0, 1.0), uBlendParams.x);\n" +
                 "    if (uBlendEdges.z > 0.001 && vBlend.y < uBlendEdges.z) a *= pow(clamp(vBlend.y / uBlendEdges.z, 0.0, 1.0), uBlendParams.x);\n" +
                 "    if (uBlendEdges.w > 0.001 && (1.0 - vBlend.y) < uBlendEdges.w) a *= pow(clamp((1.0 - vBlend.y) / uBlendEdges.w, 0.0, 1.0), uBlendParams.x);\n" +
+                "    col = clamp(col * a + vec3(uBlendParams.y * a), 0.0, 1.0);\n" +
                 "  }\n" +
-                "#ifdef GL_OES_standard_derivatives\n" +
-                "  vec2 eDist = min(vBlend, 1.0 - vBlend);\n" +
-                "  vec2 eFw = max(fwidth(vBlend), vec2(0.0001));\n" +
-                "  vec2 eAa = smoothstep(vec2(0.0), eFw * 1.75, eDist);\n" +
-                "  a *= (eAa.x * eAa.y);\n" +
-                "#endif\n" +
-                "  col = clamp(col * a + vec3(uBlendParams.y * a), 0.0, 1.0);\n" +
                 "  gl_FragColor = vec4(col, 1.0);\n" +
                 "}\n";
 
