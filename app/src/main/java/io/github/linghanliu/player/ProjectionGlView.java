@@ -257,7 +257,7 @@ final class ProjectionGlView extends GLSurfaceView {
         private static final String FRAG_OES =
                 "#extension GL_OES_EGL_image_external : require\n" +
                 "#extension GL_OES_standard_derivatives : enable\n" +
-                "precision mediump float;\n" +
+                "precision highp float;\n" +
                 "uniform samplerExternalOES uTex;\n" +
                 OES_SAMPLE_FN +
                 FRAG_BODY;
@@ -266,7 +266,7 @@ final class ProjectionGlView extends GLSurfaceView {
         private static final String FRAG_OES_FAST =
                 "#extension GL_OES_EGL_image_external : require\n" +
                 "#extension GL_OES_standard_derivatives : enable\n" +
-                "precision mediump float;\n" +
+                "precision highp float;\n" +
                 "varying vec2 vTex;\n" +
                 "varying vec2 vBlend;\n" +
                 "uniform samplerExternalOES uTex;\n" +
@@ -305,7 +305,7 @@ final class ProjectionGlView extends GLSurfaceView {
         private static final String FRAG_OES_PASSTHROUGH =
                 "#extension GL_OES_EGL_image_external : require\n" +
                 "#extension GL_OES_standard_derivatives : enable\n" +
-                "precision mediump float;\n" +
+                "precision highp float;\n" +
                 "varying vec2 vTex;\n" +
                 "varying vec2 vBlend;\n" +
                 "uniform samplerExternalOES uTex;\n" +
@@ -323,11 +323,24 @@ final class ProjectionGlView extends GLSurfaceView {
 
         private static final String FRAG_2D =
                 "#extension GL_OES_standard_derivatives : enable\n" +
-                "precision mediump float;\n" +
+                "precision highp float;\n" +
                 "uniform sampler2D uTex;\n" +
                 "vec3 sampleSource(vec2 uv) {\n" +
                 "  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec3(0.0);\n" +
+                "#ifdef GL_OES_standard_derivatives\n" +
+                "  vec2 dx = dFdx(uv);\n" +
+                "  vec2 dy = dFdy(uv);\n" +
+                "  vec2 t1 = dx * 0.25 + dy * 0.08;\n" +
+                "  vec2 t2 = dx * 0.08 - dy * 0.25;\n" +
+                "  return 0.25 * (\n" +
+                "    texture2D(uTex, clamp(uv + t1, 0.0, 1.0)).rgb +\n" +
+                "    texture2D(uTex, clamp(uv - t1, 0.0, 1.0)).rgb +\n" +
+                "    texture2D(uTex, clamp(uv + t2, 0.0, 1.0)).rgb +\n" +
+                "    texture2D(uTex, clamp(uv - t2, 0.0, 1.0)).rgb\n" +
+                "  );\n" +
+                "#else\n" +
                 "  return texture2D(uTex, uv).rgb;\n" +
+                "#endif\n" +
                 "}\n" +
                 FRAG_BODY;
 
@@ -663,8 +676,8 @@ final class ProjectionGlView extends GLSurfaceView {
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
 
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex2d);
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER,
-                    npotMipmapSupported ? GLES20.GL_LINEAR_MIPMAP_LINEAR : GLES20.GL_LINEAR);
+            // Use full-res GL_LINEAR (no half-res mipmap blur) paired with 4-tap RGSS in FRAG_2D for crisp line-art & text.
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
@@ -815,7 +828,6 @@ final class ProjectionGlView extends GLSurfaceView {
                     Bitmap glBmp = ensureGlTextureBitmap(uploadStill);
                     GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex2d);
                     GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, glBmp, 0);
-                    if (npotMipmapSupported) GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D);
                     if (glBmp != uploadStill) glBmp.recycle();
                     hasStillTexture = true;
                 } else {
