@@ -1215,9 +1215,9 @@
   }
   function renderSettings() {
     const setting=model.signedIn===true?model.settings:null;
-    const saving = model.settingsSaving || model.syncSaving;
+    const saving = model.settingsSaving || model.syncSaving || model.rotationSaving;
     const locked=!setting || !model.settingsTag || saving || model.settingsLoading;
-    const anyDirty = model.settingsDirty || model.syncDirty;
+    const anyDirty = model.settingsDirty || model.syncDirty || model.rotationDirty;
     $('controlMode').value=setting?.repeatMode || 'list';
     $('controlMode').disabled=locked;
     $('displayMode').value=setting?.displayMode || 'window';
@@ -1228,6 +1228,9 @@
     if ($('autoPlay')) {
       $('autoPlay').checked = setting?.autoPlay !== false;
       $('autoPlay').disabled = locked;
+    }
+    if ($('screenRotation')) {
+      $('screenRotation').disabled = saving || model.settingsLoading || model.signedIn !== true;
     }
     $('saveSettings').disabled=saving || model.settingsLoading || !anyDirty || (model.settingsDirty && (!setting || !model.settingsTag || model.settingsConflict || model.durationInvalid));
     $('settingsDirtyDot').hidden = !anyDirty && !model.settingsConflict;
@@ -1780,10 +1783,12 @@
     finally { model.settingsLoading=false;renderSettings(); }
   }
   $('reloadSettings').onclick=async()=>{
-    if ((model.settingsDirty || model.syncDirty) && !(await uiConfirm('重新读取会放弃尚未应用的播放与同步设置，确定继续？', {title: '放弃未应用设置', confirmText: '继续读取', danger: true}))) return;
+    if ((model.settingsDirty || model.syncDirty || model.rotationDirty) && !(await uiConfirm('重新读取会放弃尚未应用的播放与同步设置，确定继续？', {title: '放弃未应用设置', confirmText: '继续读取', danger: true}))) return;
     model.syncDirty=false;
+    model.rotationDirty=false;
     notice('syncMessage','');
     void loadSync(true);
+    void loadScreenRotation();
     return loadSettings();
   };
   $('controlMode').onchange=()=>{
@@ -1859,10 +1864,11 @@
   bindOptionalDuration('welcomeDuration', 'welcomeDurationMs', '欢迎词停留时间');
   bindOptionalDuration('ndiDuration', 'ndiDurationMs', 'NDI 停留时间');
   $('saveSettings').onclick=async()=>{
-    if (model.settingsSaving || model.syncSaving) return;
+    if (model.settingsSaving || model.syncSaving || model.rotationSaving) return;
     const savePlay = model.settingsDirty;
     const saveSync = model.syncDirty;
-    if (!savePlay && !saveSync) return;
+    const saveRot = !!model.rotationDirty;
+    if (!savePlay && !saveSync && !saveRot) return;
     if (savePlay && (!model.settings?.repeatMode || !model.settingsTag || model.settingsConflict || model.durationInvalid)) return;
     let groupId = 1;
     if (saveSync) {
@@ -1874,6 +1880,7 @@
     }
     if (savePlay) model.settingsSaving=true;
     if (saveSync) model.syncSaving=true;
+    if (saveRot) model.rotationSaving=true;
     renderSettings(); renderSync();
     try {
       if (savePlay) {
@@ -1891,6 +1898,22 @@
         model.syncDirty = false;
         notice('syncMessage', '');
       }
+      if (saveRot && $('screenRotation')) {
+        const deg = Number($('screenRotation').value) || 0;
+        const { value } = await request('/projection', 'PUT', { screenRotation: deg });
+        const appliedDeg = value?.screenRotation || 0;
+        model.savedRotation = appliedDeg;
+        model.rotationDirty = false;
+        if ($('screenRotation')) $('screenRotation').value = String(appliedDeg);
+        if ($('projGrpRotation')) $('projGrpRotation').value = String(appliedDeg);
+        if (projCfg && projActiveHost === 'local') projCfg.screenRotation = appliedDeg;
+        const remoteHosts = projClusterNodes.filter(n => !n.isLocal).map(n => n.host);
+        if (remoteHosts.length > 0) {
+          await request('/projection/group/action', 'POST', { hosts: remoteHosts, patch: { screenRotation: appliedDeg } }).catch(() => {});
+        }
+        // Display rotation takes a moment to settle on hardware; refresh /state so displayWidth/Height updates
+        setTimeout(() => { void state(); }, 700);
+      }
       notice('settingsMessage','已应用');
       setTimeout(() => { if ($('settingsMessage')?.textContent === '已应用') notice('settingsMessage',''); }, 1800);
     } catch (e) {
@@ -1901,6 +1924,7 @@
     } finally {
       model.settingsSaving=false;
       model.syncSaving=false;
+      model.rotationSaving=false;
       renderSettings(); renderSync();
     }
   };
@@ -3121,7 +3145,7 @@
     model.settings = null;
     try {
       await state();
-      await Promise.all([media(), storage(), loadSettings(true), loadSync(true), loadSystemHealth()]);
+      await Promise.all([media(), storage(), loadSettings(true), loadSync(true), loadScreenRotation(), loadSystemHealth()]);
       await loadDraft(true, true);
       revealMediaAlias();
     } catch (_) { }
@@ -3640,8 +3664,14 @@
   }
 
   function projOutputRes() {
-    const w = (model.state && model.state.displayWidth > 0) ? model.state.displayWidth : 1920;
-    const h = (model.state && model.state.displayHeight > 0) ? model.state.displayHeight : 1080;
+    let w = (model.state && model.state.displayWidth > 0) ? model.state.displayWidth : 1920;
+    let h = (model.state && model.state.displayHeight > 0) ? model.state.displayHeight : 1080;
+    if (projCfg && projActiveHost === 'local') {
+      const rot = Number(projCfg.screenRotation) || 0;
+      const wantPortrait = (rot === 90 || rot === 270);
+      if (wantPortrait && w > h) [w, h] = [h, w];
+      else if (!wantPortrait && h > w) [w, h] = [h, w];
+    }
     return [w, h];
   }
 
@@ -3668,9 +3698,21 @@
     const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
     const cssW = canvas.width / dpr;
     const cssH = canvas.height / dpr;
-    const padX = Math.max(24, Math.round(cssW * 0.055));
-    const padY = Math.max(20, Math.round(cssH * 0.065));
-    return { dpr, cssW, cssH, padX, padY, w: cssW - padX * 2, h: cssH - padY * 2 };
+    const marginX = Math.max(24, Math.round(cssW * 0.055));
+    const marginY = Math.max(24, Math.round(cssH * 0.07));
+    const availW = Math.max(80, cssW - marginX * 2);
+    const availH = Math.max(80, cssH - marginY * 2);
+    const [outW, outH] = projOutputRes();
+    const aspect = (outW > 0 && outH > 0) ? (outW / outH) : (16 / 9);
+    let w = availW;
+    let h = w / aspect;
+    if (h > availH) {
+      h = availH;
+      w = h * aspect;
+    }
+    const padX = Math.round((cssW - w) / 2);
+    const padY = Math.round((cssH - h) / 2);
+    return { dpr, cssW, cssH, padX, padY, w: Math.round(w), h: Math.round(h) };
   }
 
   function renderProjLayoutCanvas(ctx, cssW, cssH) {
@@ -4085,6 +4127,11 @@
       }
     }
 
+    const [outW, outH] = projOutputRes();
+    if ($('projGrpRotation') && projActiveHost === 'local') {
+      $('projGrpRotation').value = String(projCfg.screenRotation || 0);
+    }
+
     const layoutBadge = $('projLayoutModeBadge');
     if (layoutBadge) {
       const isStitched = (projCfg.canvasTotalW || 0) > outW || (projCfg.canvasTotalH || 0) > outH
@@ -4100,7 +4147,6 @@
     $('projRows').value = projCfg.gridRows || 2;
     $('projWarpType').value = projCfg.warpType === 'curve' ? 'curve' : 'linear';
 
-    const [outW, outH] = projOutputRes();
     const fmtPxPct = (pct, dim) => `${Math.round((pct / 100) * dim)}px (${pct}%)`;
     const setRange = (id, valId, v, fmt) => {
       $(id).value = v;
@@ -4132,6 +4178,8 @@
         if ($('projClearMaskBtn')) $('projClearMaskBtn').hidden = true;
       }
     }
+    renderProjSeamInputs();
+    renderProjGroupAssign();
     renderProjCanvas();
   }
 
@@ -4186,7 +4234,7 @@
   const openProjectionModal = async () => {
     $('projectionModal').hidden = false;
     notice('projMessage', '');
-    await Promise.all([loadProjCluster(), loadProjection(true)]);
+    await Promise.all([state(), loadProjCluster(), loadProjection(true)]);
   };
   const closeProjectionModal = () => { $('projectionModal').hidden = true; };
   if ($('openProjectionModal')) $('openProjectionModal').onclick = () => void openProjectionModal();
@@ -4323,28 +4371,25 @@
     renderProjGroupAssign();
     renderProjCanvas();
   };
+  async function loadScreenRotation() {
+    if (!$('screenRotation')) return;
+    try {
+      const { value } = await request('/projection', 'GET');
+      const deg = Number(value?.screenRotation || 0) || 0;
+      model.savedRotation = deg;
+      if (!model.rotationDirty) {
+        $('screenRotation').value = String(deg);
+        if ($('projGrpRotation')) $('projGrpRotation').value = String(deg);
+      }
+    } catch (_) {}
+  }
   if ($('screenRotation')) {
-    (async () => {
-      try {
-        const { value } = await request('/projection', 'GET');
-        const deg = String(value?.screenRotation || 0);
-        if ($('screenRotation')) $('screenRotation').value = deg;
-        if ($('projGrpRotation')) $('projGrpRotation').value = deg;
-      } catch (_) {}
-    })();
-    $('screenRotation').onchange = async () => {
+    void loadScreenRotation();
+    $('screenRotation').onchange = () => {
       const deg = Number($('screenRotation').value) || 0;
-      if ($('projGrpRotation')) $('projGrpRotation').value = String(deg);
-      try {
-        const { value } = await request('/projection', 'PUT', { screenRotation: deg });
-        if (projCfg && projActiveHost === 'local') projCfg.screenRotation = value.screenRotation || 0;
-        // Propagate unified rotation to all discovered cluster clients
-        const remoteHosts = projClusterNodes.filter(n => !n.isLocal).map(n => n.host);
-        if (remoteHosts.length > 0) {
-          await request('/projection/group/action', 'POST', { hosts: remoteHosts, patch: { screenRotation: deg } }).catch(() => {});
-        }
-        notice('settingsMessage', `屏幕旋转已切换为 ${deg}°${remoteHosts.length ? `（已同步 ${remoteHosts.length} 台从端）` : ''}`);
-      } catch (e) { fail('settingsMessage', e, '切换屏幕旋转失败'); }
+      model.rotationDirty = (deg !== (model.savedRotation || 0));
+      renderSettings();
+      if (!model.settingsConflict) notice('settingsMessage', '');
     };
   }
   renderProjSeamInputs();
