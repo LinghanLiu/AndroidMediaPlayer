@@ -1254,6 +1254,13 @@ public final class PlayerActivity extends Activity {
         }, "AMP-rk-fbc").start();
     }
 
+    @Override public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (ownsScreen() && lan != null) {
+            lan.onDisplayOrientationChanged();
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume();
         if (managedBoot != null && !ownsScreen()) {

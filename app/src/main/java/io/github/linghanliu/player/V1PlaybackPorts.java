@@ -345,6 +345,30 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         }
     }
 
+    void onDisplayOrientationChanged() {
+        owner.post(() -> {
+            synchronized (lock) {
+                if (closed || displayGate.lease() == null) return;
+                String activeEntry = targetEntry != null ? targetEntry : committedEntry;
+                if (activeEntry == null) return;
+                try {
+                    MediaPlaylistStore.PlaybackSnapshot s = store.readPlaybackConfig();
+                    cacheSnapshotMeta(s);
+                    MediaPlaylistStore.Item cur = item(s.playlist, activeEntry);
+                    boolean isWelcome = false;
+                    for (PlaylistPolicy.Entry e : s.policy.entries) {
+                        if (e.id.equals(activeEntry)) { isWelcome = (e.media == PlaylistPolicy.Media.WELCOME_BANNER); break; }
+                    }
+                    if (cur != null && isWelcome) {
+                        follow(s, s.policy, PlaylistPolicy.jump(s.policy, activeEntry), 0);
+                    }
+                } catch (IOException | RuntimeException e) {
+                    android.util.Log.w("V1Playback", "Could not re-render welcome banner on orientation change", e);
+                }
+            }
+        });
+    }
+
     @Override public void welcomeUpdated(String mediaId) {
         if (mediaId == null) return;
         owner.post(() -> {

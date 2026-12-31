@@ -2387,7 +2387,7 @@
     const { W, H } = welcomeDisplaySize();
     if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
     const ctx = canvas.getContext('2d');
-    const scale = H / 1080;
+    const scale = Math.min(W, H) / 1080;
     ctx.clearRect(0, 0, W, H);
 
     // 1. Background
@@ -2418,7 +2418,7 @@
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, W, H);
     } else {
-      const grad = ctx.createRadialGradient(W * 0.5, H * 0.45, Math.round(80 * scale), W * 0.5, H * 0.5, W * 0.72);
+      const grad = ctx.createRadialGradient(W * 0.5, H * 0.45, Math.round(80 * scale), W * 0.5, H * 0.5, Math.max(W, H) * 0.65);
       grad.addColorStop(0, cfg.bgColor1 || '#991b1b');
       grad.addColorStop(1, cfg.bgColor2 || '#450a0a');
       ctx.fillStyle = grad;
@@ -2453,33 +2453,63 @@
       ctx.restore();
     }
 
-    // 3. Independent text layers
+    // 3. Independent text layers (with cross-orientation safe-margin auto-fit matching WelcomeBannerRenderer)
+    const measureSpacedLine = (text, spacing) => {
+      if (!text) return 0;
+      if (!spacing || Math.abs(spacing) < 0.05) return ctx.measureText(text).width;
+      const chars = Array.from(text);
+      let total = 0;
+      for (const ch of chars) total += ctx.measureText(ch).width;
+      return total + spacing * Math.max(0, chars.length - 1);
+    };
     const drawLayer = (text, fontKey, align, sizePx, spacingPx, lineH, posX, posY, color, bold, italic, shadow, shColor, shBlur, shX, shY, stroke, stColor, stWidth) => {
       if (!String(text || '').trim()) return;
       const lines = String(text).replace(/\r/g, '').split('\n');
-      const sz = Math.max(12, Math.round(sizePx * scale));
-      const sp = (Number(spacingPx) || 0) * scale;
+      const alignMode = align || 'center';
+      const ax = W * (Math.max(5, Math.min(95, Number(posX) || 50)) / 100);
+      const fam = WL_FONTS[fontKey] || WL_FONTS.sans;
+      const fontPrefix = (italic ? 'italic ' : 'normal ') + (bold ? '700 ' : '400 ');
+
+      let sz = Math.max(12, Math.round(sizePx * scale));
+      let sp = (Number(spacingPx) || 0) * scale;
+      ctx.font = fontPrefix + sz + 'px ' + fam;
+
+      const marginX = W * 0.06;
+      const maxSafeW = alignMode === 'left'
+        ? Math.max(W * 0.25, (W - marginX) - ax)
+        : alignMode === 'right'
+          ? Math.max(W * 0.25, ax - marginX)
+          : Math.max(W * 0.25, Math.min(ax - marginX, (W - marginX) - ax) * 2);
+      let maxLineW = 0;
+      for (const line of lines) {
+        if (line) maxLineW = Math.max(maxLineW, measureSpacedLine(line, sp));
+      }
+      const fit = (maxLineW > maxSafeW && maxLineW > 0) ? (maxSafeW / maxLineW) : 1;
+      const effScale = scale * fit;
+      if (fit < 0.999) {
+        sz = Math.max(12, Math.round(sz * fit));
+        sp = (Number(spacingPx) || 0) * effScale;
+        ctx.font = fontPrefix + sz + 'px ' + fam;
+      }
+
       const step = sz * (Number(lineH) || 1.35);
       const totalH = lines.length * step;
-      const ax = W * (Math.max(5, Math.min(95, Number(posX) || 50)) / 100);
       let y = H * (Math.max(5, Math.min(95, Number(posY) || 50)) / 100) - totalH / 2 + step * 0.5;
-      const fam = WL_FONTS[fontKey] || WL_FONTS.sans;
-      ctx.font = (italic ? 'italic ' : 'normal ') + (bold ? '700 ' : '400 ') + sz + 'px ' + fam;
-      ctx.textAlign = align || 'center';
+      ctx.textAlign = alignMode;
       ctx.textBaseline = 'middle';
       for (const line of lines) {
         if (stroke && stWidth > 0) {
           ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetX = 0; ctx.shadowOffsetY = 0;
-          ctx.lineWidth = Math.max(1.5, stWidth * scale * 2);
+          ctx.lineWidth = Math.max(1.5, stWidth * effScale * 2);
           ctx.strokeStyle = stColor || '#000000';
           ctx.lineJoin = 'round';
           drawSpacedLine(ctx, line, ax, y, ctx.textAlign, sp, true);
         }
         if (shadow) {
           ctx.shadowColor = shColor || '#000000';
-          ctx.shadowBlur = Math.max(0, (Number(shBlur) || 0) * scale);
-          ctx.shadowOffsetX = (Number(shX) || 0) * scale;
-          ctx.shadowOffsetY = (Number(shY) || 0) * scale;
+          ctx.shadowBlur = Math.max(0, (Number(shBlur) || 0) * effScale);
+          ctx.shadowOffsetX = (Number(shX) || 0) * effScale;
+          ctx.shadowOffsetY = (Number(shY) || 0) * effScale;
         } else {
           ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetX = 0; ctx.shadowOffsetY = 0;
         }
@@ -2611,12 +2641,16 @@
     syncWlControlsVis();
     const { W, H } = welcomeDisplaySize();
     const wrap = canvas.parentElement;
-    if (wrap) wrap.style.aspectRatio = W + ' / ' + H;
+    if (wrap) {
+      wrap.style.aspectRatio = W + ' / ' + H;
+      wrap.classList.toggle('is-portrait', H > W);
+    }
     if ($('wlResBadge')) $('wlResBadge').textContent = '适配 ' + W + '×' + H;
     drawWelcomeToCanvas(canvas, readWlConfig(), wlState.bgImgEl);
   }
   async function openWelcomeModal(editMediaId = null) {
     if (model.signedIn !== true) return;
+    await state();
     wlState.editMediaId = typeof editMediaId === 'string' && editMediaId ? editMediaId : null;
     wlState.activeTab = 'title';
     populateWlBgImages();

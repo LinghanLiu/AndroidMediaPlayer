@@ -29,9 +29,11 @@ final class WelcomeBannerRenderer {
         JsonObject cfg = JsonParser.parseString(raw).getAsJsonObject();
 
         int w = (targetW >= 320 && targetW <= 3840) ? targetW : 1920;
-        int h = (targetH >= 240 && targetH <= 2160) ? targetH : 1080;
-        if (w > 1920 || h > 1080) {
-            float down = Math.min(1920f / w, 1080f / h);
+        int h = (targetH >= 240 && targetH <= 3840) ? targetH : 1080;
+        int maxLong = Math.max(w, h);
+        int maxShort = Math.min(w, h);
+        if (maxLong > 1920 || maxShort > 1080) {
+            float down = Math.min(1920f / maxLong, 1080f / maxShort);
             w = Math.max(320, Math.round(w * down));
             h = Math.max(240, Math.round(h * down));
         }
@@ -50,7 +52,7 @@ final class WelcomeBannerRenderer {
     private static void drawWelcome(Bitmap bmp, MediaPlaylistStore store, JsonObject cfg) {
         int w = bmp.getWidth();
         int h = bmp.getHeight();
-        float scale = h / 1080f;
+        float scale = Math.min(w, h) / 1080f;
         Canvas canvas = new Canvas(bmp);
 
         // 1. Background (image with fit mode, solid, linear gradient with angle, or radial gradient)
@@ -114,7 +116,7 @@ final class WelcomeBannerRenderer {
             } else {
                 Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
                 bgPaint.setShader(new RadialGradient(
-                    w * 0.5f, h * 0.45f, Math.max(1f, w * 0.72f),
+                    w * 0.5f, h * 0.45f, Math.max(1f, Math.max(w, h) * 0.65f),
                     new int[]{c1, c2}, null, Shader.TileMode.CLAMP));
                 canvas.drawRect(0, 0, w, h, bgPaint);
                 applyTriangularDither(bmp);
@@ -232,11 +234,8 @@ final class WelcomeBannerRenderer {
                                   boolean stroke, int strokeColor, float strokeWidth) {
         float textSize = Math.max(12f, sizePx * scale);
         float lineGap = Math.max(0.9f, Math.min(2.6f, lineHeight));
-        float step = textSize * lineGap;
         String[] lines = rawText.split("\n", -1);
-        float totalH = lines.length * step;
         float anchorX = w * Math.max(0.05f, Math.min(0.95f, posXPct / 100f));
-        float startY = h * Math.max(0.05f, Math.min(0.95f, posYPct / 100f)) - totalH / 2f + step * 0.5f;
 
         Paint.Align paintAlign = "left".equals(align) ? Paint.Align.LEFT
             : "right".equals(align) ? Paint.Align.RIGHT : Paint.Align.CENTER;
@@ -251,9 +250,41 @@ final class WelcomeBannerRenderer {
         if (Math.abs(spacingPx) > 0.01f) {
             fill.setLetterSpacing((spacingPx * scale) / textSize);
         }
+
+        // Cross-orientation auto-fit: keep every line inside 6% horizontal safe margins so slides
+        // authored in landscape (1920x1080) never clip off-screen when displayed in portrait (1080x1920).
+        float marginX = w * 0.06f;
+        float maxSafeW;
+        if ("left".equals(align)) {
+            maxSafeW = Math.max(w * 0.25f, (w - marginX) - anchorX);
+        } else if ("right".equals(align)) {
+            maxSafeW = Math.max(w * 0.25f, anchorX - marginX);
+        } else {
+            maxSafeW = Math.max(w * 0.25f, Math.min(anchorX - marginX, (w - marginX) - anchorX) * 2f);
+        }
+        float maxLineW = 0f;
+        for (String line : lines) {
+            if (line != null && !line.isEmpty()) {
+                maxLineW = Math.max(maxLineW, fill.measureText(line));
+            }
+        }
+        float fit = (maxLineW > maxSafeW && maxLineW > 0f) ? (maxSafeW / maxLineW) : 1f;
+        float effScale = scale * fit;
+        if (fit < 0.999f) {
+            textSize = Math.max(12f, textSize * fit);
+            fill.setTextSize(textSize);
+            if (Math.abs(spacingPx) > 0.01f) {
+                fill.setLetterSpacing((spacingPx * effScale) / textSize);
+            }
+        }
+
+        float step = textSize * lineGap;
+        float totalH = lines.length * step;
+        float startY = h * Math.max(0.05f, Math.min(0.95f, posYPct / 100f)) - totalH / 2f + step * 0.5f;
+
         if (shadow) {
             int sc = (shadowColor & 0x00FFFFFF) | 0xB8000000;
-            fill.setShadowLayer(Math.max(1f, shadowBlur * scale), shadowX * scale, shadowY * scale, sc);
+            fill.setShadowLayer(Math.max(1f, shadowBlur * effScale), shadowX * effScale, shadowY * effScale, sc);
         }
 
         Paint strokePaint = null;
@@ -262,7 +293,7 @@ final class WelcomeBannerRenderer {
             strokePaint.clearShadowLayer();
             strokePaint.setStyle(Paint.Style.STROKE);
             strokePaint.setStrokeJoin(Paint.Join.ROUND);
-            strokePaint.setStrokeWidth(Math.max(1.5f, strokeWidth * scale * 2f));
+            strokePaint.setStrokeWidth(Math.max(1.5f, strokeWidth * effScale * 2f));
             strokePaint.setColor(strokeColor);
         }
 

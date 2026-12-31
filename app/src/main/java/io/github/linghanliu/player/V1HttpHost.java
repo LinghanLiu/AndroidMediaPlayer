@@ -148,6 +148,11 @@ final class V1HttpHost implements AutoCloseable {
         return p!=null ? p.emergencyApManager() : null;
     }
 
+    void onDisplayOrientationChanged() {
+        V1PlaybackPorts p = playerPorts;
+        if (p != null) p.onDisplayOrientationChanged();
+    }
+
     void observeProjection(java.util.function.Consumer<ProjectionConfig> listener) {
         projectionObserver = listener;
         V1PlaybackPorts p = playerPorts;
