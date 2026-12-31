@@ -42,6 +42,7 @@ public final class PlayerActivity extends Activity {
     private View stoppedCurtainView;
     private boolean projectionEnabled;
     private volatile boolean fbcDisabledRequested;
+    private volatile int lastAppliedSystemRotation = -1;
     private boolean screenResumed, screenWasReady;
 
     private boolean ownsScreen() {return managedBoot==null || managedBoot.isScreen(screenToken);}
@@ -1115,6 +1116,7 @@ public final class PlayerActivity extends Activity {
 
     private void applyProjectionConfig(ProjectionConfig cfg) {
         if (cfg == null || projectionGl == null) return;
+        applySystemScreenRotation(cfg.screenRotation);
         boolean wasEnabled = projectionEnabled;
         projectionEnabled = cfg.needsGlPipeline();
         if (playback != null) playback.setProjectionGlSurface(projectionEnabled);
@@ -1166,6 +1168,78 @@ public final class PlayerActivity extends Activity {
                 }
             }
         }
+    }
+
+    /**
+     * System-level hardware display rotation (0° / 90° / 180° / 270°) via platform-signed
+     * IWindowManager Binder API (equivalent to `wm fixed-to-user-rotation enabled` +
+     * `wm user-rotation lock <0|1|2|3>`), so OSD menus, dialogs, launcher, and video/projection
+     * all rotate together and change effective display resolution (1920x1080 <-> 1080x1920).
+     */
+    private void applySystemScreenRotation(int degrees) {
+        final int norm = ProjectionConfig.normalizeRotation(degrees);
+        if (lastAppliedSystemRotation == norm) return;
+        lastAppliedSystemRotation = norm;
+        final int rotIdx = (norm / 90) & 3;
+        final int reqOri = (norm == 90 || norm == 270)
+                ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        runOnUiThread(() -> {
+            try { setRequestedOrientation(reqOri); } catch (Throwable ignored) { }
+        });
+        new Thread(() -> {
+            boolean applied = false;
+            try {
+                // Rockchip Android TV ROMs default persist.sys.app.rotation=force_land, which forces
+                // landscape letterboxing (1080x608) on rotated portrait displays. Switch to "original"
+                // when permitted so the full 1080x1920 viewport is used.
+                Class<?> sp = Class.forName("android.os.SystemProperties");
+                String curAppRot = (String) sp.getMethod("get", String.class, String.class)
+                        .invoke(null, "persist.sys.app.rotation", "");
+                if ("force_land".equals(curAppRot)) {
+                    sp.getMethod("set", String.class, String.class)
+                            .invoke(null, "persist.sys.app.rotation", "original");
+                }
+            } catch (Throwable ignored) { }
+            try {
+                Class<?> sm = Class.forName("android.os.ServiceManager");
+                Object binder = sm.getMethod("getService", String.class).invoke(null, "window");
+                if (binder != null) {
+                    Class<?> stub = Class.forName("android.view.IWindowManager$Stub");
+                    Object wm = stub.getMethod("asInterface", android.os.IBinder.class).invoke(null, binder);
+                    if (wm != null) {
+                        // FIXED_TO_USER_ROTATION_ENABLED = 2
+                        try {
+                            wm.getClass().getMethod("setFixedToUserRotation", int.class, int.class)
+                                    .invoke(wm, android.view.Display.DEFAULT_DISPLAY, 2);
+                        } catch (Throwable t) {
+                            android.util.Log.w("PlayerActivity", "setFixedToUserRotation failed: " + t);
+                        }
+                        try {
+                            wm.getClass().getMethod("freezeDisplayRotation", int.class, int.class)
+                                    .invoke(wm, android.view.Display.DEFAULT_DISPLAY, rotIdx);
+                            applied = true;
+                        } catch (NoSuchMethodException e) {
+                            wm.getClass().getMethod("freezeRotation", int.class).invoke(wm, rotIdx);
+                            applied = true;
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                android.util.Log.w("PlayerActivity", "IWindowManager rotation failed: " + t);
+            }
+            try {
+                android.provider.Settings.System.putInt(getContentResolver(),
+                        android.provider.Settings.System.ACCELEROMETER_ROTATION, 0);
+                android.provider.Settings.System.putInt(getContentResolver(),
+                        android.provider.Settings.System.USER_ROTATION, rotIdx);
+            } catch (Throwable ignored) { }
+            if (applied) {
+                android.util.Log.i("PlayerActivity", "Applied system display rotation: " + norm + " deg (rot=" + rotIdx + ")");
+            } else {
+                lastAppliedSystemRotation = -1;
+            }
+        }, "AMP-sys-rot").start();
     }
 
     private void ensureRockchipLinearVideoOutput() {

@@ -420,7 +420,13 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             if (d != null) {
                 android.view.Display.Mode m = d.getMode();
                 if (m != null && m.getPhysicalWidth() > 0 && m.getPhysicalHeight() > 0) {
-                    return new int[]{m.getPhysicalWidth(), m.getPhysicalHeight()};
+                    int pw = m.getPhysicalWidth();
+                    int ph = m.getPhysicalHeight();
+                    int rot = d.getRotation();
+                    if (rot == android.view.Surface.ROTATION_90 || rot == android.view.Surface.ROTATION_270) {
+                        return new int[]{ph, pw};
+                    }
+                    return new int[]{pw, ph};
                 }
             }
         } catch (RuntimeException ignored) { }
@@ -1841,8 +1847,10 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         boolean linkSync = req.has("linkSync") && req.get("linkSync").getAsBoolean();
 
         int[] disp = currentDisplaySize();
-        int baseOutW = disp[0] > 0 ? disp[0] : 1920;
-        int baseOutH = disp[1] > 0 ? disp[1] : 1080;
+        int rawW = disp[0] > 0 ? disp[0] : 1920;
+        int rawH = disp[1] > 0 ? disp[1] : 1080;
+        int baseOutW = Math.max(rawW, rawH);
+        int baseOutH = Math.min(rawW, rawH);
 
         // Unified rotation & resolution across Master and all Slaves
         int unifiedRot = req.has("screenRotation")

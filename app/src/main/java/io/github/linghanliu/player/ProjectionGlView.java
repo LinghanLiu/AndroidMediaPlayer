@@ -920,8 +920,6 @@ final class ProjectionGlView extends GLSurfaceView {
             double canvasAspect;
             if (cfg.canvasTotalW > 0 && cfg.canvasTotalH > 0) {
                 canvasAspect = (double) cfg.canvasTotalW / cfg.canvasTotalH;
-            } else if (cfg.screenRotation == 90 || cfg.screenRotation == 270) {
-                canvasAspect = surfaceW > 0 ? ((double) surfaceH / surfaceW) : (9.0 / 16.0);
             } else {
                 canvasAspect = surfaceH > 0 ? ((double) surfaceW / surfaceH) : (16.0 / 9.0);
             }
@@ -1149,34 +1147,19 @@ final class ProjectionGlView extends GLSurfaceView {
             float[] pts = (!flatIdentity && cfg.points != null && cfg.points.length == gc * gr * 2)
                     ? cfg.points : ProjectionConfig.defaultGridPoints(gc, gr);
             ensureBasisWeights(gc, gr, useCurve);
-            int rot = cfg.screenRotation;
 
             int off = 0;
             for (int r = 0; r <= rows; r++) {
                 float v = r / (float) rows;
+                float texY = cfg.cropTop + v * (cfg.cropBottom - cfg.cropTop);
+                float glTexY = 1f - texY;
                 int rb = r * 4;
                 int r0 = basisRowIdx[rb], r1 = basisRowIdx[rb + 1], r2 = basisRowIdx[rb + 2], r3 = basisRowIdx[rb + 3];
                 float wr0 = basisRowW[rb], wr1 = basisRowW[rb + 1], wr2 = basisRowW[rb + 2], wr3 = basisRowW[rb + 3];
 
                 for (int c = 0; c <= cols; c++) {
                     float u = c / (float) cols;
-                    float ru, rv;
-                    if (rot == 90) {
-                        ru = v;
-                        rv = 1f - u;
-                    } else if (rot == 180) {
-                        ru = 1f - u;
-                        rv = 1f - v;
-                    } else if (rot == 270) {
-                        ru = 1f - v;
-                        rv = u;
-                    } else {
-                        ru = u;
-                        rv = v;
-                    }
-                    float texX = cfg.cropLeft + ru * (cfg.cropRight - cfg.cropLeft);
-                    float texY = cfg.cropTop + rv * (cfg.cropBottom - cfg.cropTop);
-                    float glTexY = 1f - texY;
+                    float texX = cfg.cropLeft + u * (cfg.cropRight - cfg.cropLeft);
                     int cb = c * 4;
                     int c0 = basisColIdx[cb], c1 = basisColIdx[cb + 1], c2 = basisColIdx[cb + 2], c3 = basisColIdx[cb + 3];
                     float wc0 = basisColW[cb], wc1 = basisColW[cb + 1], wc2 = basisColW[cb + 2], wc3 = basisColW[cb + 3];
@@ -1575,19 +1558,9 @@ final class ProjectionGlView extends GLSurfaceView {
                 drawTag(cv, bw * 0.5f, bh * 0.5f + 18f, line2, Paint.Align.CENTER, subTxt, bg);
             }
 
-            Bitmap uploadBmp = bmp;
-            if (cfg.screenRotation != 0) {
-                android.graphics.Matrix m = new android.graphics.Matrix();
-                m.postRotate(cfg.screenRotation);
-                Bitmap rotBmp = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
-                if (rotBmp != bmp) {
-                    bmp.recycle();
-                    uploadBmp = rotBmp;
-                }
-            }
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPattern);
-            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, uploadBmp, 0);
-            uploadBmp.recycle();
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
+            bmp.recycle();
         }
 
         private static void drawTag(Canvas cv, float x, float y, String text, Paint.Align align, Paint txt, Paint bg) {

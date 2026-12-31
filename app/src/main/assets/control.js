@@ -3390,7 +3390,7 @@
     box.innerHTML = '';
     if (box.hidden) return;
 
-    const [baseOutW, baseOutH] = projOutputRes();
+    const [baseOutW, baseOutH] = projPhysicalBaseRes();
     const rot = Number($('projGrpRotation')?.value ?? (projCfg ? (projCfg.screenRotation || 0) : 0)) || 0;
     const outW = (rot === 90 || rot === 270) ? baseOutH : baseOutW;
     const outH = (rot === 90 || rot === 270) ? baseOutW : baseOutH;
@@ -3450,7 +3450,7 @@
   }
 
   function updateProjFinalResPreview() {
-    const [baseOutW, baseOutH] = projOutputRes();
+    const [baseOutW, baseOutH] = projPhysicalBaseRes();
     const cols = Math.max(1, Math.min(8, Number($('projGrpCols')?.value) || 2));
     const rows = Math.max(1, Math.min(8, Number($('projGrpRows')?.value) || 1));
     const blendEnabled = ($('projGrpBlendMode')?.value || 'blend') === 'blend';
@@ -3643,6 +3643,11 @@
     const w = (model.state && model.state.displayWidth > 0) ? model.state.displayWidth : 1920;
     const h = (model.state && model.state.displayHeight > 0) ? model.state.displayHeight : 1080;
     return [w, h];
+  }
+
+  function projPhysicalBaseRes() {
+    const [w, h] = projOutputRes();
+    return [Math.max(w, h), Math.min(w, h)];
   }
 
   function syncProjCanvasDpr(canvas) {

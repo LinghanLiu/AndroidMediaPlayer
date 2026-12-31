@@ -165,10 +165,9 @@ final class ProjectionConfig {
         return next;
     }
 
-    /** True whenever GL pipeline is required: projection warp/blend, screen rotation, or multi-screen UV crop. */
+    /** True whenever GL pipeline is required: projection warp/blend or multi-screen UV crop. */
     boolean needsGlPipeline() {
         return enabled
-                || screenRotation != 0
                 || cropLeft > 0.0005f || cropTop > 0.0005f
                 || cropRight < 0.9995f || cropBottom < 0.9995f;
     }
