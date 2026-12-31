@@ -168,6 +168,7 @@ final class ProjectionConfig {
     /** True whenever GL pipeline is required: projection warp/blend or multi-screen UV crop. */
     boolean needsGlPipeline() {
         return enabled
+                || testPattern
                 || cropLeft > 0.0005f || cropTop > 0.0005f
                 || cropRight < 0.9995f || cropBottom < 0.9995f;
     }

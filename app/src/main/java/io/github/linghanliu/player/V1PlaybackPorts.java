@@ -1961,7 +1961,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             int row = item.has("row") ? Math.max(0, Math.min(totalRows - 1, item.get("row").getAsInt())) : 0;
 
             JsonObject patch = new JsonObject();
-            patch.addProperty("enabled", blendEnabled);
+            if (blendEnabled) patch.addProperty("enabled", true);
             patch.addProperty("screenRotation", unifiedRot);
             patch.addProperty("mode", "grid");
             patch.addProperty("canvasOffsetX", colX[col]);
