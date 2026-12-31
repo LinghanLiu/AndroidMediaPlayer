@@ -188,6 +188,7 @@ final class ProjectionGlView extends GLSurfaceView {
                 "uniform vec3 uColorMin;\n" +    // min RGB black-level floor
                 "uniform float uTestPattern;\n" +
                 "uniform float uHasContent;\n" +
+                "uniform float uEdgeSmooth;\n" +
                 "void main() {\n" +
                 "  vec2 srcUv = vTex;\n" +
                 "  float alpha = 1.0;\n" +
@@ -232,6 +233,14 @@ final class ProjectionGlView extends GLSurfaceView {
                 "    if (uBlendEdges.y > 0.001) alpha *= pow(clamp((1.0 - vBlend.x) / uBlendEdges.y, 0.0, 1.0), uBlendParams.x);\n" +
                 "    if (uBlendEdges.z > 0.001) alpha *= pow(clamp(vBlend.y / uBlendEdges.z, 0.0, 1.0), uBlendParams.x);\n" +
                 "    if (uBlendEdges.w > 0.001) alpha *= pow(clamp((1.0 - vBlend.y) / uBlendEdges.w, 0.0, 1.0), uBlendParams.x);\n" +
+                "#ifdef GL_OES_standard_derivatives\n" +
+                "    if (uEdgeSmooth > 0.5) {\n" +
+                "      vec2 eDist = min(vBlend, 1.0 - vBlend);\n" +
+                "      vec2 eFw = max(fwidth(vBlend), vec2(0.0001));\n" +
+                "      vec2 eAa = smoothstep(vec2(0.0), eFw * 1.25, eDist);\n" +
+                "      alpha *= (eAa.x * eAa.y);\n" +
+                "    }\n" +
+                "#endif\n" +
                 "  }\n" +
                 "  if (uHasUserMask > 0.5) {\n" +
                 "    alpha *= texture2D(uUserMaskTex, vBlend).r;\n" +
@@ -262,33 +271,45 @@ final class ProjectionGlView extends GLSurfaceView {
                 OES_SAMPLE_FN +
                 FRAG_BODY;
 
-        /** Lightweight FP24-direct-lookup shader for 60fps video playback (no test pattern / LUT / mask / fwidth). */
-        private static final String FRAG_OES_FAST =
-                "#extension GL_OES_EGL_image_external : require\n" +
-                FRAG_PRECISION +
-                "varying vec2 vTex;\n" +
-                "varying vec2 vBlend;\n" +
-                "uniform samplerExternalOES uTex;\n" +
-                "uniform vec4 uBlendEdges;\n" +
-                "uniform vec2 uBlendParams;\n" +
-                "uniform vec2 uColorBC;\n" +
-                "uniform vec3 uColorGain;\n" +
-                "uniform vec3 uColorMin;\n" +
-                "uniform float uHasBlend;\n" +
-                "void main() {\n" +
-                "  vec3 col = texture2D(uTex, vTex).rgb;\n" +
-                "  float inBounds = step(-0.0005, vTex.x) * step(vTex.x, 1.0005) * step(-0.0005, vTex.y) * step(vTex.y, 1.0005);\n" +
-                "  col = clamp(((col - 0.5) * uColorBC.y + 0.5 + uColorBC.x) * uColorGain + uColorMin, 0.0, 1.0) * inBounds;\n" +
-                "  if (uHasBlend > 0.5) {\n" +
-                "    float a = 1.0;\n" +
-                "    if (uBlendEdges.x > 0.001 && vBlend.x < uBlendEdges.x) a *= pow(clamp(vBlend.x / uBlendEdges.x, 0.0, 1.0), uBlendParams.x);\n" +
-                "    if (uBlendEdges.y > 0.001 && (1.0 - vBlend.x) < uBlendEdges.y) a *= pow(clamp((1.0 - vBlend.x) / uBlendEdges.y, 0.0, 1.0), uBlendParams.x);\n" +
-                "    if (uBlendEdges.z > 0.001 && vBlend.y < uBlendEdges.z) a *= pow(clamp(vBlend.y / uBlendEdges.z, 0.0, 1.0), uBlendParams.x);\n" +
-                "    if (uBlendEdges.w > 0.001 && (1.0 - vBlend.y) < uBlendEdges.w) a *= pow(clamp((1.0 - vBlend.y) / uBlendEdges.w, 0.0, 1.0), uBlendParams.x);\n" +
-                "    col = clamp(col * a + vec3(uBlendParams.y * a), 0.0, 1.0);\n" +
-                "  }\n" +
-                "  gl_FragColor = vec4(col, 1.0);\n" +
-                "}\n";
+        /** Builds FP24-direct-lookup video shader; edgeAa=false omits GL_OES_standard_derivatives for peak 60fps. */
+        private static String buildFragOesFast(boolean edgeAa) {
+            return "#extension GL_OES_EGL_image_external : require\n" +
+                    (edgeAa ? "#extension GL_OES_standard_derivatives : enable\n" : "") +
+                    FRAG_PRECISION +
+                    "varying vec2 vTex;\n" +
+                    "varying vec2 vBlend;\n" +
+                    "uniform samplerExternalOES uTex;\n" +
+                    "uniform vec4 uBlendEdges;\n" +
+                    "uniform vec2 uBlendParams;\n" +
+                    "uniform vec2 uColorBC;\n" +
+                    "uniform vec3 uColorGain;\n" +
+                    "uniform vec3 uColorMin;\n" +
+                    "uniform float uHasBlend;\n" +
+                    "void main() {\n" +
+                    "  vec3 col = texture2D(uTex, vTex).rgb;\n" +
+                    "  float inBounds = step(-0.0005, vTex.x) * step(vTex.x, 1.0005) * step(-0.0005, vTex.y) * step(vTex.y, 1.0005);\n" +
+                    "  col = clamp(((col - 0.5) * uColorBC.y + 0.5 + uColorBC.x) * uColorGain + uColorMin, 0.0, 1.0) * inBounds;\n" +
+                    "  float a = 1.0;\n" +
+                    "  if (uHasBlend > 0.5) {\n" +
+                    "    if (uBlendEdges.x > 0.001 && vBlend.x < uBlendEdges.x) a *= pow(clamp(vBlend.x / uBlendEdges.x, 0.0, 1.0), uBlendParams.x);\n" +
+                    "    if (uBlendEdges.y > 0.001 && (1.0 - vBlend.x) < uBlendEdges.y) a *= pow(clamp((1.0 - vBlend.x) / uBlendEdges.y, 0.0, 1.0), uBlendParams.x);\n" +
+                    "    if (uBlendEdges.z > 0.001 && vBlend.y < uBlendEdges.z) a *= pow(clamp(vBlend.y / uBlendEdges.z, 0.0, 1.0), uBlendParams.x);\n" +
+                    "    if (uBlendEdges.w > 0.001 && (1.0 - vBlend.y) < uBlendEdges.w) a *= pow(clamp((1.0 - vBlend.y) / uBlendEdges.w, 0.0, 1.0), uBlendParams.x);\n" +
+                    "  }\n" +
+                    (edgeAa ? ("#ifdef GL_OES_standard_derivatives\n" +
+                            "  vec2 eDist = min(vBlend, 1.0 - vBlend);\n" +
+                            "  vec2 eFw = max(fwidth(vBlend), vec2(0.0001));\n" +
+                            "  vec2 eAa = smoothstep(vec2(0.0), eFw * 1.25, eDist);\n" +
+                            "  a *= (eAa.x * eAa.y);\n" +
+                            "#endif\n") : "") +
+                    "  if (uHasBlend > 0.5) {\n" +
+                    "    col = clamp(col * a + vec3(uBlendParams.y * a), 0.0, 1.0);\n" +
+                    "  } else {\n" +
+                    "    col *= a;\n" +
+                    "  }\n" +
+                    "  gl_FragColor = vec4(col, 1.0);\n" +
+                    "}\n";
+        }
 
         /** Ultra-lightweight FP24-direct-lookup OES passthrough shader for 4K60 video (no blend / color / mask / fwidth). */
         private static final String FRAG_OES_PASSTHROUGH =
@@ -343,46 +364,58 @@ final class ProjectionGlView extends GLSurfaceView {
                 "  vBlend = aBlend;\n" +
                 "}\n";
 
-        /** Production Anisotropic 4-Tap FP24 Direct Lookup Fragment Shader for still images & welcome banners. */
-        private static final String FRAG_2D_ANISO =
-                FRAG_PRECISION +
-                "varying vec2 vTex;\n" +
-                "varying vec2 vTex0;\n" +
-                "varying vec2 vTex1;\n" +
-                "varying vec2 vTex2;\n" +
-                "varying vec2 vTex3;\n" +
-                "varying vec2 vBlend;\n" +
-                "uniform sampler2D uTex;\n" +
-                "uniform vec4 uBlendEdges;\n" +
-                "uniform vec2 uBlendParams;\n" +
-                "uniform vec2 uColorBC;\n" +
-                "uniform vec3 uColorGain;\n" +
-                "uniform vec3 uColorMin;\n" +
-                "uniform float uHasBlend;\n" +
-                "void main() {\n" +
-                "  vec3 col = 0.25 * (\n" +
-                "    texture2D(uTex, vTex0).rgb +\n" +
-                "    texture2D(uTex, vTex1).rgb +\n" +
-                "    texture2D(uTex, vTex2).rgb +\n" +
-                "    texture2D(uTex, vTex3).rgb\n" +
-                "  );\n" +
-                "  float inBounds = step(-0.0005, vTex.x) * step(vTex.x, 1.0005) * step(-0.0005, vTex.y) * step(vTex.y, 1.0005);\n" +
-                "  col = clamp(((col - 0.5) * uColorBC.y + 0.5 + uColorBC.x) * uColorGain + uColorMin, 0.0, 1.0) * inBounds;\n" +
-                "  if (uHasBlend > 0.5) {\n" +
-                "    float a = 1.0;\n" +
-                "    if (uBlendEdges.x > 0.001 && vBlend.x < uBlendEdges.x) a *= pow(clamp(vBlend.x / uBlendEdges.x, 0.0, 1.0), uBlendParams.x);\n" +
-                "    if (uBlendEdges.y > 0.001 && (1.0 - vBlend.x) < uBlendEdges.y) a *= pow(clamp((1.0 - vBlend.x) / uBlendEdges.y, 0.0, 1.0), uBlendParams.x);\n" +
-                "    if (uBlendEdges.z > 0.001 && vBlend.y < uBlendEdges.z) a *= pow(clamp(vBlend.y / uBlendEdges.z, 0.0, 1.0), uBlendParams.x);\n" +
-                "    if (uBlendEdges.w > 0.001 && (1.0 - vBlend.y) < uBlendEdges.w) a *= pow(clamp((1.0 - vBlend.y) / uBlendEdges.w, 0.0, 1.0), uBlendParams.x);\n" +
-                "    col = clamp(col * a + vec3(uBlendParams.y * a), 0.0, 1.0);\n" +
-                "  }\n" +
-                "  gl_FragColor = vec4(col, 1.0);\n" +
-                "}\n";
+        /** Builds Anisotropic 4-Tap FP24 Direct Lookup still-image shader with optional outer-silhouette AA. */
+        private static String buildFrag2dAniso(boolean edgeAa) {
+            return (edgeAa ? "#extension GL_OES_standard_derivatives : enable\n" : "") +
+                    FRAG_PRECISION +
+                    "varying vec2 vTex;\n" +
+                    "varying vec2 vTex0;\n" +
+                    "varying vec2 vTex1;\n" +
+                    "varying vec2 vTex2;\n" +
+                    "varying vec2 vTex3;\n" +
+                    "varying vec2 vBlend;\n" +
+                    "uniform sampler2D uTex;\n" +
+                    "uniform vec4 uBlendEdges;\n" +
+                    "uniform vec2 uBlendParams;\n" +
+                    "uniform vec2 uColorBC;\n" +
+                    "uniform vec3 uColorGain;\n" +
+                    "uniform vec3 uColorMin;\n" +
+                    "uniform float uHasBlend;\n" +
+                    "void main() {\n" +
+                    "  vec3 col = 0.25 * (\n" +
+                    "    texture2D(uTex, vTex0).rgb +\n" +
+                    "    texture2D(uTex, vTex1).rgb +\n" +
+                    "    texture2D(uTex, vTex2).rgb +\n" +
+                    "    texture2D(uTex, vTex3).rgb\n" +
+                    "  );\n" +
+                    "  float inBounds = step(-0.0005, vTex.x) * step(vTex.x, 1.0005) * step(-0.0005, vTex.y) * step(vTex.y, 1.0005);\n" +
+                    "  col = clamp(((col - 0.5) * uColorBC.y + 0.5 + uColorBC.x) * uColorGain + uColorMin, 0.0, 1.0) * inBounds;\n" +
+                    "  float a = 1.0;\n" +
+                    "  if (uHasBlend > 0.5) {\n" +
+                    "    if (uBlendEdges.x > 0.001 && vBlend.x < uBlendEdges.x) a *= pow(clamp(vBlend.x / uBlendEdges.x, 0.0, 1.0), uBlendParams.x);\n" +
+                    "    if (uBlendEdges.y > 0.001 && (1.0 - vBlend.x) < uBlendEdges.y) a *= pow(clamp((1.0 - vBlend.x) / uBlendEdges.y, 0.0, 1.0), uBlendParams.x);\n" +
+                    "    if (uBlendEdges.z > 0.001 && vBlend.y < uBlendEdges.z) a *= pow(clamp(vBlend.y / uBlendEdges.z, 0.0, 1.0), uBlendParams.x);\n" +
+                    "    if (uBlendEdges.w > 0.001 && (1.0 - vBlend.y) < uBlendEdges.w) a *= pow(clamp((1.0 - vBlend.y) / uBlendEdges.w, 0.0, 1.0), uBlendParams.x);\n" +
+                    "  }\n" +
+                    (edgeAa ? ("#ifdef GL_OES_standard_derivatives\n" +
+                            "  vec2 eDist = min(vBlend, 1.0 - vBlend);\n" +
+                            "  vec2 eFw = max(fwidth(vBlend), vec2(0.0001));\n" +
+                            "  vec2 eAa = smoothstep(vec2(0.0), eFw * 1.25, eDist);\n" +
+                            "  a *= (eAa.x * eAa.y);\n" +
+                            "#endif\n") : "") +
+                    "  if (uHasBlend > 0.5) {\n" +
+                    "    col = clamp(col * a + vec3(uBlendParams.y * a), 0.0, 1.0);\n" +
+                    "  } else {\n" +
+                    "    col *= a;\n" +
+                    "  }\n" +
+                    "  gl_FragColor = vec4(col, 1.0);\n" +
+                    "}\n";
+        }
 
         private static final class ProgramLocs {
             final int prog;
             final int uTex, uWarp, uMask, uPat, uUserMask, uUseSc, uHasUM, uSt, uFragSt;
-            final int uEdges, uParams, uBC, uGain, uMin, uTP, uHas, uHasBlend;
+            final int uEdges, uParams, uBC, uGain, uMin, uTP, uHas, uHasBlend, uEdgeSmooth;
             final int aPos, aTex, aBlend, aOff1, aOff2;
 
             ProgramLocs(int prog) {
@@ -404,6 +437,7 @@ final class ProjectionGlView extends GLSurfaceView {
                 uTP = prog != 0 ? GLES20.glGetUniformLocation(prog, "uTestPattern") : -1;
                 uHas = prog != 0 ? GLES20.glGetUniformLocation(prog, "uHasContent") : -1;
                 uHasBlend = prog != 0 ? GLES20.glGetUniformLocation(prog, "uHasBlend") : -1;
+                uEdgeSmooth = prog != 0 ? GLES20.glGetUniformLocation(prog, "uEdgeSmooth") : -1;
                 aPos = prog != 0 ? GLES20.glGetAttribLocation(prog, "aPos") : -1;
                 aTex = prog != 0 ? GLES20.glGetAttribLocation(prog, "aTex") : -1;
                 aBlend = prog != 0 ? GLES20.glGetAttribLocation(prog, "aBlend") : -1;
@@ -445,7 +479,7 @@ final class ProjectionGlView extends GLSurfaceView {
         private String lastPatternKey = "";
         volatile float measuredFps = 0f;
 
-        private ProgramLocs locOes, locOesFast, locOesPass, loc2d, loc2dAniso;
+        private ProgramLocs locOes, locOesFast, locOesFastAa, locOesPass, loc2d, loc2dAniso, loc2dAnisoAa;
         private int texOes, tex2d, texWarpLut, texMaskLut, texPattern, texUserMask;
         private int vboMesh, iboMesh, vboQuad;
         private SurfaceTexture surfaceTexture;
@@ -687,10 +721,12 @@ final class ProjectionGlView extends GLSurfaceView {
             GLES20.glDepthMask(false);
 
             locOes = new ProgramLocs(linkProgram(VERT_SHADER, FRAG_OES));
-            locOesFast = new ProgramLocs(linkProgram(VERT_SHADER, FRAG_OES_FAST));
+            locOesFast = new ProgramLocs(linkProgram(VERT_SHADER, buildFragOesFast(false)));
+            locOesFastAa = new ProgramLocs(linkProgram(VERT_SHADER, buildFragOesFast(true)));
             locOesPass = new ProgramLocs(linkProgram(VERT_SHADER, FRAG_OES_PASSTHROUGH));
             loc2d = new ProgramLocs(linkProgram(VERT_SHADER, FRAG_2D));
-            loc2dAniso = new ProgramLocs(linkProgram(VERT_SHADER_2D_ANISO, FRAG_2D_ANISO));
+            loc2dAniso = new ProgramLocs(linkProgram(VERT_SHADER_2D_ANISO, buildFrag2dAniso(false)));
+            loc2dAnisoAa = new ProgramLocs(linkProgram(VERT_SHADER_2D_ANISO, buildFrag2dAniso(true)));
 
             int[] bufs = new int[3];
             GLES20.glGenBuffers(3, bufs, 0);
@@ -957,14 +993,18 @@ final class ProjectionGlView extends GLSurfaceView {
                     || Math.abs(cfg.gainR - 1f) > 0.001f || Math.abs(cfg.gainG - 1f) > 0.001f || Math.abs(cfg.gainB - 1f) > 0.001f
                     || cfg.minR > 0.001f || cfg.minG > 0.001f || cfg.minB > 0.001f);
             boolean showTestPat = warpActive && cfg.testPattern;
+            boolean flatUnwarped = cfg.isFlatUnwarped();
+            boolean useEdgeAa = warpActive && cfg.edgeSmooth && !flatUnwarped;
             boolean passthroughPath = drawVideo && hasContent && !showTestPat && !useScalable && !useUserMask
-                    && !hasAnyBlend && !hasColorAdjust && locOesPass != null && locOesPass.prog != 0;
+                    && !hasAnyBlend && !hasColorAdjust && !useEdgeAa && locOesPass != null && locOesPass.prog != 0;
+            ProgramLocs chosenAniso = useEdgeAa ? loc2dAnisoAa : loc2dAniso;
+            ProgramLocs chosenOesFast = useEdgeAa ? locOesFastAa : locOesFast;
             boolean anisoStillPath = !drawVideo && hasContent && !showTestPat && !useScalable && !useUserMask
-                    && loc2dAniso != null && loc2dAniso.prog != 0;
+                    && chosenAniso != null && chosenAniso.prog != 0;
             boolean fastVideoPath = (!passthroughPath && drawVideo && hasContent && !showTestPat && !useScalable && !useUserMask
-                    && locOesFast != null && locOesFast.prog != 0) || anisoStillPath;
+                    && chosenOesFast != null && chosenOesFast.prog != 0) || anisoStillPath;
             ProgramLocs loc = passthroughPath ? locOesPass
-                    : (anisoStillPath ? loc2dAniso : (fastVideoPath ? locOesFast : (drawVideo ? locOes : loc2d)));
+                    : (anisoStillPath ? chosenAniso : (fastVideoPath ? chosenOesFast : (drawVideo ? locOes : loc2d)));
             if (loc == null || loc.prog == 0 || vertexBuffer == null || indexBuffer == null) return;
 
             GLES20.glUseProgram(loc.prog);
@@ -1055,6 +1095,7 @@ final class ProjectionGlView extends GLSurfaceView {
                 GLES20.glUniform1f(loc.uHasUM, useUserMask ? 1f : 0f);
                 GLES20.glUniform1f(loc.uTP, showTestPat ? 1f : 0f);
                 GLES20.glUniform1f(loc.uHas, hasContent ? 1f : 0f);
+                if (loc.uEdgeSmooth >= 0) GLES20.glUniform1f(loc.uEdgeSmooth, useEdgeAa ? 1f : 0f);
             }
 
             int aPos = loc.aPos;
@@ -1065,7 +1106,7 @@ final class ProjectionGlView extends GLSurfaceView {
             int quadStride = 6 * 4;
             int meshStride = 10 * 4;
 
-            boolean useFlatQuad = (useScalable || (!anisoStillPath && cfg.isFlatUnwarped() && !cfg.hasCrop()))
+            boolean useFlatQuad = (useScalable || (!anisoStillPath && flatUnwarped && !cfg.hasCrop()))
                     && quadVertexBuffer != null;
             if (useFlatQuad) {
                 GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboQuad);
@@ -1379,9 +1420,11 @@ final class ProjectionGlView extends GLSurfaceView {
             }
             if (locOes != null && locOes.prog != 0) { GLES20.glDeleteProgram(locOes.prog); locOes = null; }
             if (locOesFast != null && locOesFast.prog != 0) { GLES20.glDeleteProgram(locOesFast.prog); locOesFast = null; }
+            if (locOesFastAa != null && locOesFastAa.prog != 0) { GLES20.glDeleteProgram(locOesFastAa.prog); locOesFastAa = null; }
             if (locOesPass != null && locOesPass.prog != 0) { GLES20.glDeleteProgram(locOesPass.prog); locOesPass = null; }
             if (loc2d != null && loc2d.prog != 0) { GLES20.glDeleteProgram(loc2d.prog); loc2d = null; }
             if (loc2dAniso != null && loc2dAniso.prog != 0) { GLES20.glDeleteProgram(loc2dAniso.prog); loc2dAniso = null; }
+            if (loc2dAnisoAa != null && loc2dAnisoAa.prog != 0) { GLES20.glDeleteProgram(loc2dAnisoAa.prog); loc2dAnisoAa = null; }
             if (listener != null) hostView.post(listener::onVideoSurfaceDestroyed);
         }
 

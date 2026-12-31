@@ -23,6 +23,7 @@ final class ProjectionConfig {
     String mode = "grid";        // "grid" | "scalable"
     String warpType = "linear";  // "linear" | "curve"
     String meshDensity = "medium"; // "low" (64px) | "medium" (40px) | "high" (20px)
+    boolean edgeSmooth = false;  // optional outer-silhouette AA (off = full border pixels & max FPS)
     int gridCols = 2;           // 2..16
     int gridRows = 2;           // 2..16
     float[] points = defaultGridPoints(2, 2); // normalized [0..1, 0..1], row-major (x, y)
@@ -220,6 +221,7 @@ final class ProjectionConfig {
         c.mode = mode;
         c.warpType = warpType;
         c.meshDensity = meshDensity;
+        c.edgeSmooth = edgeSmooth;
         c.gridCols = gridCols;
         c.gridRows = gridRows;
         c.points = points != null ? points.clone() : defaultGridPoints(gridCols, gridRows);
@@ -264,6 +266,7 @@ final class ProjectionConfig {
         o.addProperty("mode", mode);
         o.addProperty("warpType", warpType);
         o.addProperty("meshDensity", meshDensity != null ? meshDensity : "medium");
+        o.addProperty("edgeSmooth", edgeSmooth);
         o.addProperty("gridCols", gridCols);
         o.addProperty("gridRows", gridRows);
         JsonArray arr = new JsonArray();
@@ -324,6 +327,7 @@ final class ProjectionConfig {
             String md = o.get("meshDensity").getAsString().trim();
             if ("low".equals(md) || "medium".equals(md) || "high".equals(md)) meshDensity = md;
         }
+        if (hasPrim(o, "edgeSmooth")) edgeSmooth = o.get("edgeSmooth").getAsBoolean();
         int prevCols = gridCols;
         int prevRows = gridRows;
         float[] prevPts = points;

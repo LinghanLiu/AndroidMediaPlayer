@@ -4393,6 +4393,7 @@
     document.querySelectorAll('#projMeshDensitySeg button[data-density]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.density === curDensity);
     });
+    if ($('projEdgeSmooth')) $('projEdgeSmooth').checked = !!projCfg.edgeSmooth;
 
     const fmtPxPct = (pct, dim) => `${Math.round((pct / 100) * dim)}px (${pct}%)`;
     const setRange = (id, valId, v, fmt) => {
@@ -4747,6 +4748,12 @@
       queueProjPatch({ meshDensity: nextDensity }, true);
     };
   });
+  if ($('projEdgeSmooth')) $('projEdgeSmooth').onchange = () => {
+    if (!projCfg) return;
+    pushProjUndo();
+    projCfg.edgeSmooth = $('projEdgeSmooth').checked;
+    queueProjPatch({ edgeSmooth: projCfg.edgeSmooth }, true);
+  };
 
   if ($('projResetPointsBtn')) $('projResetPointsBtn').onclick = () => {
     if (!projCfg) return;
