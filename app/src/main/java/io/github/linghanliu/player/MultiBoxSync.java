@@ -37,9 +37,12 @@ import java.util.concurrent.RejectedExecutionException;
 final class MultiBoxSync implements AutoCloseable, SyncMediaCodecPlayer.ClockProvider {
     static final int SYNC_PORT = 45678;
     private static final long HEARTBEAT_MS = 200L;
-    private static final long PING_MS = 1000L;
+    private static final long PING_MS = 500L;
     private static final long PEER_TTL_MS = 5000L;
-    private static final long PRE_ROLL_NS = 800_000_000L; // 800ms pre-roll barrier so 4K boxes start on Frame 0 together
+    private static final long PRE_ROLL_NS = 800_000_000L;
+    private static final long GO_LEAD_NS = 180_000_000L;       // 180ms future VSync epoch once all boxes are Frame-0 READY
+    private static final long BARRIER_TIMEOUT_MS = 1200L;      // Max wait for slow/offline slave before releasing GO
+    private static final long SLAVE_READY_RETRY_MS = 60L;      // Retry READY UDP packet until GO anchor arrives
 
     interface Host {
         PlaybackController.Snapshot snapshot();
@@ -124,9 +127,42 @@ final class MultiBoxSync implements AutoCloseable, SyncMediaCodecPlayer.ClockPro
     private volatile long bestRttNs;
     private volatile long lastDriftMs;
     private volatile long masterStartAnchorNs = Long.MIN_VALUE; // in Master's System.nanoTime() domain
+    private volatile long activeBarrierSeq = 0L;
+    private volatile int activeBarrierIdx = -1;
+    private boolean masterLocalReady = false;
+    private final java.util.Set<String> barrierReadySlaves = new java.util.HashSet<>();
+    private long slaveReadySeq = -1L;
+    private long lastSlaveAppliedBarrierSeq = -1L;
     private long lastIndexSwitchAtMs;
     private int pendingTargetIndex = -1;
     private long lastCompletedAnchorNs = Long.MIN_VALUE;
+
+    private final Runnable barrierTimeoutTask = () -> {
+        synchronized (lock) {
+            if (closed || !"master".equals(config.role)) return;
+            if (masterStartAnchorNs != Long.MIN_VALUE) return;
+            android.util.Log.i("MultiBoxSync", "Barrier seq=" + activeBarrierSeq
+                    + " timeout (" + barrierReadySlaves.size() + "/" + activeSlaveCountLocked() + " slaves ready); releasing GO");
+            releaseMasterBarrierLocked();
+        }
+    };
+
+    private final Runnable slaveReadyRetryTask = new Runnable() {
+        @Override public void run() {
+            if (closed || !"slave".equals(config.role)) return;
+            long seq;
+            int idx;
+            boolean needRetry;
+            synchronized (lock) {
+                seq = slaveReadySeq;
+                idx = activeBarrierIdx;
+                needRetry = seq > 0 && seq == activeBarrierSeq && masterStartAnchorNs == Long.MIN_VALUE;
+            }
+            if (!needRetry) return;
+            sendSlaveReady(seq, idx);
+            main.postDelayed(this, SLAVE_READY_RETRY_MS);
+        }
+    };
 
     private final Runnable masterTick = new Runnable() {
         @Override public void run() {
@@ -159,14 +195,98 @@ final class MultiBoxSync implements AutoCloseable, SyncMediaCodecPlayer.ClockPro
         return "slave".equals(config.role);
     }
 
-    /** Called by Master when a new video starts, resumes, or seeks so all boxes share one exact PTS=0 anchor. */
+    @Override public boolean isMasterRole() {
+        return "master".equals(config.role);
+    }
+
+    @Override public long currentBarrierSeq() {
+        return activeBarrierSeq;
+    }
+
+    /**
+     * Master 2-phase Frame-0 barrier: holds Master & Slaves at Frame 0 (anc = MIN_VALUE) until
+     * all active boxes decode Frame 0 and report READY, then broadcasts a shared future GO epoch.
+     */
+    void beginMasterBarrier(int playlistIndex) {
+        if (!"master".equals(config.role)) return;
+        synchronized (lock) {
+            main.removeCallbacks(barrierTimeoutTask);
+            activeBarrierSeq++;
+            activeBarrierIdx = playlistIndex;
+            masterLocalReady = false;
+            barrierReadySlaves.clear();
+            masterStartAnchorNs = Long.MIN_VALUE;
+        }
+        android.util.Log.i("MultiBoxSync", "Master PREPARE barrier seq=" + activeBarrierSeq + " idx=" + playlistIndex);
+        sendMasterHeartbeat();
+        main.postDelayed(this::sendMasterHeartbeat, 20L);
+        main.postDelayed(barrierTimeoutTask, BARRIER_TIMEOUT_MS);
+    }
+
+    /** Called by Master when resuming or seeking an already-open item. */
     void anchorMasterAtPosition(long positionMs, boolean preRoll) {
         if (!"master".equals(config.role)) return;
-        long nowNs = System.nanoTime();
-        masterStartAnchorNs = preRoll
-                ? nowNs + PRE_ROLL_NS - positionMs * 1_000_000L
-                : nowNs - positionMs * 1_000_000L;
+        synchronized (lock) {
+            main.removeCallbacks(barrierTimeoutTask);
+            long nowNs = System.nanoTime();
+            masterStartAnchorNs = preRoll
+                    ? nowNs + PRE_ROLL_NS - positionMs * 1_000_000L
+                    : nowNs - positionMs * 1_000_000L;
+        }
         notifyMasterStateChanged();
+    }
+
+    @Override public void notifyFrame0Ready(long barrierSeq) {
+        String role = config.role;
+        if ("master".equals(role)) {
+            synchronized (lock) {
+                if (barrierSeq != activeBarrierSeq || masterStartAnchorNs != Long.MIN_VALUE) return;
+                masterLocalReady = true;
+                tryReleaseMasterBarrierLocked();
+            }
+        } else if ("slave".equals(role)) {
+            int idx;
+            synchronized (lock) {
+                if (barrierSeq <= 0 || barrierSeq != activeBarrierSeq || masterStartAnchorNs != Long.MIN_VALUE) return;
+                slaveReadySeq = barrierSeq;
+                idx = activeBarrierIdx;
+            }
+            sendSlaveReady(barrierSeq, idx);
+            main.removeCallbacks(slaveReadyRetryTask);
+            main.postDelayed(slaveReadyRetryTask, SLAVE_READY_RETRY_MS);
+        }
+    }
+
+    private int activeSlaveCountLocked() {
+        long now = SystemClock.elapsedRealtime();
+        int count = 0;
+        for (Iterator<SlaveRecord> it = slaves.values().iterator(); it.hasNext(); ) {
+            SlaveRecord r = it.next();
+            if (now - r.lastSeenMs > PEER_TTL_MS) { it.remove(); continue; }
+            count++;
+        }
+        return count;
+    }
+
+    private void tryReleaseMasterBarrierLocked() {
+        if (!masterLocalReady || masterStartAnchorNs != Long.MIN_VALUE) return;
+        long now = SystemClock.elapsedRealtime();
+        for (Iterator<SlaveRecord> it = slaves.values().iterator(); it.hasNext(); ) {
+            SlaveRecord r = it.next();
+            if (now - r.lastSeenMs > PEER_TTL_MS) { it.remove(); continue; }
+            if (!barrierReadySlaves.contains(r.id)) return;
+        }
+        android.util.Log.i("MultiBoxSync", "Barrier seq=" + activeBarrierSeq
+                + " ALL READY (" + barrierReadySlaves.size() + " slaves); releasing GO in " + (GO_LEAD_NS / 1_000_000L) + "ms");
+        releaseMasterBarrierLocked();
+    }
+
+    private void releaseMasterBarrierLocked() {
+        main.removeCallbacks(barrierTimeoutTask);
+        masterStartAnchorNs = System.nanoTime() + GO_LEAD_NS;
+        main.post(this::sendMasterHeartbeat);
+        main.postDelayed(this::sendMasterHeartbeat, 15L);
+        main.postDelayed(this::sendMasterHeartbeat, 35L);
     }
 
     @Override public long localStartAnchorNs() {
@@ -227,8 +347,16 @@ final class MultiBoxSync implements AutoCloseable, SyncMediaCodecPlayer.ClockPro
     private void applyRoleLocked() {
         main.removeCallbacks(masterTick);
         main.removeCallbacks(slavePingTick);
+        main.removeCallbacks(barrierTimeoutTask);
+        main.removeCallbacks(slaveReadyRetryTask);
         samples.clear();
         slaves.clear();
+        barrierReadySlaves.clear();
+        masterLocalReady = false;
+        activeBarrierSeq = 0L;
+        activeBarrierIdx = -1;
+        slaveReadySeq = -1L;
+        lastSlaveAppliedBarrierSeq = -1L;
         masterIp = "";
         clockSynced = false;
         clockOffsetNs = 0L;
@@ -328,6 +456,23 @@ final class MultiBoxSync implements AutoCloseable, SyncMediaCodecPlayer.ClockPro
             return;
         }
 
+        if ("master".equals(cfg.role) && "ready".equals(type)) {
+            String sid = str(msg, "sid");
+            long bseq = msg.has("bseq") ? msg.get("bseq").getAsLong() : -1L;
+            if (sid.isEmpty() || sid.equals(nodeId)) return;
+            synchronized (lock) {
+                SlaveRecord rec = slaves.get(sid);
+                if (rec == null) { rec = new SlaveRecord(sid); slaves.put(sid, rec); }
+                rec.ip = fromIp;
+                rec.lastSeenMs = rxMs;
+                if (bseq == activeBarrierSeq && masterStartAnchorNs == Long.MIN_VALUE) {
+                    barrierReadySlaves.add(sid);
+                    tryReleaseMasterBarrierLocked();
+                }
+            }
+            return;
+        }
+
         if ("slave".equals(cfg.role) && "pong".equals(type)) {
             String mid = str(msg, "mid");
             if (mid.isEmpty() || mid.equals(nodeId)) return;
@@ -341,7 +486,7 @@ final class MultiBoxSync implements AutoCloseable, SyncMediaCodecPlayer.ClockPro
                 masterIp = fromIp;
                 masterLastSeenMs = rxMs;
                 samples.add(new ClockSample(rttNs, offsetNs));
-                while (samples.size() > 8) samples.remove(0);
+                while (samples.size() > 16) samples.remove(0);
                 ClockSample best = samples.get(0);
                 for (ClockSample cs : samples) if (cs.rttNs < best.rttNs) best = cs;
                 clockOffsetNs = best.offsetNs;
@@ -359,6 +504,7 @@ final class MultiBoxSync implements AutoCloseable, SyncMediaCodecPlayer.ClockPro
             final String phase = str(msg, "ph");
             final long pos = msg.has("pos") ? msg.get("pos").getAsLong() : 0L;
             final long anc = msg.has("anc") ? msg.get("anc").getAsLong() : Long.MIN_VALUE;
+            final long bseq = msg.has("bseq") ? msg.get("bseq").getAsLong() : 0L;
             final boolean blank = msg.has("blk") && msg.get("blk").getAsBoolean();
             boolean needImmediatePing;
             synchronized (lock) {
@@ -370,14 +516,21 @@ final class MultiBoxSync implements AutoCloseable, SyncMediaCodecPlayer.ClockPro
                 needImmediatePing = !clockSynced || masterReappeared || !fromIp.equals(masterIp);
                 masterIp = fromIp;
                 masterLastSeenMs = rxMs;
+                if (bseq > 0) {
+                    activeBarrierSeq = bseq;
+                    activeBarrierIdx = idx;
+                }
                 masterStartAnchorNs = anc;
+                if (anc != Long.MIN_VALUE) {
+                    main.removeCallbacks(slaveReadyRetryTask);
+                }
             }
             if (needImmediatePing) sendSlavePing();
-            main.post(() -> applyMasterHeartbeat(idx, phase, pos, blank));
+            main.post(() -> applyMasterHeartbeat(idx, phase, pos, blank, bseq));
         }
     }
 
-    private void applyMasterHeartbeat(int masterIdx, String masterPhase, long masterPos, boolean masterBlank) {
+    private void applyMasterHeartbeat(int masterIdx, String masterPhase, long masterPos, boolean masterBlank, long barrierSeq) {
         if (closed || !"slave".equals(config.role)) return;
         PlaybackController.Snapshot snap = host.snapshot();
         if (snap == null) return;
@@ -395,9 +548,11 @@ final class MultiBoxSync implements AutoCloseable, SyncMediaCodecPlayer.ClockPro
 
         long now = SystemClock.elapsedRealtime();
         int localIdx = host.currentPlaylistIndex();
-        if (localIdx != masterIdx) {
-            if (pendingTargetIndex != masterIdx || now - lastIndexSwitchAtMs > 2500L) {
+        boolean newBarrier = barrierSeq > 0 && barrierSeq != lastSlaveAppliedBarrierSeq;
+        if (localIdx != masterIdx || newBarrier) {
+            if (newBarrier || pendingTargetIndex != masterIdx || now - lastIndexSwitchAtMs > 2500L) {
                 if (host.syncPlayIndex(masterIdx)) {
+                    lastSlaveAppliedBarrierSeq = barrierSeq;
                     pendingTargetIndex = masterIdx;
                     lastIndexSwitchAtMs = now;
                 }
@@ -436,20 +591,35 @@ final class MultiBoxSync implements AutoCloseable, SyncMediaCodecPlayer.ClockPro
     private void sendMasterHeartbeat() {
         PlaybackController.Snapshot snap = host.snapshot();
         if (snap == null) return;
-        if (snap.phase == PlaybackController.Phase.PLAYING && masterStartAnchorNs == Long.MIN_VALUE) {
-            masterStartAnchorNs = System.nanoTime() - snap.positionMs * 1_000_000L;
-        }
         JsonObject hb = new JsonObject();
         hb.addProperty("t", "hb");
         hb.addProperty("g", config.groupId);
         hb.addProperty("mid", nodeId);
         hb.addProperty("seq", ++txSeq);
+        hb.addProperty("bseq", activeBarrierSeq);
         hb.addProperty("idx", host.currentPlaylistIndex());
         hb.addProperty("ph", snap.phase.name().toLowerCase(java.util.Locale.ROOT));
         hb.addProperty("pos", snap.positionMs);
+        hb.addProperty("dur", snap.durationMs);
+        hb.addProperty("mk", snap.mediaKind != null ? snap.mediaKind : "");
         hb.addProperty("anc", masterStartAnchorNs);
         hb.addProperty("blk", snap.blank);
         sendBroadcast(hb);
+    }
+
+    private void sendSlaveReady(long bseq, int idx) {
+        String target;
+        synchronized (lock) {
+            target = !config.masterHost.isEmpty() ? config.masterHost : masterIp;
+        }
+        if (target == null || target.isEmpty()) return;
+        JsonObject ready = new JsonObject();
+        ready.addProperty("t", "ready");
+        ready.addProperty("g", config.groupId);
+        ready.addProperty("sid", nodeId);
+        ready.addProperty("bseq", bseq);
+        ready.addProperty("idx", idx);
+        sendUnicast(ready, target, SYNC_PORT);
     }
 
     private void sendSlavePing() {
@@ -548,6 +718,8 @@ final class MultiBoxSync implements AutoCloseable, SyncMediaCodecPlayer.ClockPro
         synchronized (lock) {
             main.removeCallbacks(masterTick);
             main.removeCallbacks(slavePingTick);
+            main.removeCallbacks(barrierTimeoutTask);
+            main.removeCallbacks(slaveReadyRetryTask);
             stopSocketLocked();
         }
         txIo.shutdownNow();

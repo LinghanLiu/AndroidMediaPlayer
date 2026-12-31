@@ -892,16 +892,18 @@ final class ProjectionGlView extends GLSurfaceView {
 
             boolean drawVideo = useVideo && videoFrameLatched && !suppressed && !ndiPlaceholderActive && !stillModeActive;
             boolean hasContent = drawVideo || hasStillTexture;
-            boolean useScalable = "scalable".equals(cfg.mode) && hasScalableLut;
-            boolean useUserMask = hasUserMask && cfg.maskLoaded;
-            boolean hasAnyBlend = cfg.blendLeft > 0.001f || cfg.blendRight > 0.001f
-                    || cfg.blendTop > 0.001f || cfg.blendBottom > 0.001f || cfg.blackLevel > 0.001f;
-            boolean hasColorAdjust = Math.abs(cfg.brightness) > 0.001f || Math.abs(cfg.contrast - 1f) > 0.001f
+            boolean warpActive = cfg.enabled;
+            boolean useScalable = warpActive && "scalable".equals(cfg.mode) && hasScalableLut;
+            boolean useUserMask = warpActive && hasUserMask && cfg.maskLoaded;
+            boolean hasAnyBlend = warpActive && (cfg.blendLeft > 0.001f || cfg.blendRight > 0.001f
+                    || cfg.blendTop > 0.001f || cfg.blendBottom > 0.001f || cfg.blackLevel > 0.001f);
+            boolean hasColorAdjust = warpActive && (Math.abs(cfg.brightness) > 0.001f || Math.abs(cfg.contrast - 1f) > 0.001f
                     || Math.abs(cfg.gainR - 1f) > 0.001f || Math.abs(cfg.gainG - 1f) > 0.001f || Math.abs(cfg.gainB - 1f) > 0.001f
-                    || cfg.minR > 0.001f || cfg.minG > 0.001f || cfg.minB > 0.001f;
-            boolean passthroughPath = drawVideo && hasContent && !cfg.testPattern && !useScalable && !useUserMask
+                    || cfg.minR > 0.001f || cfg.minG > 0.001f || cfg.minB > 0.001f);
+            boolean showTestPat = warpActive && cfg.testPattern;
+            boolean passthroughPath = drawVideo && hasContent && !showTestPat && !useScalable && !useUserMask
                     && !hasAnyBlend && !hasColorAdjust && locOesPass != null && locOesPass.prog != 0;
-            boolean fastVideoPath = !passthroughPath && drawVideo && hasContent && !cfg.testPattern && !useScalable && !useUserMask
+            boolean fastVideoPath = !passthroughPath && drawVideo && hasContent && !showTestPat && !useScalable && !useUserMask
                     && locOesFast != null && locOesFast.prog != 0;
             ProgramLocs loc = passthroughPath ? locOesPass : (fastVideoPath ? locOesFast : (drawVideo ? locOes : loc2d));
             if (loc == null || loc.prog == 0 || vertexBuffer == null || indexBuffer == null) return;
@@ -914,7 +916,14 @@ final class ProjectionGlView extends GLSurfaceView {
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex2d);
             }
             GLES20.glUniform1i(loc.uTex, 0);
-            double canvasAspect = surfaceH > 0 ? ((double) surfaceW / surfaceH) : (16.0 / 9.0);
+            double canvasAspect;
+            if (cfg.canvasTotalW > 0 && cfg.canvasTotalH > 0) {
+                canvasAspect = (double) cfg.canvasTotalW / cfg.canvasTotalH;
+            } else if (cfg.screenRotation == 90 || cfg.screenRotation == 270) {
+                canvasAspect = surfaceW > 0 ? ((double) surfaceH / surfaceW) : (9.0 / 16.0);
+            } else {
+                canvasAspect = surfaceH > 0 ? ((double) surfaceW / surfaceH) : (16.0 / 9.0);
+            }
             float[] texMat;
             if (drawVideo) {
                 int rotDeg = videoRotationDegrees;
@@ -954,11 +963,15 @@ final class ProjectionGlView extends GLSurfaceView {
             GLES20.glUniformMatrix4fv(loc.uSt, 1, false, texMat, 0);
 
             if (!passthroughPath) {
-                GLES20.glUniform4f(loc.uEdges, cfg.blendLeft, cfg.blendRight, cfg.blendTop, cfg.blendBottom);
-                GLES20.glUniform2f(loc.uParams, cfg.blendGamma, cfg.blackLevel);
-                GLES20.glUniform2f(loc.uBC, cfg.brightness, cfg.contrast);
-                GLES20.glUniform3f(loc.uGain, cfg.gainR, cfg.gainG, cfg.gainB);
-                GLES20.glUniform3f(loc.uMin, cfg.minR, cfg.minG, cfg.minB);
+                GLES20.glUniform4f(loc.uEdges,
+                        warpActive ? cfg.blendLeft : 0f,
+                        warpActive ? cfg.blendRight : 0f,
+                        warpActive ? cfg.blendTop : 0f,
+                        warpActive ? cfg.blendBottom : 0f);
+                GLES20.glUniform2f(loc.uParams, cfg.blendGamma, warpActive ? cfg.blackLevel : 0f);
+                GLES20.glUniform2f(loc.uBC, warpActive ? cfg.brightness : 0f, warpActive ? cfg.contrast : 1f);
+                GLES20.glUniform3f(loc.uGain, warpActive ? cfg.gainR : 1f, warpActive ? cfg.gainG : 1f, warpActive ? cfg.gainB : 1f);
+                GLES20.glUniform3f(loc.uMin, warpActive ? cfg.minR : 0f, warpActive ? cfg.minG : 0f, warpActive ? cfg.minB : 0f);
             }
 
             if (fastVideoPath) {
@@ -980,7 +993,7 @@ final class ProjectionGlView extends GLSurfaceView {
                 GLES20.glUniform1i(loc.uUserMask, 4);
                 GLES20.glUniform1f(loc.uUseSc, useScalable ? 1f : 0f);
                 GLES20.glUniform1f(loc.uHasUM, useUserMask ? 1f : 0f);
-                GLES20.glUniform1f(loc.uTP, cfg.testPattern ? 1f : 0f);
+                GLES20.glUniform1f(loc.uTP, showTestPat ? 1f : 0f);
                 GLES20.glUniform1f(loc.uHas, hasContent ? 1f : 0f);
             }
 
@@ -1128,25 +1141,41 @@ final class ProjectionGlView extends GLSurfaceView {
                 cachedMeshData = new float[vCount * 6];
             }
             float[] data = cachedMeshData;
-            int gc = Math.max(2, cfg.gridCols);
-            int gr = Math.max(2, cfg.gridRows);
-            boolean useCurve = "curve".equals(cfg.warpType);
-            float[] pts = (cfg.points != null && cfg.points.length == gc * gr * 2)
+            boolean flatIdentity = !cfg.enabled;
+            int gc = flatIdentity ? 2 : Math.max(2, cfg.gridCols);
+            int gr = flatIdentity ? 2 : Math.max(2, cfg.gridRows);
+            boolean useCurve = !flatIdentity && "curve".equals(cfg.warpType);
+            float[] pts = (!flatIdentity && cfg.points != null && cfg.points.length == gc * gr * 2)
                     ? cfg.points : ProjectionConfig.defaultGridPoints(gc, gr);
             ensureBasisWeights(gc, gr, useCurve);
+            int rot = cfg.screenRotation;
 
             int off = 0;
             for (int r = 0; r <= rows; r++) {
                 float v = r / (float) rows;
-                float texY = cfg.cropTop + v * (cfg.cropBottom - cfg.cropTop);
-                float glTexY = 1f - texY;
                 int rb = r * 4;
                 int r0 = basisRowIdx[rb], r1 = basisRowIdx[rb + 1], r2 = basisRowIdx[rb + 2], r3 = basisRowIdx[rb + 3];
                 float wr0 = basisRowW[rb], wr1 = basisRowW[rb + 1], wr2 = basisRowW[rb + 2], wr3 = basisRowW[rb + 3];
 
                 for (int c = 0; c <= cols; c++) {
                     float u = c / (float) cols;
-                    float texX = cfg.cropLeft + u * (cfg.cropRight - cfg.cropLeft);
+                    float ru, rv;
+                    if (rot == 90) {
+                        ru = v;
+                        rv = 1f - u;
+                    } else if (rot == 180) {
+                        ru = 1f - u;
+                        rv = 1f - v;
+                    } else if (rot == 270) {
+                        ru = 1f - v;
+                        rv = u;
+                    } else {
+                        ru = u;
+                        rv = v;
+                    }
+                    float texX = cfg.cropLeft + ru * (cfg.cropRight - cfg.cropLeft);
+                    float texY = cfg.cropTop + rv * (cfg.cropBottom - cfg.cropTop);
+                    float glTexY = 1f - texY;
                     int cb = c * 4;
                     int c0 = basisColIdx[cb], c1 = basisColIdx[cb + 1], c2 = basisColIdx[cb + 2], c3 = basisColIdx[cb + 3];
                     float wc0 = basisColW[cb], wc1 = basisColW[cb + 1], wc2 = basisColW[cb + 2], wc3 = basisColW[cb + 3];

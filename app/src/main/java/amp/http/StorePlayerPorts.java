@@ -58,6 +58,12 @@ public final class StorePlayerPorts implements Routes.Ports {
         default JsonObject clusterScan() throws Routes.Failure {
             throw new Routes.Failure(501, "cluster_unavailable", "LAN discovery is unavailable.");
         }
+        default JsonObject clusterSyncAll(JsonObject req) throws Routes.Failure {
+            throw new Routes.Failure(501, "cluster_unavailable", "Cluster sync is unavailable.");
+        }
+        default JsonObject clusterPushMedia(String host, String filename, String kind, long length, InputStream body) throws IOException, Routes.Failure {
+            throw new Routes.Failure(501, "cluster_unavailable", "Cluster media push is unavailable.");
+        }
         default JsonObject networkStatus() throws Routes.Failure {
             throw new Routes.Failure(501, "network_unavailable", "Network manager is unavailable.");
         }
@@ -160,6 +166,10 @@ public final class StorePlayerPorts implements Routes.Ports {
     @Override public JsonObject castStop() throws Routes.Failure { return player.castStop(); }
     @Override public JsonObject clusterDevices() throws Routes.Failure { return player.clusterDevices(); }
     @Override public JsonObject clusterScan() throws Routes.Failure { return player.clusterScan(); }
+    @Override public JsonObject clusterSyncAll(JsonObject req) throws Routes.Failure { return player.clusterSyncAll(req); }
+    @Override public JsonObject clusterPushMedia(String host, String filename, String kind, long length, InputStream body) throws IOException, Routes.Failure {
+        return player.clusterPushMedia(host, filename, kind, length, body);
+    }
     @Override public JsonObject networkStatus() throws Routes.Failure { return player.networkStatus(); }
     @Override public JsonObject networkUpdateAp(Boolean enabled, Boolean autoEnabled, String ssid, String password) throws Routes.Failure {
         return player.networkUpdateAp(enabled, autoEnabled, ssid, password);
@@ -406,9 +416,14 @@ public final class StorePlayerPorts implements Routes.Ports {
     @Override public Routes.PlayerSettings replacePlayerSettings(long expected,String repeatMode,Map<String,String> next,
                                                                    Integer imageDurationMs,String displayMode,Integer transitionDurationMs,
                                                                    Boolean autoPlay) throws Routes.Failure {
+        return replacePlayerSettings(expected,repeatMode,next,imageDurationMs,displayMode,transitionDurationMs,autoPlay,null,null);
+    }
+    @Override public Routes.PlayerSettings replacePlayerSettings(long expected,String repeatMode,Map<String,String> next,
+                                                                   Integer imageDurationMs,String displayMode,Integer transitionDurationMs,
+                                                                   Boolean autoPlay,Integer welcomeDurationMs,Integer ndiDurationMs) throws Routes.Failure {
         try {
             DevicePlayerSettingsStore.Snapshot persisted=store.savePlayerSettings(expected,MediaPlaylistStore.parseMode(repeatMode),next,imageDurationMs,
-                    displayMode==null?null:DevicePlayerSettingsStore.parseDisplayMode(displayMode),transitionDurationMs,autoPlay);
+                    displayMode==null?null:DevicePlayerSettingsStore.parseDisplayMode(displayMode),transitionDurationMs,autoPlay,welcomeDurationMs,ndiDurationMs);
             notifyConfigurationChanged();
             return convertSettings(persisted);
         } catch(MediaPlaylistStore.VersionConflictException e){throw conflict("Player settings");}
@@ -422,7 +437,7 @@ public final class StorePlayerPorts implements Routes.Ports {
     }
     private static Routes.PlayerSettings convertSettings(DevicePlayerSettingsStore.Snapshot s) {
         return new Routes.PlayerSettings(s.settingsVersion,MediaPlaylistStore.modeName(s.repeatMode),s.customNext,s.imageDurationMs,
-                DevicePlayerSettingsStore.displayModeName(s.displayMode),s.transitionDurationMs,s.autoPlay);
+                DevicePlayerSettingsStore.displayModeName(s.displayMode),s.transitionDurationMs,s.autoPlay,s.welcomeDurationMs,s.ndiDurationMs);
     }
     private Map<String,MediaPlaylistStore.MediaRecord> records() throws IOException {
         Map<String,MediaPlaylistStore.MediaRecord> output=new HashMap<>();

@@ -1,8 +1,8 @@
 # 智播系统（AndroidMediaPlayer）项目交接文档
 
 > **用途**：供后续新对话 / 新协作者快速接手本项目。阅读本文档即可掌握硬件环境、构建部署方式、代码架构、近期进度、已踩过的坑与下一步工作重心。  
-> **最后更新**：2026-12-30  
-> **当前分支**：`codex/v40-simple-http`（已同步推送至 `origin/codex/v40-simple-http`）
+> **最后更新**：2026-12-31  
+> **当前分支**：`feat/frame-sync-split-blending`（基线 `main = 2c1c542`，已完成阶段 1–4 全部核心开发与真机验证）
 
 ---
 
@@ -153,8 +153,18 @@ RGA2 写入 `ProjectionGlView` Surface 时调用了 `ANativeWindow_lock`（绑�
 - **10-bit 色彩偏淡已彻底解决**：通过反汇编 `/vendor/lib64/librga.so` 的 `NormalRgaSetBitbltMode` 并结合内核 `/sys/kernel/debug/rkrga/debug` 日志确认，`yuv2rgb_mode` 正确偏移为 **`274`**（原 `304` 实为 `alpha_rop_mode`，导致 RGA2 实际以 `yuv2rgb_mode = 0` 运行）。改为 `offset 274 = 3` 后，`rga2_reg` 确认 `yuv2rgb mode is 3`，3 个 10-bit 测试视频均恢复纯正饱和色彩，且 `test_hevc_10bit_60fps.mp4` 稳定 60fps 硬解。
 - **HEVC 4:4:4 (`profile=4`) 黑屏已解决**：RK3528 `rkvdec` 硬件不支持 HEVC RExt 4:4:4，`PlaybackController.selectCodecForSurface` 对 `profile == 4` 返回 `null` 交由 FFmpeg 软解，`test_hevc_444_8bit.mp4` 和 `test_hevc_444_10bit.mp4` 均正常出画面且色彩准确。
 
-### 后续核心主线（用户已明确）
-- **多机视频同步 (`MultiBoxSync.java` / `SyncMediaCodecPlayer.java`) + 投影融合 (`ProjectionGlView.java` / `ClusterProjectionChannel.java`)**。
+### 后续核心主线（`feat/frame-sync-split-blending` 已完成 4 阶段基础落地）
+1. **阶段 1 · 帧级同步核心 + PC 联调模拟器**：
+   - `MultiBoxSync.java`：两阶段首帧同步栅栏（`PREPARE` → `READY` → `GO @ Epoch`，180ms 未来 VSync 锚点 + 3 连发广播 + 1200ms 兜底）、16 样本最小 RTT 滤波（500ms ping）、心跳携带实时 `dur` 与 `mk`。
+   - `SyncMediaCodecPlayer.java` & `PlaybackController.java`：Frame 0 解码挂起等待栅栏、确定帧周期 `exactCycleUs` 无错帧循环、仅 Master 出声（Slave 静音）、内置 10-bit HEVC RGA2 桥接与全模式 Surface 重置（彻底修复关闭融合后 10-bit 切 H.264 退软解 `-22` 问题）、图片/欢迎词混排同步栅栏与倒计时；新增欢迎词与 NDI 时长配置（默认 `-1` 无限）。
+   - `tools/pc_sync_sim.py` + `test_media/test_sync_frame_counter_30fps_10s.mp4`：PC 可视化同步从机模拟器（实测有线 RTT ~2ms，GO 提前量 ~172ms）。
+2. **阶段 2 · 全场景 4 朝向旋转 + 统一拼接/融合拓扑**：
+   - `ProjectionConfig.java` / `ProjectionGlView.java` / `PlayerActivity.java`：单机/无融合拼接/投影融合统一支持 `0°/90°/180°/270°` 旋转（`needsGlPipeline()` 自动路由平面 GPU 管线）。
+   - `V1PlaybackPorts.java` & Web 后台：支持无融合拼接屏（场景 1）与投影融合（场景 2）切换、每条横向/纵向接缝独立调节重叠区（`px` / `%` 切换）及每屏独立旋转，像素级自动计算总分辨率、裁切框与融合带。
+3. **阶段 3 · Master 单点分发（零 OOM 流式传输 + 列表同步）**：
+   - `ClusterProjectionChannel.java` / `V1PlaybackPorts.java` / `Routes.java`：新增 TCP `48903` 64-bit 流式媒体传输协议（`MEDIA_PUT_STREAM`）、`MEDIA_LIST`（SHA-256 秒传去重）与 `PLAYLIST_SYNC`，提供 `POST /api/v1/cluster/sync-all`（Web 后台“一键同步素材与列表到从机”）及 `POST /api/v1/cluster/push-media` 定向推片接口。
+4. **阶段 4 · PC 浏览器端智能探测与 WebCodecs 硬件切片转码**：
+   - `app/src/main/assets/media-slicer.js`：零外部依赖（离线局域网可用），上传前自动探测分辨率与编码；≤ 4K 硬解片源免转码免分割直接分发 + GPU 裁切，超 4K/不兼容片源自动调用浏览器 `VideoEncoder` 硬件加速按各屏拓扑区域（含独立重叠区与旋转）切片封装标准 MP4 并定向推送至各台盒子。
 
 ---
 

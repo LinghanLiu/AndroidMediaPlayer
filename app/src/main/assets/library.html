@@ -6,6 +6,7 @@
 <meta name="referrer" content="no-referrer">
 <title>智播系统 · 列表与素材</title>
 <link rel="stylesheet" href="/assets/control.css">
+<script defer src="/assets/media-slicer.js"></script>
 <script defer src="/assets/control.js"></script>
 </head>
 <body>
@@ -169,10 +170,33 @@
                 </div>
               </div>
               <div class="field">
+                <label for="welcomeDuration">欢迎词停留</label>
+                <div class="suffix-wrap">
+                  <input id="welcomeDuration" type="number" min="-1" max="600" step="0.5" inputmode="decimal" placeholder="-1(无限)" title="-1 表示无限时长，或填 0.25–600 秒" disabled>
+                  <span aria-hidden="true">秒</span>
+                </div>
+              </div>
+              <div class="field">
+                <label for="ndiDuration">NDI 停留</label>
+                <div class="suffix-wrap">
+                  <input id="ndiDuration" type="number" min="-1" max="600" step="0.5" inputmode="decimal" placeholder="-1(无限)" title="-1 表示无限时长，或填 0.25–600 秒" disabled>
+                  <span aria-hidden="true">秒</span>
+                </div>
+              </div>
+              <div class="field">
                 <label for="displayMode">显示比例</label>
                 <select id="displayMode" disabled>
                   <option value="window" selected>窗口比例</option>
                   <option value="source">资源比例</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="screenRotation">屏幕旋转</label>
+                <select id="screenRotation">
+                  <option value="0" selected>0°（默认横屏）</option>
+                  <option value="90">90°（顺时针竖屏）</option>
+                  <option value="180">180°（倒置横屏）</option>
+                  <option value="270">270°（逆时针竖屏）</option>
                 </select>
               </div>
               <div class="field">
@@ -211,6 +235,9 @@
             <div id="syncSection" class="sync-status-wrap">
               <p id="syncDetail" class="sync-detail muted"></p>
               <ul id="syncPeers" class="sync-peers" hidden></ul>
+              <div class="btn-row" style="margin-top:6px;">
+                <button id="syncClusterMediaBtn" class="ghost small" type="button">一键同步素材与列表到从机</button>
+              </div>
               <p id="syncMessage" class="feedback" role="status" aria-live="polite"></p>
             </div>
           </div>
@@ -264,6 +291,10 @@
         </label>
         <input type="file" id="file" class="sr" multiple aria-describedby="uploadHint">
       </form>
+      <label class="switch" style="margin-top:8px;display:flex;align-items:center;gap:8px;font-size:12.5px;">
+        <input type="checkbox" id="smartWallSliceCheck" checked>
+        <span>大屏智能检测：超 4K 视频自动在 PC 端按拼接/融合区域硬件切片分发（4K 内免转码直发）</span>
+      </label>
       <progress id="uploadProgress" hidden max="100" aria-label="当前文件上传进度"></progress>
       <p id="mediaMessage" class="feedback" role="status" aria-live="polite"></p>
       <ul id="uploadResults" class="upload-results" aria-label="本批上传结果" hidden></ul>

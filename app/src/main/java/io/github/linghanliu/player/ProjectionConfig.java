@@ -16,6 +16,7 @@ import java.nio.file.Files;
  */
 final class ProjectionConfig {
     boolean enabled = false;
+    int screenRotation = 0;      // 0, 90, 180, 270 degrees (applies to standalone, stitched wall, and projection)
     boolean testPattern = false;
     String patternType = "grid"; // "grid" | "white" | "bars" | "video_grid"
     int selectedPoint = -1;      // active control point index highlighted on projected wall
@@ -164,9 +165,24 @@ final class ProjectionConfig {
         return next;
     }
 
+    /** True whenever GL pipeline is required: projection warp/blend, screen rotation, or multi-screen UV crop. */
+    boolean needsGlPipeline() {
+        return enabled
+                || screenRotation != 0
+                || cropLeft > 0.0005f || cropTop > 0.0005f
+                || cropRight < 0.9995f || cropBottom < 0.9995f;
+    }
+
+    static int normalizeRotation(int deg) {
+        int r = ((deg % 360) + 360) % 360;
+        if (r == 90 || r == 180 || r == 270) return r;
+        return 0;
+    }
+
     ProjectionConfig copy() {
         ProjectionConfig c = new ProjectionConfig();
         c.enabled = enabled;
+        c.screenRotation = screenRotation;
         c.testPattern = testPattern;
         c.patternType = patternType;
         c.selectedPoint = selectedPoint;
@@ -209,6 +225,7 @@ final class ProjectionConfig {
     JsonObject toJson() {
         JsonObject o = new JsonObject();
         o.addProperty("enabled", enabled);
+        o.addProperty("screenRotation", screenRotation);
         o.addProperty("testPattern", testPattern);
         o.addProperty("patternType", patternType != null ? patternType : "grid");
         o.addProperty("selectedPoint", selectedPoint);
@@ -255,6 +272,7 @@ final class ProjectionConfig {
     void applyPatch(JsonObject o) {
         if (o == null) return;
         if (hasPrim(o, "enabled")) enabled = o.get("enabled").getAsBoolean();
+        if (hasPrim(o, "screenRotation")) screenRotation = normalizeRotation(o.get("screenRotation").getAsInt());
         if (hasPrim(o, "testPattern")) testPattern = o.get("testPattern").getAsBoolean();
         if (hasPrim(o, "patternType")) {
             String pt = o.get("patternType").getAsString().trim();

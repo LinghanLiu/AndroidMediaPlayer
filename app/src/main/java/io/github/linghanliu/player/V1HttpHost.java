@@ -413,6 +413,7 @@ final class V1HttpHost implements AutoCloseable {
             case "/playlist": file="playlist.html"; mime="text/html; charset=UTF-8"; break;
             case "/library": file="library.html"; mime="text/html; charset=UTF-8"; break;
             case "/assets/control.js": file="control.js"; mime="text/javascript; charset=UTF-8"; break;
+            case "/assets/media-slicer.js": file="media-slicer.js"; mime="text/javascript; charset=UTF-8"; break;
             case "/assets/control.css": file="control.css"; mime="text/css; charset=UTF-8"; break;
             default: return null;
         }

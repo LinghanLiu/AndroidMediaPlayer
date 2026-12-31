@@ -102,6 +102,11 @@ public final class Routes {
         PlayerSettings playerSettings() throws Failure;
         default PlayerSettings replacePlayerSettings(long expectedRevision, String repeatMode, Map<String,String> customNext,
                                              Integer imageDurationMs, String displayMode, Integer transitionDurationMs,
+                                             Boolean autoPlay, Integer welcomeDurationMs, Integer ndiDurationMs) throws Failure {
+            return replacePlayerSettings(expectedRevision, repeatMode, customNext, imageDurationMs, displayMode, transitionDurationMs, autoPlay);
+        }
+        default PlayerSettings replacePlayerSettings(long expectedRevision, String repeatMode, Map<String,String> customNext,
+                                             Integer imageDurationMs, String displayMode, Integer transitionDurationMs,
                                              Boolean autoPlay) throws Failure {
             return replacePlayerSettings(expectedRevision, repeatMode, customNext, imageDurationMs, displayMode, transitionDurationMs);
         }
@@ -163,6 +168,12 @@ public final class Routes {
         }
         default JsonObject clusterScan() throws Failure {
             throw new Failure(501, "cluster_unavailable", "LAN discovery is unavailable.");
+        }
+        default JsonObject clusterSyncAll(JsonObject req) throws Failure {
+            throw new Failure(501, "cluster_unavailable", "Cluster sync is unavailable.");
+        }
+        default JsonObject clusterPushMedia(String host, String filename, String kind, long length, InputStream body) throws IOException, Failure {
+            throw new Failure(501, "cluster_unavailable", "Cluster media push is unavailable.");
         }
         default JsonObject networkStatus() throws Failure {
             throw new Failure(501, "network_unavailable", "Network manager is unavailable.");
@@ -397,7 +408,7 @@ public final class Routes {
         public final long revision;
         public final String repeatMode, displayMode;
         public final Map<String,String> customNext;
-        public final int imageDurationMs,transitionDurationMs;
+        public final int imageDurationMs,transitionDurationMs,welcomeDurationMs,ndiDurationMs;
         public final boolean autoPlay;
         public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext) {
             this(revision,repeatMode,customNext,IMAGE_DURATION_DEFAULT_MS);
@@ -412,13 +423,22 @@ public final class Routes {
             this(revision,repeatMode,customNext,imageDurationMs,displayMode,transitionDurationMs,DevicePlayerSettingsStore.DEFAULT_AUTO_PLAY);
         }
         public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext,int imageDurationMs,String displayMode,int transitionDurationMs,boolean autoPlay) {
+            this(revision,repeatMode,customNext,imageDurationMs,displayMode,transitionDurationMs,autoPlay,DevicePlayerSettingsStore.DEFAULT_WELCOME_DURATION_MS,DevicePlayerSettingsStore.DEFAULT_NDI_DURATION_MS);
+        }
+        public PlayerSettings(long revision,String repeatMode,Map<String,String> customNext,int imageDurationMs,String displayMode,int transitionDurationMs,boolean autoPlay,int welcomeDurationMs,int ndiDurationMs) {
             if(!DevicePlayerSettingsStore.validTransitionDuration(transitionDurationMs)) throw new IllegalArgumentException("invalid transition duration");
             this.transitionDurationMs=transitionDurationMs;
             this.autoPlay=autoPlay;
             if(imageDurationMs<IMAGE_DURATION_MIN_MS || imageDurationMs>IMAGE_DURATION_MAX_MS)
                 throw new IllegalArgumentException("invalid image duration");
+            if(!DevicePlayerSettingsStore.validOptionalDuration(welcomeDurationMs))
+                throw new IllegalArgumentException("invalid welcome duration");
+            if(!DevicePlayerSettingsStore.validOptionalDuration(ndiDurationMs))
+                throw new IllegalArgumentException("invalid ndi duration");
             if(!DISPLAY_MODES.contains(displayMode)) throw new IllegalArgumentException("invalid display mode");
-            this.revision=revision;this.repeatMode=repeatMode;this.imageDurationMs=imageDurationMs;this.displayMode=displayMode;
+            this.revision=revision;this.repeatMode=repeatMode;this.imageDurationMs=imageDurationMs;
+            this.welcomeDurationMs=welcomeDurationMs;this.ndiDurationMs=ndiDurationMs;
+            this.displayMode=displayMode;
             this.customNext=Collections.unmodifiableMap(new LinkedHashMap<>(customNext));
         }
     }
@@ -568,6 +588,12 @@ public final class Routes {
             case "/cluster/scan":
                 if(!"POST".equals(r.method)) return method("POST");
                 return json(200, ports.clusterScan());
+            case "/cluster/sync-all":
+                if(!"POST".equals(r.method)) return method("POST");
+                return json(200, ports.clusterSyncAll(r.contentLength > 0 ? readObject(r, 64 * 1024) : new JsonObject()));
+            case "/cluster/push-media":
+                if(!"POST".equals(r.method)) return method("POST");
+                return clusterPushMediaPost(r);
             case "/network/status":
                 if(!"GET".equals(r.method)) return method("GET");
                 return json(200, ports.networkStatus());
@@ -966,6 +992,18 @@ public final class Routes {
         return null;
     }
 
+    private Response clusterPushMediaPost(Request r) throws Failure, IOException {
+        if (r.contentLength <= 0 || r.contentLength > cfg.maxUploadBytes) {
+            throw fail(413, "upload_too_large", "Media push size is missing or exceeds limit.");
+        }
+        String host = queryParam(r.query, "host");
+        String name = queryParam(r.query, "name");
+        String kind = queryParam(r.query, "kind");
+        if (name == null || name.trim().isEmpty()) name = "slice.mp4";
+        if (kind == null || kind.trim().isEmpty()) kind = "video";
+        return json(200, ports.clusterPushMedia(host, name, kind, r.contentLength, r.body));
+    }
+
     private Response projectionScalablePost(Request r) throws Failure, IOException {
         if (r.contentLength <= 0) throw bad("请上传非空的融合配置文件。");
         if (r.contentLength > 160L * 1024L * 1024L) throw fail(413, "too_large", "融合配置文件过大（上限 160 MB）。");
@@ -1064,10 +1102,11 @@ public final class Routes {
         long revision=match(r,"player settings");
         JsonObject input=readObject(r);
         boolean durationProvided=input.has("imageDurationMs"), displayProvided=input.has("displayMode"),
-                transitionProvided=input.has("transitionDurationMs"), autoPlayProvided=input.has("autoPlay");
-        if(input.size()!=(2+(durationProvided?1:0)+(displayProvided?1:0)+(transitionProvided?1:0)+(autoPlayProvided?1:0))
+                transitionProvided=input.has("transitionDurationMs"), autoPlayProvided=input.has("autoPlay"),
+                welcomeDurationProvided=input.has("welcomeDurationMs"), ndiDurationProvided=input.has("ndiDurationMs");
+        if(input.size()!=(2+(durationProvided?1:0)+(displayProvided?1:0)+(transitionProvided?1:0)+(autoPlayProvided?1:0)+(welcomeDurationProvided?1:0)+(ndiDurationProvided?1:0))
                 || !input.has("repeatMode") || !input.has("customNext"))
-            throw bad("Player settings require repeatMode and customNext; imageDurationMs, displayMode, transitionDurationMs and autoPlay are optional.");
+            throw bad("Player settings require repeatMode and customNext; imageDurationMs, welcomeDurationMs, ndiDurationMs, displayMode, transitionDurationMs and autoPlay are optional.");
         String display=null;
         if(displayProvided) {
             display=string(input,"displayMode",8);
@@ -1079,6 +1118,20 @@ public final class Routes {
             if(ms<IMAGE_DURATION_MIN_MS || ms>IMAGE_DURATION_MAX_MS)
                 throw bad("imageDurationMs must be an integer from 250 to 600000.");
             duration=(int)ms;
+        }
+        Integer welcomeDuration=null;
+        if(welcomeDurationProvided){
+            long ms=integer(input,"welcomeDurationMs");
+            if(!DevicePlayerSettingsStore.validOptionalDuration(ms))
+                throw bad("welcomeDurationMs must be -1 or an integer from 250 to 600000.");
+            welcomeDuration=(int)ms;
+        }
+        Integer ndiDuration=null;
+        if(ndiDurationProvided){
+            long ms=integer(input,"ndiDurationMs");
+            if(!DevicePlayerSettingsStore.validOptionalDuration(ms))
+                throw bad("ndiDurationMs must be -1 or an integer from 250 to 600000.");
+            ndiDuration=(int)ms;
         }
         Integer transition=null;
         if(transitionProvided) {
@@ -1104,7 +1157,7 @@ public final class Routes {
                     || !validId(v.getAsString())) throw bad("Invalid customNext entry identifier.");
             next.put(e.getKey(),v.getAsString());
         }
-        return playerSettingsResponse(ports.replacePlayerSettings(revision,mode,next,duration,display,transition,autoPlay));
+        return playerSettingsResponse(ports.replacePlayerSettings(revision,mode,next,duration,display,transition,autoPlay,welcomeDuration,ndiDuration));
     }
     private static long match(Request r,String subject) throws Failure {
         String match=r.header("If-Match");
@@ -1121,7 +1174,7 @@ public final class Routes {
     }
     private Response playerSettingsResponse(PlayerSettings s) {
         Map<String,Object> payload=new LinkedHashMap<>();
-        payload.put("repeatMode",s.repeatMode);payload.put("customNext",s.customNext);payload.put("imageDurationMs",s.imageDurationMs);payload.put("displayMode",s.displayMode);payload.put("transitionDurationMs",s.transitionDurationMs);payload.put("autoPlay",s.autoPlay);
+        payload.put("repeatMode",s.repeatMode);payload.put("customNext",s.customNext);payload.put("imageDurationMs",s.imageDurationMs);payload.put("welcomeDurationMs",s.welcomeDurationMs);payload.put("ndiDurationMs",s.ndiDurationMs);payload.put("displayMode",s.displayMode);payload.put("transitionDurationMs",s.transitionDurationMs);payload.put("autoPlay",s.autoPlay);
         return versioned(json(200,payload),s.revision);
     }
     private Response mediaStream(Request r, String mediaId) throws Failure {

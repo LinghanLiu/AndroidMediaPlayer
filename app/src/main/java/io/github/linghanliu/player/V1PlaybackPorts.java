@@ -228,6 +228,15 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                 String mh = spec.has("masterHost") ? spec.get("masterHost").getAsString() : "";
                 return updateSync(role, gid, mh);
             }
+            @Override public JsonObject onMediaList() throws Exception {
+                return handleClusterMediaList();
+            }
+            @Override public JsonObject onImportMediaStream(JsonObject meta, java.io.InputStream body, long length) throws Exception {
+                return handleClusterImportMediaStream(meta, body, length);
+            }
+            @Override public JsonObject onSyncPlaylist(JsonObject spec) throws Exception {
+                return handleClusterSyncPlaylist(spec);
+            }
         });
         this.clusterProjection.start();
         playback.setSyncRenderClock(sync.isSyncActive(), sync.isSyncActive() ? sync : null);
@@ -785,7 +794,8 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             adHoc=false;activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND;targetEntry=item.entryId;pendingVisit=true;consumeHistoryFrom=transition.consumeHistoryFrom;
             failureStatus=null;
             applyDisplay(s);
-            lastPlaybackId=playback.playWelcome(s.settings.imageDurationMs,() -> {
+            sync.beginMasterBarrier(entryIndexOf(s.playlist, item.entryId));
+            lastPlaybackId=playback.playWelcome(s.settings.welcomeDurationMs,() -> {
                 MediaPlaylistStore.MediaHold held=store.holdMedia(item.mediaId);
                 try {
                     android.graphics.Bitmap bmp=WelcomeBannerRenderer.renderBitmap(store, held.file, disp[0], disp[1]);
@@ -809,6 +819,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             adHoc=false;activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND;targetEntry=item.entryId;pendingVisit=true;consumeHistoryFrom=transition.consumeHistoryFrom;
             failureStatus=null;
             applyDisplay(s);
+            sync.beginMasterBarrier(entryIndexOf(s.playlist, item.entryId));
             lastPlaybackId=playback.playStill(s.settings.imageDurationMs,() -> {
                 MediaPlaylistStore.MediaHold held=store.holdImage(item.mediaId,imageValidator);
                 try {
@@ -835,7 +846,8 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                 failureStatus=null;
                 applyDisplay(s);
                 eof.start();
-                lastPlaybackId=playback.playNdiOwned(ndiName, url, lease);
+                sync.beginMasterBarrier(entryIndexOf(s.playlist, item.entryId));
+                lastPlaybackId=playback.playNdiOwned(ndiName, url, lease, s.settings.ndiDurationMs);
                 submitted=true;
                 if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);
             } finally {
@@ -851,7 +863,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             failureStatus=null;
             applyDisplay(s);
             eof.start();
-            sync.anchorMasterAtPosition(0L, true);
+            sync.beginMasterBarrier(entryIndexOf(s.playlist, item.entryId));
             lastPlaybackId=playback.playOwned(lease.file.getAbsolutePath(),loopFor(s,item.entryId),lease,animate && kind==PlaylistPolicy.Media.VIDEO,s.settings.transitionDurationMs);
             submitted=true;
             if(receipt!=0) track(lastPlaybackId,receipt,PlaybackController.EventType.PLAYING);
@@ -863,6 +875,14 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private static MediaPlaylistStore.Item item(MediaPlaylistStore.Snapshot s,String id) {
         if(id!=null) for(MediaPlaylistStore.Item x:s.items) if(id.equals(x.entryId)) return x;
         return null;
+    }
+
+    private static int entryIndexOf(MediaPlaylistStore.Snapshot s, String id) {
+        if (s == null || id == null) return -1;
+        for (int i = 0; i < s.items.size(); i++) {
+            if (id.equals(s.items.get(i).entryId)) return i;
+        }
+        return -1;
     }
 
     private static PlaybackController.LoopMode loopFor(MediaPlaylistStore.PlaybackSnapshot s,String id) {
@@ -1009,6 +1029,224 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         discovery.probeNow();
         try { Thread.sleep(250L); } catch (InterruptedException ignored) { }
         return discovery.devicesJson();
+    }
+
+    private JsonObject handleClusterMediaList() throws IOException {
+        JsonArray arr = new JsonArray();
+        for (MediaPlaylistStore.MediaRecord r : store.media()) {
+            JsonObject o = new JsonObject();
+            o.addProperty("mediaId", r.mediaId);
+            o.addProperty("name", r.displayName);
+            o.addProperty("sha256", r.sha256);
+            o.addProperty("sizeBytes", r.sizeBytes);
+            o.addProperty("mediaKind", r.media.name());
+            arr.add(o);
+        }
+        JsonObject out = new JsonObject();
+        out.add("items", arr);
+        return out;
+    }
+
+    private JsonObject handleClusterImportMediaStream(JsonObject meta, java.io.InputStream body, long length) throws IOException {
+        String name = (meta != null && meta.has("name")) ? meta.get("name").getAsString() : "synced-media.mp4";
+        String sha = (meta != null && meta.has("sha256")) ? meta.get("sha256").getAsString() : "";
+        String kindStr = (meta != null && meta.has("mediaKind")) ? meta.get("mediaKind").getAsString() : "VIDEO";
+        if (!sha.isEmpty()) {
+            for (MediaPlaylistStore.MediaRecord r : store.media()) {
+                if (sha.equalsIgnoreCase(r.sha256)) {
+                    JsonObject hit = new JsonObject();
+                    hit.addProperty("ok", true);
+                    hit.addProperty("skipped", true);
+                    hit.addProperty("mediaId", r.mediaId);
+                    hit.addProperty("sha256", r.sha256);
+                    return hit;
+                }
+            }
+        }
+        PlaylistPolicy.Media mediaEnum;
+        try { mediaEnum = PlaylistPolicy.Media.valueOf(kindStr.toUpperCase(java.util.Locale.ROOT)); }
+        catch (IllegalArgumentException e) { mediaEnum = "image".equalsIgnoreCase(kindStr) ? PlaylistPolicy.Media.STILL_IMAGE : PlaylistPolicy.Media.VIDEO; }
+        MediaPlaylistStore.MediaRecord imported = mediaEnum == PlaylistPolicy.Media.STILL_IMAGE
+                ? store.importImage(body, length, name, imageValidator)
+                : store.importMedia(body, length, name, mediaEnum);
+        JsonObject out = new JsonObject();
+        out.addProperty("ok", true);
+        out.addProperty("skipped", false);
+        out.addProperty("mediaId", imported.mediaId);
+        out.addProperty("sha256", imported.sha256);
+        return out;
+    }
+
+    private JsonObject handleClusterSyncPlaylist(JsonObject spec) throws IOException {
+        Map<String, String> shaToId = new HashMap<>();
+        Map<String, String> nameToId = new HashMap<>();
+        for (MediaPlaylistStore.MediaRecord r : store.media()) {
+            if (r.sha256 != null && !r.sha256.isEmpty()) shaToId.put(r.sha256.toLowerCase(java.util.Locale.ROOT), r.mediaId);
+            if (r.displayName != null) nameToId.put(r.displayName, r.mediaId);
+        }
+        java.util.List<MediaPlaylistStore.Item> nextItems = new ArrayList<>();
+        if (spec != null && spec.has("items") && spec.get("items").isJsonArray()) {
+            JsonArray arr = spec.getAsJsonArray("items");
+            for (int i = 0; i < arr.size(); i++) {
+                JsonObject it = arr.get(i).getAsJsonObject();
+                String entryId = it.has("entryId") ? it.get("entryId").getAsString() : java.util.UUID.randomUUID().toString();
+                String sha = it.has("sha256") ? it.get("sha256").getAsString().toLowerCase(java.util.Locale.ROOT) : "";
+                String name = it.has("name") ? it.get("name").getAsString() : "";
+                String mid = !sha.isEmpty() ? shaToId.get(sha) : null;
+                if (mid == null && !name.isEmpty()) mid = nameToId.get(name);
+                if (mid != null) nextItems.add(new MediaPlaylistStore.Item(entryId, mid));
+            }
+        }
+        MediaPlaylistStore.Snapshot curPl = store.readPlaylist();
+        store.savePlaylist(curPl.playlistVersion, nextItems);
+
+        if (spec != null && spec.has("settings") && spec.get("settings").isJsonObject()) {
+            JsonObject st = spec.getAsJsonObject("settings");
+            androidmediaplayer.playlist.DevicePlayerSettingsStore.Snapshot curSet = store.readPlayerSettings();
+            PlaylistPolicy.Mode mode = st.has("repeatMode")
+                    ? MediaPlaylistStore.parseMode(st.get("repeatMode").getAsString()) : curSet.repeatMode;
+            Integer imgDur = st.has("imageDurationMs") ? st.get("imageDurationMs").getAsInt() : null;
+            Integer welDur = st.has("welcomeDurationMs") ? st.get("welcomeDurationMs").getAsInt() : null;
+            Integer ndiDur = st.has("ndiDurationMs") ? st.get("ndiDurationMs").getAsInt() : null;
+            androidmediaplayer.playlist.DevicePlayerSettingsStore.DisplayMode dispMode = st.has("displayMode")
+                    ? androidmediaplayer.playlist.DevicePlayerSettingsStore.parseDisplayMode(st.get("displayMode").getAsString()) : null;
+            Integer transDur = st.has("transitionDurationMs") ? st.get("transitionDurationMs").getAsInt() : null;
+            Boolean autoPlay = st.has("autoPlay") ? st.get("autoPlay").getAsBoolean() : null;
+            store.savePlayerSettings(curSet.settingsVersion, mode, java.util.Collections.emptyMap(),
+                    imgDur, dispMode, transDur, autoPlay, welDur, ndiDur);
+        }
+        configurationChanged();
+        JsonObject out = new JsonObject();
+        out.addProperty("ok", true);
+        out.addProperty("itemCount", nextItems.size());
+        return out;
+    }
+
+    @Override public JsonObject clusterSyncAll(JsonObject req) throws Routes.Failure {
+        java.util.List<String> targetHosts = new ArrayList<>();
+        if (req != null && req.has("hosts") && req.get("hosts").isJsonArray()) {
+            JsonArray arr = req.getAsJsonArray("hosts");
+            for (int i = 0; i < arr.size(); i++) {
+                String h = arr.get(i).getAsString().trim();
+                if (!h.isEmpty() && !isLocalPeer(h)) targetHosts.add(h);
+            }
+        }
+        if (targetHosts.isEmpty()) {
+            for (LanDiscoveryManager.Peer p : discoveredPeers()) {
+                if (p != null && !p.self && p.primaryIp != null && !p.primaryIp.isEmpty()) {
+                    targetHosts.add(p.primaryIp);
+                }
+            }
+        }
+
+        MediaPlaylistStore.PlaybackSnapshot snap;
+        Map<String, MediaPlaylistStore.MediaRecord> mediaById = new HashMap<>();
+        try {
+            snap = store.readPlaybackConfig();
+            for (MediaPlaylistStore.MediaRecord r : store.media()) mediaById.put(r.mediaId, r);
+        } catch (IOException e) {
+            throw new Routes.Failure(503, "store_unavailable", "Cannot read local playlist for cluster sync.");
+        }
+
+        JsonObject plSpec = new JsonObject();
+        JsonArray plItems = new JsonArray();
+        LinkedHashMap<String, MediaPlaylistStore.MediaRecord> requiredMedia = new LinkedHashMap<>();
+        for (MediaPlaylistStore.Item it : snap.playlist.items) {
+            MediaPlaylistStore.MediaRecord rec = mediaById.get(it.mediaId);
+            if (rec == null) continue;
+            requiredMedia.put(rec.mediaId, rec);
+            JsonObject o = new JsonObject();
+            o.addProperty("entryId", it.entryId);
+            o.addProperty("sha256", rec.sha256);
+            o.addProperty("name", rec.displayName);
+            plItems.add(o);
+        }
+        plSpec.add("items", plItems);
+        JsonObject stJson = new JsonObject();
+        stJson.addProperty("repeatMode", MediaPlaylistStore.modeName(snap.settings.repeatMode));
+        stJson.addProperty("imageDurationMs", snap.settings.imageDurationMs);
+        stJson.addProperty("welcomeDurationMs", snap.settings.welcomeDurationMs);
+        stJson.addProperty("ndiDurationMs", snap.settings.ndiDurationMs);
+        stJson.addProperty("displayMode", androidmediaplayer.playlist.DevicePlayerSettingsStore.displayModeName(snap.settings.displayMode));
+        stJson.addProperty("transitionDurationMs", snap.settings.transitionDurationMs);
+        stJson.addProperty("autoPlay", snap.settings.autoPlay);
+        plSpec.add("settings", stJson);
+
+        int succeeded = 0, totalTransferred = 0, totalSkipped = 0;
+        JsonArray results = new JsonArray();
+        for (String host : targetHosts) {
+            JsonObject r = new JsonObject();
+            r.addProperty("host", host);
+            int hostTx = 0, hostSkip = 0;
+            try {
+                JsonObject remoteList = ClusterProjectionChannel.callPeer(host, "MEDIA_LIST", "", null, 5000);
+                java.util.Set<String> remoteShas = new java.util.HashSet<>();
+                if (remoteList != null && remoteList.has("items") && remoteList.get("items").isJsonArray()) {
+                    JsonArray rArr = remoteList.getAsJsonArray("items");
+                    for (int i = 0; i < rArr.size(); i++) {
+                        JsonObject ro = rArr.get(i).getAsJsonObject();
+                        if (ro.has("sha256")) remoteShas.add(ro.get("sha256").getAsString().toLowerCase(java.util.Locale.ROOT));
+                    }
+                }
+                for (MediaPlaylistStore.MediaRecord rec : requiredMedia.values()) {
+                    if (rec.sha256 != null && remoteShas.contains(rec.sha256.toLowerCase(java.util.Locale.ROOT))) {
+                        hostSkip++;
+                        continue;
+                    }
+                    try (MediaPlaylistStore.MediaHold hold = store.holdMedia(rec.mediaId);
+                         java.io.FileInputStream fis = new java.io.FileInputStream(hold.file)) {
+                        JsonObject meta = new JsonObject();
+                        meta.addProperty("name", rec.displayName);
+                        meta.addProperty("sha256", rec.sha256);
+                        meta.addProperty("mediaKind", rec.media.name());
+                        ClusterProjectionChannel.streamMediaToPeer(host, meta, fis, hold.file.length(), 180_000);
+                        hostTx++;
+                    }
+                }
+                ClusterProjectionChannel.callPeer(host, "PLAYLIST_SYNC", plSpec.toString(), null, 8000);
+                r.addProperty("ok", true);
+                r.addProperty("transferred", hostTx);
+                r.addProperty("skipped", hostSkip);
+                succeeded++;
+                totalTransferred += hostTx;
+                totalSkipped += hostSkip;
+            } catch (Exception ex) {
+                r.addProperty("ok", false);
+                r.addProperty("message", ex.getMessage() != null ? ex.getMessage() : "Sync failed");
+            }
+            results.add(r);
+        }
+
+        JsonObject out = new JsonObject();
+        out.addProperty("ok", true);
+        out.addProperty("hostsAttempted", targetHosts.size());
+        out.addProperty("hostsSucceeded", succeeded);
+        out.addProperty("transferredFiles", totalTransferred);
+        out.addProperty("skippedFiles", totalSkipped);
+        out.add("results", results);
+        return out;
+    }
+
+    @Override public JsonObject clusterPushMedia(String host, String filename, String kind, long length, java.io.InputStream body) throws IOException, Routes.Failure {
+        if (isLocalPeer(host)) {
+            PlaylistPolicy.Media m = "image".equalsIgnoreCase(kind) ? PlaylistPolicy.Media.STILL_IMAGE : PlaylistPolicy.Media.VIDEO;
+            MediaPlaylistStore.MediaRecord rec = (m == PlaylistPolicy.Media.STILL_IMAGE)
+                    ? store.importImage(body, length, filename, imageValidator)
+                    : store.importMedia(body, length, filename, m);
+            JsonObject out = new JsonObject();
+            out.addProperty("ok", true);
+            out.addProperty("host", "local");
+            out.addProperty("mediaId", rec.mediaId);
+            out.addProperty("name", rec.displayName);
+            out.addProperty("sha256", rec.sha256);
+            return out;
+        }
+        JsonObject meta = new JsonObject();
+        meta.addProperty("name", filename);
+        meta.addProperty("mediaKind", "image".equalsIgnoreCase(kind) ? "IMAGE" : "VIDEO");
+        JsonObject res = ClusterProjectionChannel.streamMediaToPeer(host, meta, body, length, 180_000);
+        res.addProperty("host", host);
+        return res;
     }
 
     java.util.List<LanDiscoveryManager.Peer> discoveredPeers() {
@@ -1587,23 +1825,87 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     @Override public JsonObject projectionGroupLayout(JsonObject req) throws Routes.Failure {
         int totalCols = req.has("totalCols") ? Math.max(1, Math.min(8, req.get("totalCols").getAsInt())) : 2;
         int totalRows = req.has("totalRows") ? Math.max(1, Math.min(8, req.get("totalRows").getAsInt())) : 1;
-        float ovX = req.has("overlapX") ? Math.max(0f, Math.min(0.45f, req.get("overlapX").getAsFloat())) : 0.15f;
-        float ovY = req.has("overlapY") ? Math.max(0f, Math.min(0.45f, req.get("overlapY").getAsFloat())) : 0.15f;
+        boolean blendEnabled = !req.has("blendEnabled") || req.get("blendEnabled").getAsBoolean();
+        String overlapUnit = (req.has("overlapUnit") && req.get("overlapUnit").isJsonPrimitive()
+                && "px".equalsIgnoreCase(req.get("overlapUnit").getAsString().trim())) ? "px" : "percent";
+        float defaultOvX = req.has("overlapX") ? Math.max(0f, Math.min(0.45f, req.get("overlapX").getAsFloat())) : 0.15f;
+        float defaultOvY = req.has("overlapY") ? Math.max(0f, Math.min(0.45f, req.get("overlapY").getAsFloat())) : 0.15f;
         boolean autoSlice = !req.has("sliceMode") || !"independent".equals(req.get("sliceMode").getAsString());
         boolean linkSync = req.has("linkSync") && req.get("linkSync").getAsBoolean();
 
         int[] disp = currentDisplaySize();
-        int outW = disp[0] > 0 ? disp[0] : 1920;
-        int outH = disp[1] > 0 ? disp[1] : 1080;
-        int ovPxX = totalCols > 1 ? Math.round(outW * ovX) : 0;
-        int ovPxY = totalRows > 1 ? Math.round(outH * ovY) : 0;
-        int totalW = totalCols * outW - (totalCols - 1) * ovPxX;
-        int totalH = totalRows * outH - (totalRows - 1) * ovPxY;
+        int baseOutW = disp[0] > 0 ? disp[0] : 1920;
+        int baseOutH = disp[1] > 0 ? disp[1] : 1080;
 
         JsonArray assignments = req.has("assignments") && req.get("assignments").isJsonArray()
                 ? req.getAsJsonArray("assignments") : new JsonArray();
-        JsonArray results = new JsonArray();
 
+        // Determine per-column width & per-row height accounting for per-screen 0/90/180/270 rotation
+        int[] colW = new int[totalCols];
+        int[] rowH = new int[totalRows];
+        java.util.Arrays.fill(colW, baseOutW);
+        java.util.Arrays.fill(rowH, baseOutH);
+        for (int i = 0; i < assignments.size(); i++) {
+            JsonObject item = assignments.get(i).getAsJsonObject();
+            int col = item.has("col") ? Math.max(0, Math.min(totalCols - 1, item.get("col").getAsInt())) : 0;
+            int row = item.has("row") ? Math.max(0, Math.min(totalRows - 1, item.get("row").getAsInt())) : 0;
+            int rot = item.has("rotation") ? ProjectionConfig.normalizeRotation(item.get("rotation").getAsInt()) : 0;
+            int effW = (rot == 90 || rot == 270) ? baseOutH : baseOutW;
+            int effH = (rot == 90 || rot == 270) ? baseOutW : baseOutH;
+            colW[col] = effW;
+            rowH[row] = effH;
+        }
+
+        // Per-seam horizontal & vertical overlaps (each seam independently controlled in px or %)
+        int[] seamOvPxX = new int[Math.max(0, totalCols - 1)];
+        int[] seamOvPxY = new int[Math.max(0, totalRows - 1)];
+        JsonArray reqSeamsX = (req.has("seamOverlapsX") && req.get("seamOverlapsX").isJsonArray())
+                ? req.getAsJsonArray("seamOverlapsX") : null;
+        JsonArray reqSeamsY = (req.has("seamOverlapsY") && req.get("seamOverlapsY").isJsonArray())
+                ? req.getAsJsonArray("seamOverlapsY") : null;
+
+        for (int s = 0; s < seamOvPxX.length; s++) {
+            int maxAllowed = Math.round(Math.min(colW[s], colW[s + 1]) * 0.45f);
+            if (!blendEnabled) {
+                seamOvPxX[s] = 0;
+            } else if (reqSeamsX != null && s < reqSeamsX.size() && reqSeamsX.get(s).isJsonPrimitive()) {
+                float val = Math.max(0f, reqSeamsX.get(s).getAsFloat());
+                int px = "px".equals(overlapUnit)
+                        ? Math.round(val)
+                        : Math.round(Math.min(colW[s], colW[s + 1]) * (val > 1f ? val / 100f : val));
+                seamOvPxX[s] = Math.max(0, Math.min(maxAllowed, px));
+            } else {
+                seamOvPxX[s] = Math.max(0, Math.min(maxAllowed, Math.round(Math.min(colW[s], colW[s + 1]) * defaultOvX)));
+            }
+        }
+        for (int s = 0; s < seamOvPxY.length; s++) {
+            int maxAllowed = Math.round(Math.min(rowH[s], rowH[s + 1]) * 0.45f);
+            if (!blendEnabled) {
+                seamOvPxY[s] = 0;
+            } else if (reqSeamsY != null && s < reqSeamsY.size() && reqSeamsY.get(s).isJsonPrimitive()) {
+                float val = Math.max(0f, reqSeamsY.get(s).getAsFloat());
+                int px = "px".equals(overlapUnit)
+                        ? Math.round(val)
+                        : Math.round(Math.min(rowH[s], rowH[s + 1]) * (val > 1f ? val / 100f : val));
+                seamOvPxY[s] = Math.max(0, Math.min(maxAllowed, px));
+            } else {
+                seamOvPxY[s] = Math.max(0, Math.min(maxAllowed, Math.round(Math.min(rowH[s], rowH[s + 1]) * defaultOvY)));
+            }
+        }
+
+        int[] colX = new int[totalCols];
+        for (int c = 1; c < totalCols; c++) {
+            colX[c] = colX[c - 1] + colW[c - 1] - seamOvPxX[c - 1];
+        }
+        int totalW = colX[totalCols - 1] + colW[totalCols - 1];
+
+        int[] rowY = new int[totalRows];
+        for (int r = 1; r < totalRows; r++) {
+            rowY[r] = rowY[r - 1] + rowH[r - 1] - seamOvPxY[r - 1];
+        }
+        int totalH = rowY[totalRows - 1] + rowH[totalRows - 1];
+
+        JsonArray results = new JsonArray();
         MultiBoxSync.Status curSync = currentSyncStatus();
         int syncGroupId = curSync != null ? curSync.groupId : 1;
         String localIp = "";
@@ -1617,39 +1919,36 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             try { updateSync("master", syncGroupId, ""); } catch (Routes.Failure ignored) { }
         }
 
-        float spanX = totalCols <= 1 ? 1f : (1f / (totalCols - (totalCols - 1) * ovX));
-        float stepX = spanX * (1f - ovX);
-        float spanY = totalRows <= 1 ? 1f : (1f / (totalRows - (totalRows - 1) * ovY));
-        float stepY = spanY * (1f - ovY);
-
         for (int i = 0; i < assignments.size(); i++) {
             JsonObject item = assignments.get(i).getAsJsonObject();
             String host = item.has("host") ? item.get("host").getAsString() : "local";
             int col = item.has("col") ? Math.max(0, Math.min(totalCols - 1, item.get("col").getAsInt())) : 0;
             int row = item.has("row") ? Math.max(0, Math.min(totalRows - 1, item.get("row").getAsInt())) : 0;
+            int rot = item.has("rotation") ? ProjectionConfig.normalizeRotation(item.get("rotation").getAsInt()) : 0;
 
             JsonObject patch = new JsonObject();
-            patch.addProperty("enabled", true);
+            patch.addProperty("enabled", blendEnabled);
+            patch.addProperty("screenRotation", rot);
             patch.addProperty("mode", "grid");
-            patch.addProperty("canvasOffsetX", col * (outW - ovPxX));
-            patch.addProperty("canvasOffsetY", row * (outH - ovPxY));
+            patch.addProperty("canvasOffsetX", colX[col]);
+            patch.addProperty("canvasOffsetY", rowY[row]);
             patch.addProperty("canvasTotalW", totalW);
             patch.addProperty("canvasTotalH", totalH);
             if (autoSlice) {
-                patch.addProperty("cropLeft", totalCols <= 1 ? 0f : col * stepX);
-                patch.addProperty("cropRight", (totalCols <= 1 || col == totalCols - 1) ? 1f : (col * stepX + spanX));
-                patch.addProperty("cropTop", totalRows <= 1 ? 0f : row * stepY);
-                patch.addProperty("cropBottom", (totalRows <= 1 || row == totalRows - 1) ? 1f : (row * stepY + spanY));
+                patch.addProperty("cropLeft", totalW > 0 ? (colX[col] / (float) totalW) : 0f);
+                patch.addProperty("cropRight", totalW > 0 ? ((colX[col] + colW[col]) / (float) totalW) : 1f);
+                patch.addProperty("cropTop", totalH > 0 ? (rowY[row] / (float) totalH) : 0f);
+                patch.addProperty("cropBottom", totalH > 0 ? ((rowY[row] + rowH[row]) / (float) totalH) : 1f);
             } else {
                 patch.addProperty("cropLeft", 0f);
                 patch.addProperty("cropRight", 1f);
                 patch.addProperty("cropTop", 0f);
                 patch.addProperty("cropBottom", 1f);
             }
-            patch.addProperty("blendLeft", col > 0 ? ovX : 0f);
-            patch.addProperty("blendRight", col < totalCols - 1 ? ovX : 0f);
-            patch.addProperty("blendTop", row > 0 ? ovY : 0f);
-            patch.addProperty("blendBottom", row < totalRows - 1 ? ovY : 0f);
+            patch.addProperty("blendLeft", (blendEnabled && col > 0) ? (seamOvPxX[col - 1] / (float) colW[col]) : 0f);
+            patch.addProperty("blendRight", (blendEnabled && col < totalCols - 1) ? (seamOvPxX[col] / (float) colW[col]) : 0f);
+            patch.addProperty("blendTop", (blendEnabled && row > 0) ? (seamOvPxY[row - 1] / (float) rowH[row]) : 0f);
+            patch.addProperty("blendBottom", (blendEnabled && row < totalRows - 1) ? (seamOvPxY[row] / (float) rowH[row]) : 0f);
 
             JsonObject r = new JsonObject();
             r.addProperty("host", host);
@@ -1673,8 +1972,14 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         JsonObject out = new JsonObject();
         out.addProperty("totalWidth", totalW);
         out.addProperty("totalHeight", totalH);
-        out.addProperty("overlapPxX", ovPxX);
-        out.addProperty("overlapPxY", ovPxY);
+        out.addProperty("overlapPxX", seamOvPxX.length > 0 ? seamOvPxX[0] : 0);
+        out.addProperty("overlapPxY", seamOvPxY.length > 0 ? seamOvPxY[0] : 0);
+        JsonArray outSeamsX = new JsonArray();
+        for (int px : seamOvPxX) outSeamsX.add(px);
+        JsonArray outSeamsY = new JsonArray();
+        for (int px : seamOvPxY) outSeamsY.add(px);
+        out.add("seamOverlapPxX", outSeamsX);
+        out.add("seamOverlapPxY", outSeamsY);
         out.add("results", results);
         return out;
     }

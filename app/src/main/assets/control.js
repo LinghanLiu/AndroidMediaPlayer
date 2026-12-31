@@ -20,6 +20,7 @@
   };
   const titleWithKind=(title,id)=>kindName(id)?'['+kindName(id)+'] '+title:title;
   const validImageDuration=(value)=>Number.isInteger(value)&&value>=250&&value<=600000;
+  const validOptionalDuration=(value)=>value===-1||(Number.isInteger(value)&&value>=250&&value<=600000);
   const policy = {credentials:'same-origin',mode:'same-origin',cache:'no-store',redirect:'error'};
   const node = (tag, value) => {
     const el = document.createElement(tag);
@@ -896,9 +897,61 @@
         result.phase='running';result.message='上传中';
         notice('mediaMessage','正在上传 '+(index+1)+' / '+files.length+'…');
         renderUploadResults();
-        let issue=null,scaled=null,attempted=false;
-        try{await sendUpload(file,bar,epoch);}
-        catch(error){issue=error;}
+        let issue=null,scaled=null,attempted=false,slicedSummary='';
+        const isVideoFile = (file.type && file.type.startsWith('video/')) || /\.(mp4|mov|mkv|m4v|webm|ts)$/i.test(file.name);
+        const smartSliceOn = !!($('smartWallSliceCheck') && $('smartWallSliceCheck').checked);
+        if (isVideoFile && smartSliceOn && window.AmpMediaSlicer) {
+          try {
+            result.message='智能探测视频规格…'; renderUploadResults();
+            const probe = await window.AmpMediaSlicer.probeVideo(file);
+            if (epoch !== model.epoch) return;
+            result.message = probe.reason; renderUploadResults();
+            const layout = typeof updateProjFinalResPreview === 'function' ? updateProjFinalResPreview() : null;
+            const multiScreen = layout && (layout.cols * layout.rows > 1) && projClusterNodes.length > 1;
+            if (probe.needsSlice && multiScreen && window.AmpMediaSlicer.supported()) {
+              const slices = projClusterNodes.map((n, nIdx) => {
+                const slot = projSlotSelections.get(n.host) || `${nIdx % layout.cols},${Math.floor(nIdx / layout.cols)}`;
+                const [c, r] = slot.split(',').map(Number);
+                const ox = layout.colX[c] || 0;
+                const oy = layout.rowY[r] || 0;
+                const w = layout.colW[c] || 1920;
+                const h = layout.rowH[r] || 1080;
+                return {
+                  host: n.host,
+                  col: c, row: r,
+                  label: `r${r + 1}c${c + 1}`,
+                  cropLeft: ox / layout.totalW,
+                  cropRight: (ox + w) / layout.totalW,
+                  cropTop: oy / layout.totalH,
+                  cropBottom: (oy + h) / layout.totalH,
+                  outW: w, outH: h
+                };
+              });
+              const outputs = await window.AmpMediaSlicer.sliceVideoForWall(file, slices, (si, total, frac, s) => {
+                bar.value = Math.round(((si + frac) / total) * 100);
+                result.message = `PC 硬件切片 ${si + 1}/${total} (${s.label}) ${Math.round(frac * 100)}%`;
+                renderUploadResults();
+              });
+              if (epoch !== model.epoch) return;
+              for (let oi = 0; oi < outputs.length; oi++) {
+                const o = outputs[oi];
+                result.message = `正在推送切片 ${oi + 1}/${outputs.length} 到 ${o.host}…`;
+                renderUploadResults();
+                const pushUrl = `${api}/cluster/push-media?host=${encodeURIComponent(o.host)}&name=${encodeURIComponent(o.filename)}&kind=video`;
+                const resp = await fetch(pushUrl, { method: 'POST', credentials: 'same-origin', body: o.blob });
+                if (!resp.ok) throw new HttpError(resp.status, `推送到 ${o.host} 失败`);
+              }
+              slicedSummary = `已在 PC 端切片并分发至 ${outputs.length} 台设备`;
+            }
+          } catch (probeErr) {
+            // Fall back cleanly to direct upload if probe/slicing fails
+            console.warn('Smart probe/slice skipped:', probeErr);
+          }
+        }
+        if (!slicedSummary) {
+          try{await sendUpload(file,bar,epoch);}
+          catch(error){issue=error;}
+        }
         if(epoch!==model.epoch || issue?.status===401) return;
         if(canRetryDimensions(issue)){
           result.message='检查等比缩小…';renderUploadResults();
@@ -914,7 +967,7 @@
         }
         if(!issue){
           succeeded++;result.phase='ok';
-          result.message=attempted?'已等比缩小至 '+scaled.width+'×'+scaled.height+'，已入库':'已入库';
+          result.message=slicedSummary || (attempted?'已等比缩小至 '+scaled.width+'×'+scaled.height+'，已入库':'已入库');
         }else if(issue instanceof HttpError && issue.status>0){
           failed++;result.phase='failed';result.message=(attempted?'缩小后仍失败：':'失败：')+issue.message;
         }else{
@@ -1153,6 +1206,8 @@
     }
     const result={repeatMode:value.repeatMode,customNext};
     if (validImageDuration(value.imageDurationMs)) result.imageDurationMs=value.imageDurationMs;
+    result.welcomeDurationMs = validOptionalDuration(value.welcomeDurationMs) ? value.welcomeDurationMs : -1;
+    result.ndiDurationMs = validOptionalDuration(value.ndiDurationMs) ? value.ndiDurationMs : -1;
     if (own(displayModes,value.displayMode)) result.displayMode=value.displayMode;
     if (validTransitionDuration(value.transitionDurationMs)) result.transitionDurationMs=value.transitionDurationMs;
     result.autoPlay = typeof value.autoPlay === 'boolean' ? value.autoPlay : true;
@@ -1181,6 +1236,22 @@
     const imageDuration=$('imageDuration');
     if (!model.durationInvalid) imageDuration.value=validImageDuration(setting?.imageDurationMs)?String(setting.imageDurationMs/1000):'';
     imageDuration.disabled=locked;
+    const welcomeDuration=$('welcomeDuration');
+    if (welcomeDuration) {
+      if (!model.durationInvalid) {
+        const wd = setting?.welcomeDurationMs ?? -1;
+        welcomeDuration.value = wd === -1 ? '-1' : (validImageDuration(wd) ? String(wd/1000) : '-1');
+      }
+      welcomeDuration.disabled=locked;
+    }
+    const ndiDuration=$('ndiDuration');
+    if (ndiDuration) {
+      if (!model.durationInvalid) {
+        const nd = setting?.ndiDurationMs ?? -1;
+        ndiDuration.value = nd === -1 ? '-1' : (validImageDuration(nd) ? String(nd/1000) : '-1');
+      }
+      ndiDuration.disabled=locked;
+    }
     $('reloadSettings').disabled=saving || model.settingsLoading || model.signedIn!==true;
     const box=$('settingsJumps');box.replaceChildren();
     box.hidden=setting?.repeatMode!=='custom';
@@ -1758,6 +1829,35 @@
     model.settingsDirty=true;renderSettings();
     if (!model.settingsConflict) notice('settingsMessage','');
   };
+  const bindOptionalDuration=(elId, field, label)=>{
+    const el=$(elId);
+    if (!el) return;
+    el.onchange=()=>{
+      if (!model.settings||el.disabled) return;
+      const raw=String(el.value).trim();
+      const seconds=Number(raw);
+      if (raw === '-1' || seconds === -1) {
+        model.durationInvalid=false;
+        model.settings[field]=-1;
+        model.settingsDirty=true;renderSettings();
+        if (!model.settingsConflict) notice('settingsMessage','');
+        return;
+      }
+      const asMillis=seconds*1000;
+      const millis=Math.round(asMillis);
+      model.durationInvalid=!validImageDuration(millis) || Math.abs(millis-asMillis)>1e-7;
+      if (model.durationInvalid) {
+        $('saveSettings').disabled=true;
+        notice('settingsMessage', label + '须为 -1（无限）或 0.25–600 秒。', true);
+        return;
+      }
+      model.settings[field]=millis;
+      model.settingsDirty=true;renderSettings();
+      if (!model.settingsConflict) notice('settingsMessage','');
+    };
+  };
+  bindOptionalDuration('welcomeDuration', 'welcomeDurationMs', '欢迎词停留时间');
+  bindOptionalDuration('ndiDuration', 'ndiDurationMs', 'NDI 停留时间');
   $('saveSettings').onclick=async()=>{
     if (model.settingsSaving || model.syncSaving) return;
     const savePlay = model.settingsDirty;
@@ -3273,24 +3373,107 @@
     return '独立';
   }
 
-  function updateProjFinalResPreview() {
-    const [outW, outH] = projOutputRes();
+  const projSeamValuesX = [];
+  const projSeamValuesY = [];
+  const projSlotRotations = new Map();
+
+  function renderProjSeamInputs() {
+    const box = $('projSeamOverlapsBox');
+    if (!box) return;
+    const blendEnabled = ($('projGrpBlendMode')?.value || 'blend') === 'blend';
+    const unit = $('projGrpOverlapUnit')?.value || 'percent';
     const cols = Math.max(1, Math.min(8, Number($('projGrpCols')?.value) || 2));
     const rows = Math.max(1, Math.min(8, Number($('projGrpRows')?.value) || 1));
-    const ovX = Math.max(0, Math.min(45, Number($('projOverlap')?.value) || 0)) / 100;
-    const ovY = Math.max(0, Math.min(45, Number($('projGrpOvY')?.value) || 0)) / 100;
-    const ovPxX = cols > 1 ? Math.round(outW * ovX) : 0;
-    const ovPxY = rows > 1 ? Math.round(outH * ovY) : 0;
-    const totalW = cols * outW - (cols - 1) * ovPxX;
-    const totalH = rows * outH - (rows - 1) * ovPxY;
+    if ($('projGrpOverlapUnit')) $('projGrpOverlapUnit').disabled = !blendEnabled;
+    box.hidden = !blendEnabled || (cols <= 1 && rows <= 1);
+    box.innerHTML = '';
+    if (box.hidden) return;
+
+    const unitLabel = unit === 'px' ? 'px' : '%';
+    const defVal = unit === 'px' ? 288 : 15;
+    const maxVal = unit === 'px' ? 864 : 45;
+    for (let s = 0; s < cols - 1; s++) {
+      if (projSeamValuesX[s] === undefined) projSeamValuesX[s] = defVal;
+      const f = document.createElement('div');
+      f.className = 'field';
+      const lbl = document.createElement('label');
+      lbl.textContent = `横向接缝 ${s + 1}↔${s + 2} (${unitLabel})`;
+      const inp = document.createElement('input');
+      inp.type = 'number'; inp.min = '0'; inp.max = String(maxVal); inp.step = '1';
+      inp.value = String(projSeamValuesX[s]);
+      inp.dataset.seamAxis = 'x'; inp.dataset.seamIdx = String(s);
+      inp.oninput = () => { projSeamValuesX[s] = Math.max(0, Number(inp.value) || 0); renderProjGroupAssign(); };
+      f.append(lbl, inp);
+      box.appendChild(f);
+    }
+    for (let s = 0; s < rows - 1; s++) {
+      if (projSeamValuesY[s] === undefined) projSeamValuesY[s] = unit === 'px' ? 162 : 15;
+      const f = document.createElement('div');
+      f.className = 'field';
+      const lbl = document.createElement('label');
+      lbl.textContent = `纵向接缝 ${s + 1}↕${s + 2} (${unitLabel})`;
+      const inp = document.createElement('input');
+      inp.type = 'number'; inp.min = '0'; inp.max = String(maxVal); inp.step = '1';
+      inp.value = String(projSeamValuesY[s]);
+      inp.dataset.seamAxis = 'y'; inp.dataset.seamIdx = String(s);
+      inp.oninput = () => { projSeamValuesY[s] = Math.max(0, Number(inp.value) || 0); renderProjGroupAssign(); };
+      f.append(lbl, inp);
+      box.appendChild(f);
+    }
+  }
+
+  function updateProjFinalResPreview() {
+    const [baseOutW, baseOutH] = projOutputRes();
+    const cols = Math.max(1, Math.min(8, Number($('projGrpCols')?.value) || 2));
+    const rows = Math.max(1, Math.min(8, Number($('projGrpRows')?.value) || 1));
+    const blendEnabled = ($('projGrpBlendMode')?.value || 'blend') === 'blend';
+    const unit = $('projGrpOverlapUnit')?.value || 'percent';
+
+    const colW = new Array(cols).fill(baseOutW);
+    const rowH = new Array(rows).fill(baseOutH);
+    projClusterNodes.forEach((n, idx) => {
+      const slot = projSlotSelections.get(n.host) || `${idx % cols},${Math.floor(idx / cols)}`;
+      const [c, r] = slot.split(',').map(Number);
+      const rot = Number(projSlotRotations.get(n.host) || 0);
+      if (c >= 0 && c < cols && r >= 0 && r < rows) {
+        colW[c] = (rot === 90 || rot === 270) ? baseOutH : baseOutW;
+        rowH[r] = (rot === 90 || rot === 270) ? baseOutW : baseOutH;
+      }
+    });
+
+    const seamPxX = [];
+    for (let s = 0; s < cols - 1; s++) {
+      const minW = Math.min(colW[s], colW[s + 1]);
+      if (!blendEnabled) { seamPxX.push(0); continue; }
+      const raw = projSeamValuesX[s] !== undefined ? projSeamValuesX[s] : (unit === 'px' ? 288 : 15);
+      const px = unit === 'px' ? Math.round(raw) : Math.round(minW * Math.min(45, Math.max(0, raw)) / 100);
+      seamPxX.push(Math.max(0, Math.min(Math.round(minW * 0.45), px)));
+    }
+    const seamPxY = [];
+    for (let s = 0; s < rows - 1; s++) {
+      const minH = Math.min(rowH[s], rowH[s + 1]);
+      if (!blendEnabled) { seamPxY.push(0); continue; }
+      const raw = projSeamValuesY[s] !== undefined ? projSeamValuesY[s] : (unit === 'px' ? 162 : 15);
+      const px = unit === 'px' ? Math.round(raw) : Math.round(minH * Math.min(45, Math.max(0, raw)) / 100);
+      seamPxY.push(Math.max(0, Math.min(Math.round(minH * 0.45), px)));
+    }
+
+    const colX = [0];
+    for (let c = 1; c < cols; c++) colX[c] = colX[c - 1] + colW[c - 1] - seamPxX[c - 1];
+    const totalW = colX[cols - 1] + colW[cols - 1];
+
+    const rowY = [0];
+    for (let r = 1; r < rows; r++) rowY[r] = rowY[r - 1] + rowH[r - 1] - seamPxY[r - 1];
+    const totalH = rowY[rows - 1] + rowH[rows - 1];
+
     if ($('projFinalResVal')) $('projFinalResVal').textContent = `${totalW} × ${totalH}`;
     if ($('projFinalResSub')) {
-      const parts = [`单机 ${outW}×${outH}`];
-      if (cols > 1) parts.push(`水平重叠 ${ovPxX}px`);
-      if (rows > 1) parts.push(`垂直重叠 ${ovPxY}px`);
+      const parts = [blendEnabled ? '投影融合模式' : '无融合拼接模式'];
+      if (seamPxX.length) parts.push(`横向重叠 [${seamPxX.join(', ')}]px`);
+      if (seamPxY.length) parts.push(`纵向重叠 [${seamPxY.join(', ')}]px`);
       $('projFinalResSub').textContent = parts.join(' · ');
     }
-    return { outW, outH, cols, rows, ovPxX, ovPxY, totalW, totalH };
+    return { outW: baseOutW, outH: baseOutH, cols, rows, colW, rowH, colX, rowY, seamPxX, seamPxY, totalW, totalH, blendEnabled, unit };
   }
 
   function renderProjClusterUi() {
@@ -3318,7 +3501,7 @@
   }
 
   function renderProjGroupAssign() {
-    const { outW, outH, cols, rows, ovPxX, ovPxY } = updateProjFinalResPreview();
+    const { cols, rows, colW, colX } = updateProjFinalResPreview();
     const list = $('projGrpAssignList');
     if (!list) return;
     list.innerHTML = '';
@@ -3328,26 +3511,24 @@
       const title = document.createElement('span');
       const roleStr = `组#${n.groupId || 1}·${projRoleLabel(n.syncRole)}`;
       title.textContent = (n.isLocal ? '本机' : (n.name || n.host)) + ` (${roleStr})`;
+
+      const controlsWrap = document.createElement('div');
+      controlsWrap.style.cssText = 'display:flex;gap:6px;align-items:center;';
+
       const sel = document.createElement('select');
       sel.dataset.host = n.host;
+      sel.dataset.role = 'slot';
       let savedVal = projSlotSelections.get(n.host);
-      if (!savedVal && n.host === projActiveHost && projCfg && (projCfg.canvasOffsetX > 0 || projCfg.canvasOffsetY > 0)) {
-        const stepX = Math.max(1, outW - ovPxX);
-        const stepY = Math.max(1, outH - ovPxY);
-        const ic = Math.max(0, Math.min(cols - 1, Math.round((projCfg.canvasOffsetX || 0) / stepX)));
-        const ir = Math.max(0, Math.min(rows - 1, Math.round((projCfg.canvasOffsetY || 0) / stepY)));
-        savedVal = `${ic},${ir}`;
-        projSlotSelections.set(n.host, savedVal);
-      }
       const fallbackIdx = Math.min(idx, rows * cols - 1);
       const fallbackVal = `${fallbackIdx % cols},${Math.floor(fallbackIdx / cols)}`;
       let matched = false;
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
-          const ox = c * (outW - ovPxX);
+          const ox = colX[c] || 0;
+          const w = colW[c] || 1920;
           const opt = document.createElement('option');
           opt.value = `${c},${r}`;
-          opt.textContent = `${r + 1}行${c + 1}列 (X:${ox}–${ox + outW})`;
+          opt.textContent = `${r + 1}行${c + 1}列 (X:${ox}–${ox + w})`;
           if (savedVal && opt.value === savedVal) { opt.selected = true; matched = true; }
           sel.appendChild(opt);
         }
@@ -3356,9 +3537,28 @@
         sel.value = fallbackVal;
         projSlotSelections.set(n.host, fallbackVal);
       }
-      sel.onchange = () => projSlotSelections.set(n.host, sel.value);
-      chip.appendChild(title);
-      chip.appendChild(sel);
+      sel.onchange = () => { projSlotSelections.set(n.host, sel.value); updateProjFinalResPreview(); };
+
+      const rotSel = document.createElement('select');
+      rotSel.dataset.host = n.host;
+      rotSel.dataset.role = 'rot';
+      rotSel.style.width = '78px';
+      [0, 90, 180, 270].forEach(deg => {
+        const o = document.createElement('option');
+        o.value = String(deg);
+        o.textContent = `${deg}°`;
+        rotSel.appendChild(o);
+      });
+      const savedRot = projSlotRotations.has(n.host) ? projSlotRotations.get(n.host) : (n.isLocal && projCfg ? (projCfg.screenRotation || 0) : 0);
+      rotSel.value = String(savedRot);
+      projSlotRotations.set(n.host, Number(savedRot));
+      rotSel.onchange = () => {
+        projSlotRotations.set(n.host, Number(rotSel.value) || 0);
+        renderProjGroupAssign();
+      };
+
+      controlsWrap.append(sel, rotSel);
+      chip.append(title, controlsWrap);
       list.appendChild(chip);
     });
   }
@@ -3839,15 +4039,60 @@
     if ($('projTabColor')) $('projTabColor').hidden = tab !== 'color';
   };
 
+  if ($('syncClusterMediaBtn')) $('syncClusterMediaBtn').onclick = async () => {
+    const btn = $('syncClusterMediaBtn');
+    btn.disabled = true;
+    notice('syncMessage', '正在向局域网从机同步素材与播放列表（已存在文件自动秒传跳过）…');
+    try {
+      const { value } = await request('/cluster/sync-all', 'POST', {});
+      if ((value.hostsAttempted || 0) === 0) {
+        notice('syncMessage', '当前局域网未发现其他在线从机盒子。');
+      } else {
+        notice('syncMessage', `同步完成：成功 ${value.hostsSucceeded}/${value.hostsAttempted} 台从机，传输 ${value.transferredFiles} 个文件，跳过已存在 ${value.skippedFiles} 个。`, value.hostsSucceeded < value.hostsAttempted);
+      }
+    } catch (e) {
+      fail('syncMessage', e, '同步到从机失败');
+    } finally {
+      btn.disabled = false;
+    }
+  };
   if ($('projClusterRefreshBtn')) $('projClusterRefreshBtn').onclick = async () => {
     notice('projMessage', '正在扫描局域网设备…');
     await loadProjCluster();
     notice('projMessage', `已发现 ${projClusterNodes.length} 台设备`);
   };
-  if ($('projGrpCols')) $('projGrpCols').oninput = renderProjGroupAssign;
-  if ($('projGrpRows')) $('projGrpRows').oninput = renderProjGroupAssign;
-  if ($('projOverlap')) $('projOverlap').oninput = renderProjGroupAssign;
-  if ($('projGrpOvY')) $('projGrpOvY').oninput = renderProjGroupAssign;
+  if ($('projGrpCols')) $('projGrpCols').oninput = () => { renderProjSeamInputs(); renderProjGroupAssign(); };
+  if ($('projGrpRows')) $('projGrpRows').oninput = () => { renderProjSeamInputs(); renderProjGroupAssign(); };
+  if ($('projGrpBlendMode')) $('projGrpBlendMode').onchange = () => { renderProjSeamInputs(); renderProjGroupAssign(); };
+  if ($('projGrpOverlapUnit')) $('projGrpOverlapUnit').onchange = () => {
+    const unit = $('projGrpOverlapUnit').value;
+    const [outW, outH] = projOutputRes();
+    for (let i = 0; i < projSeamValuesX.length; i++) {
+      projSeamValuesX[i] = unit === 'px' ? Math.round(outW * Math.min(45, projSeamValuesX[i] || 0) / 100) : Math.round((projSeamValuesX[i] || 0) * 100 / outW);
+    }
+    for (let i = 0; i < projSeamValuesY.length; i++) {
+      projSeamValuesY[i] = unit === 'px' ? Math.round(outH * Math.min(45, projSeamValuesY[i] || 0) / 100) : Math.round((projSeamValuesY[i] || 0) * 100 / outH);
+    }
+    renderProjSeamInputs();
+    renderProjGroupAssign();
+  };
+  if ($('screenRotation')) {
+    (async () => {
+      try {
+        const { value } = await request('/projection', 'GET');
+        if (value && $('screenRotation')) $('screenRotation').value = String(value.screenRotation || 0);
+      } catch (_) {}
+    })();
+    $('screenRotation').onchange = async () => {
+      const deg = Number($('screenRotation').value) || 0;
+      try {
+        const { value } = await request('/projection', 'PUT', { screenRotation: deg });
+        if (projCfg && projActiveHost === 'local') projCfg.screenRotation = value.screenRotation || 0;
+        notice('settingsMessage', `屏幕旋转已切换为 ${deg}°`);
+      } catch (e) { fail('settingsMessage', e, '切换屏幕旋转失败'); }
+    };
+  }
+  renderProjSeamInputs();
   if ($('projGroupGridBtn')) $('projGroupGridBtn').onclick = async () => {
     projGroupGridOn = !projGroupGridOn;
     const hosts = projClusterNodes.map(n => n.host);
@@ -3864,18 +4109,23 @@
   if ($('projApplyGroupLayoutBtn')) $('projApplyGroupLayoutBtn').onclick = async () => {
     const totalCols = Math.max(1, Math.min(8, Number($('projGrpCols').value) || 2));
     const totalRows = Math.max(1, Math.min(8, Number($('projGrpRows').value) || 1));
-    const overlapX = Math.max(0, Math.min(45, Number($('projOverlap').value) || 0)) / 100;
-    const overlapY = Math.max(0, Math.min(45, Number($('projGrpOvY').value) || 0)) / 100;
+    const blendEnabled = ($('projGrpBlendMode')?.value || 'blend') === 'blend';
+    const overlapUnit = $('projGrpOverlapUnit')?.value || 'percent';
+    const seamOverlapsX = Array.from({ length: Math.max(0, totalCols - 1) }, (_, s) =>
+      projSeamValuesX[s] !== undefined ? projSeamValuesX[s] : (overlapUnit === 'px' ? 288 : 15));
+    const seamOverlapsY = Array.from({ length: Math.max(0, totalRows - 1) }, (_, s) =>
+      projSeamValuesY[s] !== undefined ? projSeamValuesY[s] : (overlapUnit === 'px' ? 162 : 15));
     const sliceMode = $('projGrpSliceMode').value || 'auto';
     const linkSync = !!($('projLinkSync') && $('projLinkSync').checked);
-    const assignments = Array.from($('projGrpAssignList').querySelectorAll('select')).map(sel => {
+    const assignments = Array.from($('projGrpAssignList').querySelectorAll('select[data-role="slot"]')).map(sel => {
       projSlotSelections.set(sel.dataset.host, sel.value);
       const [col, row] = sel.value.split(',').map(Number);
-      return { host: sel.dataset.host, col, row };
+      const rotation = Number(projSlotRotations.get(sel.dataset.host) || 0);
+      return { host: sel.dataset.host, col, row, rotation };
     });
     try {
       const { value } = await request('/projection/group/layout', 'POST', {
-        totalCols, totalRows, overlapX, overlapY, sliceMode, linkSync, assignments
+        totalCols, totalRows, blendEnabled, overlapUnit, seamOverlapsX, seamOverlapsY, sliceMode, linkSync, assignments
       });
       const okCount = (value.results || []).filter(r => r.ok).length;
       await Promise.all([loadProjCluster(), loadProjection(), loadSync(true)]);

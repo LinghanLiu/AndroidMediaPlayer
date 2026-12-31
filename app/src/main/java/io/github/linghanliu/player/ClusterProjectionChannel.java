@@ -38,7 +38,9 @@ final class ClusterProjectionChannel implements AutoCloseable {
     private static final String TAG = "AmpProjCluster";
     static final int PORT = 48903;
     private static final int MAGIC = 0x5A425052; // "ZBPR"
+    private static final int MAGIC_STREAM = 0x5A425053; // "ZBPS" (64-bit length streaming)
     private static final int MAX_PAYLOAD = 160 * 1024 * 1024;
+    private static final long MAX_STREAM_PAYLOAD = 8L * 1024L * 1024L * 1024L; // 8 GB
 
     interface Handler {
         JsonObject onGet() throws Exception;
@@ -49,6 +51,13 @@ final class ClusterProjectionChannel implements AutoCloseable {
         JsonObject onUploadMask(String filename, byte[] data) throws Exception;
         JsonObject onClearMask() throws Exception;
         JsonObject onSetSync(JsonObject spec) throws Exception;
+        default JsonObject onMediaList() throws Exception { return new JsonObject(); }
+        default JsonObject onImportMediaStream(JsonObject meta, InputStream body, long length) throws Exception {
+            throw new IOException("Media sync unsupported");
+        }
+        default JsonObject onSyncPlaylist(JsonObject spec) throws Exception {
+            throw new IOException("Playlist sync unsupported");
+        }
     }
 
     private final Handler handler;
@@ -98,6 +107,26 @@ final class ClusterProjectionChannel implements AutoCloseable {
             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream(), 8192));
 
             int magic = in.readInt();
+            if (magic == MAGIC_STREAM) {
+                s.setSoTimeout(120_000);
+                String cmd = in.readUTF();
+                String meta = in.readUTF();
+                long streamLen = in.readLong();
+                if (!"MEDIA_PUT_STREAM".equals(cmd) || streamLen < 0 || streamLen > MAX_STREAM_PAYLOAD) {
+                    writeResponse(out, 400, errorJson("Invalid stream request."));
+                    return;
+                }
+                try {
+                    JsonObject metaObj = JsonParser.parseString(meta).getAsJsonObject();
+                    BoundedInputStream bounded = new BoundedInputStream(in, streamLen);
+                    JsonObject res = handler.onImportMediaStream(metaObj, bounded, streamLen);
+                    bounded.drainRemainder();
+                    writeResponse(out, 200, res != null ? res.toString() : "{}");
+                } catch (Exception ex) {
+                    writeResponse(out, 500, errorJson(ex.getMessage() != null ? ex.getMessage() : "Stream import error"));
+                }
+                return;
+            }
             if (magic != MAGIC) return;
             String cmd = in.readUTF();
             String meta = in.readUTF();
@@ -141,6 +170,13 @@ final class ClusterProjectionChannel implements AutoCloseable {
                         JsonObject spec = JsonParser.parseString(meta).getAsJsonObject();
                         res = handler.onSetSync(spec);
                         break;
+                    case "MEDIA_LIST":
+                        res = handler.onMediaList();
+                        break;
+                    case "PLAYLIST_SYNC":
+                        JsonObject plSpec = JsonParser.parseString(meta).getAsJsonObject();
+                        res = handler.onSyncPlaylist(plSpec);
+                        break;
                     default:
                         writeResponse(out, 400, errorJson("Unknown command: " + cmd));
                         return;
@@ -177,6 +213,67 @@ final class ClusterProjectionChannel implements AutoCloseable {
                 throw new IOException(msg);
             }
             return json;
+        }
+    }
+
+    static JsonObject streamMediaToPeer(String host, JsonObject meta, InputStream body, long length, int timeoutMs) throws IOException {
+        if (host == null || host.trim().isEmpty()) throw new IOException("Missing peer host.");
+        if (length < 0 || length > MAX_STREAM_PAYLOAD) throw new IOException("Media size out of range.");
+        InetAddress addr = InetAddress.getByName(host.trim());
+        if (!isPrivateLan(addr)) throw new IOException("Host is not on local private LAN: " + host);
+        try (Socket s = new Socket()) {
+            s.connect(new InetSocketAddress(addr, PORT), Math.min(timeoutMs, 4000));
+            s.setSoTimeout(Math.max(timeoutMs, 60_000));
+            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream(), 65536));
+            out.writeInt(MAGIC_STREAM);
+            out.writeUTF("MEDIA_PUT_STREAM");
+            out.writeUTF(meta != null ? meta.toString() : "{}");
+            out.writeLong(length);
+            byte[] buf = new byte[65536];
+            long remaining = length;
+            while (remaining > 0) {
+                int want = (int) Math.min(buf.length, remaining);
+                int n = body.read(buf, 0, want);
+                if (n < 0) throw new IOException("Unexpected EOF while streaming media to peer");
+                out.write(buf, 0, n);
+                remaining -= n;
+            }
+            out.flush();
+
+            DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream(), 8192));
+            int status = in.readInt();
+            String respBody = in.readUTF();
+            JsonObject json = JsonParser.parseString(respBody).getAsJsonObject();
+            if (status < 200 || status >= 300) {
+                String msg = json.has("message") ? json.get("message").getAsString() : ("Peer HTTP " + status);
+                throw new IOException(msg);
+            }
+            return json;
+        }
+    }
+
+    private static final class BoundedInputStream extends InputStream {
+        private final InputStream in;
+        private long remaining;
+        BoundedInputStream(InputStream in, long limit) { this.in = in; this.remaining = limit; }
+        @Override public int read() throws IOException {
+            if (remaining <= 0) return -1;
+            int b = in.read();
+            if (b >= 0) remaining--;
+            return b;
+        }
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            if (remaining <= 0) return -1;
+            int n = in.read(b, off, (int) Math.min(len, remaining));
+            if (n > 0) remaining -= n;
+            return n;
+        }
+        void drainRemainder() throws IOException {
+            byte[] skipBuf = new byte[8192];
+            while (remaining > 0) {
+                int n = read(skipBuf, 0, skipBuf.length);
+                if (n < 0) break;
+            }
         }
     }
 

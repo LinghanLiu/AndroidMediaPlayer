@@ -199,11 +199,14 @@ public final class PlaybackController implements AutoCloseable {
             DisplayGeometry.videoRatio(videoWidth,videoHeight,videoSarNum,videoSarDen,codedWidth,codedHeight));
     }
     private java.util.function.Consumer<Boolean> stillVisibility;
-    private boolean still, stillPosted, welcomeProgram;
+    private boolean still, stillPosted, welcomeProgram, infiniteStill;
     private StillPlaybackClock stillClock;
     private Bitmap stillBitmap;
     private boolean sharedRevealBitmap;
     private final Runnable stillEnd=this::onStillTimer;
+    private int ndiDurationMs = -1;
+    private long ndiStartedUptimeMs = 0L;
+    private final Runnable ndiEnd = this::onNdiTimer;
     private final Runnable stillTick=new Runnable() {
         @Override public void run() {
             if(closed || !still || phase!=Phase.PLAYING) return;
@@ -246,22 +249,24 @@ public final class PlaybackController implements AutoCloseable {
     private long playStillInternal(int durationMs,StillLoader loader,boolean animate,int fadeMs,boolean isWelcome) {
         return submit(id -> {
             if(!AndroidStillImageDecoder.supported()) {reject(id,"Still images require Android 9 or later.");return;}
-            if(stillSurface==null || loader==null || durationMs<StillPlaybackClock.MIN_DURATION_MS ||
-                    durationMs>StillPlaybackClock.MAX_DURATION_MS) {reject(id,"Invalid still image configuration");return;}
+            final boolean isInfinite = isWelcome && durationMs <= 0;
+            final int effectiveDurMs = isInfinite ? StillPlaybackClock.MAX_DURATION_MS : durationMs;
+            if(stillSurface==null || loader==null || effectiveDurMs<StillPlaybackClock.MIN_DURATION_MS ||
+                    effectiveDurMs>StillPlaybackClock.MAX_DURATION_MS) {reject(id,"Invalid still image configuration");return;}
             if(player!=null && !still)
                 android.util.Log.i("V1StillTransition","video-to-still animate="+animate+" gate="+videoStillGate());
             // Even at 0ms, keep an already visible video until the normal next still is ready.
             // The 0ms branch below never instantiates or draws an overlay.
             if(animate && switchEffects!=null && canKeepVideo() && !isWelcome) {
                 cancelPendingCapture();
-                stageVideoStill(id,durationMs,fadeMs,loader);
+                stageVideoStill(id,effectiveDurMs,fadeMs,loader);
                 return;
             }
             replace(id,animate,false,fadeMs,() -> {
             releaseSession();
-            still=true; welcomeProgram=isWelcome; stillClock=new StillPlaybackClock(durationMs);
+            still=true; welcomeProgram=isWelcome; infiniteStill=isInfinite; stillClock=new StillPlaybackClock(effectiveDurMs);
             playId=startId=id; source=""; requested=effective=LoopMode.NONE;
-            position=0; duration=durationMs; decoder=error=""; phase=Phase.PREPARING; wantPlay=true;
+            position=0; duration=isInfinite ? 0 : effectiveDurMs; decoder=error=""; phase=Phase.PREPARING; wantPlay=true;
             long gen=generation;
             emit(id,EventType.ACCEPTED,null);
             emit(id,EventType.PREPARING,null);
@@ -473,6 +478,7 @@ public final class PlaybackController implements AutoCloseable {
         StillInput input=null;
         Bitmap image=null;
         boolean posted=false;
+        final long barrierSeq = (syncRenderClockEnabled && syncClock != null) ? syncClock.currentBarrierSeq() : 0L;
         try {
             if(generation!=gen) return;
             input=loader.open();
@@ -488,8 +494,13 @@ public final class PlaybackController implements AutoCloseable {
                 emit(playId,EventType.PREPARED,null);
                 if(wantPlay) {phase=Phase.STARTING;refresh();}
                 else {phase=Phase.PAUSED;emit(pauseId,EventType.PAUSED,null);}
-                stillVisibility.accept(true);
-                stillSurface.present(stillBitmap,() -> stillPresented(gen));
+                if (syncRenderClockEnabled && syncClock != null) {
+                    syncClock.notifyFrame0Ready(barrierSeq);
+                    presentStillAtSyncEpoch(gen, SystemClock.uptimeMillis());
+                } else {
+                    stillVisibility.accept(true);
+                    stillSurface.present(stillBitmap,() -> stillPresented(gen));
+                }
             });
         } catch(IOException | RuntimeException | OutOfMemoryError invalid) {
             main.post(() -> { if(!closed && generation==gen) fail(id,"Image rejected or unavailable (expected bounded PNG or JPEG)"); });
@@ -499,6 +510,32 @@ public final class PlaybackController implements AutoCloseable {
                 if(input!=null) input.close();
             }
         }
+    }
+
+    /** Holds a decoded still image until MultiBoxSync's shared GO epoch so all boxes flip on the same frame. */
+    private void presentStillAtSyncEpoch(long gen, long waitStartMs) {
+        if (closed || generation != gen || !still || stillBitmap == null) return;
+        SyncMediaCodecPlayer.ClockProvider clk = syncClock;
+        if (clk == null || !syncRenderClockEnabled) {
+            stillVisibility.accept(true);
+            stillSurface.present(stillBitmap, () -> stillPresented(gen));
+            return;
+        }
+        long anc = clk.localStartAnchorNs();
+        long elapsedWait = SystemClock.uptimeMillis() - waitStartMs;
+        if (anc == Long.MIN_VALUE && elapsedWait < 3500L) {
+            main.postDelayed(() -> presentStillAtSyncEpoch(gen, waitStartMs), 8L);
+            return;
+        }
+        if (anc != Long.MIN_VALUE) {
+            long aheadMs = (anc - System.nanoTime()) / 1_000_000L;
+            if (aheadMs > 12L && aheadMs < 2000L) {
+                main.postDelayed(() -> presentStillAtSyncEpoch(gen, waitStartMs), Math.min(aheadMs - 8L, 30L));
+                return;
+            }
+        }
+        stillVisibility.accept(true);
+        stillSurface.present(stillBitmap, () -> stillPresented(gen));
     }
 
     private void stillPresented(long gen) {
@@ -521,12 +558,37 @@ public final class PlaybackController implements AutoCloseable {
     private void scheduleStill() {
         main.removeCallbacks(stillEnd);main.removeCallbacks(stillTick);
         if(phase!=Phase.PLAYING || stillClock==null) return;
-        main.postDelayed(stillEnd,stillClock.remaining(SystemClock.uptimeMillis()));
+        if(infiniteStill) {
+            main.postDelayed(stillTick, 500L);
+            return;
+        }
+        long remMs = stillClock.remaining(SystemClock.uptimeMillis());
+        if (syncRenderClockEnabled && syncClock != null && duration > 0 && duration < StillPlaybackClock.MAX_DURATION_MS) {
+            long anc = syncClock.localStartAnchorNs();
+            if (anc != Long.MIN_VALUE) {
+                long syncRemMs = (anc + duration * 1_000_000L - System.nanoTime()) / 1_000_000L;
+                remMs = Math.max(0L, syncRemMs);
+            }
+        }
+        main.postDelayed(stillEnd, remMs);
         main.postDelayed(stillTick,250L);
     }
 
     private void onStillTimer() {
-        if(closed || !still || stillClock==null || phase!=Phase.PLAYING) return;
+        if(closed || !still || infiniteStill || stillClock==null || phase!=Phase.PLAYING) return;
+        if (syncRenderClockEnabled && syncClock != null && duration > 0 && duration < StillPlaybackClock.MAX_DURATION_MS) {
+            long anc = syncClock.localStartAnchorNs();
+            if (anc != Long.MIN_VALUE) {
+                long syncRemMs = (anc + duration * 1_000_000L - System.nanoTime()) / 1_000_000L;
+                if (syncRemMs > 8L) { scheduleStill(); return; }
+                stillClock.pause(SystemClock.uptimeMillis());
+                position = duration;
+                phase = Phase.COMPLETED; wantPlay = false;
+                main.removeCallbacks(stillTick);
+                emit(playId, EventType.COMPLETED, null);
+                return;
+            }
+        }
         long now=SystemClock.uptimeMillis();
         if(stillClock.remaining(now)>0) {scheduleStill();return;}
         stillClock.pause(now);
@@ -1108,10 +1170,14 @@ public final class PlaybackController implements AutoCloseable {
     }
 
     public long playNdi(String ndiName, String urlAddress) {
-        return playNdiOwned(ndiName, urlAddress, null);
+        return playNdiOwned(ndiName, urlAddress, null, -1);
     }
 
     public long playNdiOwned(String ndiName, String urlAddress, AutoCloseable lease) {
+        return playNdiOwned(ndiName, urlAddress, lease, -1);
+    }
+
+    public long playNdiOwned(String ndiName, String urlAddress, AutoCloseable lease, int durationLimitMs) {
         return submit(id -> {
             cancelPendingCapture();
             cancelVideoStill();
@@ -1130,7 +1196,9 @@ public final class PlaybackController implements AutoCloseable {
             requested = LoopMode.NONE;
             effective = LoopMode.NONE;
             position = 0;
-            duration = 0;
+            ndiDurationMs = durationLimitMs > 0 ? durationLimitMs : -1;
+            ndiStartedUptimeMs = SystemClock.uptimeMillis();
+            duration = ndiDurationMs > 0 ? ndiDurationMs : 0;
             decoder = "NDI";
             error = "";
             videoPresent = true;
@@ -1143,6 +1211,9 @@ public final class PlaybackController implements AutoCloseable {
             pendingNdiGen = gen;
             emit(id, EventType.ACCEPTED, null);
             emit(id, EventType.PREPARING, null);
+            if (ndiDurationMs > 0) {
+                main.postDelayed(ndiEnd, ndiDurationMs);
+            }
             if (surface != null && surface.isValid()) {
                 startPendingNdi();
             } else {
@@ -1317,6 +1388,7 @@ public final class PlaybackController implements AutoCloseable {
             emit(id, EventType.ACCEPTED, null);
             try {
                 if (player != null) player.setVolume(next, next);
+                if (syncPlayer != null) syncPlayer.setVolume(next);
             }
             catch (RuntimeException e) { reject(id, "Setting volume failed"); return; }
             volume=next;
@@ -1497,6 +1569,7 @@ public final class PlaybackController implements AutoCloseable {
         });
         holder[0] = sp;
         syncPlayer = sp;
+        sp.setVolume(volume);
         sp.startAsync();
     }
 
@@ -1740,6 +1813,15 @@ public final class PlaybackController implements AutoCloseable {
         emit(id, EventType.ERROR, detail);
     }
 
+    private void onNdiTimer() {
+        if (closed || (ndiPlayer == null && pendingNdiName == null) || ndiDurationMs <= 0) return;
+        if (phase != Phase.PLAYING && phase != Phase.STARTING && phase != Phase.PREPARING) return;
+        position = ndiDurationMs;
+        phase = Phase.COMPLETED;
+        wantPlay = false;
+        emit(playId, EventType.COMPLETED, null);
+    }
+
     private void releaseSession() {
         videoOutputProof.clear();
         outputFps=0f; decodeFps=0f;
@@ -1750,6 +1832,9 @@ public final class PlaybackController implements AutoCloseable {
         main.removeCallbacks(tick);
         main.removeCallbacks(stillEnd);
         main.removeCallbacks(stillTick);
+        main.removeCallbacks(ndiEnd);
+        ndiDurationMs = -1;
+        ndiStartedUptimeMs = 0L;
         if(still) {
             boolean retained=stillSurface!=null && stillSurface.isRetainedForTransition(stillBitmap);
             if(stillSurface!=null) stillSurface.present(null,null);
@@ -1758,14 +1843,18 @@ public final class PlaybackController implements AutoCloseable {
             if(stillBitmap!=null && !retained && !sharedRevealBitmap) stillBitmap.recycle();
             sharedRevealBitmap=false;
             stillBitmap=null;
-            stillClock=null;stillPosted=false;still=false;welcomeProgram=false;
+            stillClock=null;stillPosted=false;still=false;welcomeProgram=false;infiniteStill=false;
         }
         pendingVerified=continuousArmed=pendingLoaded=initStarted=videoPresent=audioOnly=rendered=wantPlay=sawOutputWhilePaused=seekPending=previewSeekPending=externalMirror=false;
         resumeAfterSurfaceSwapMs=0L;
         pendingFile=null;
         final SyncMediaCodecPlayer oldSync=syncPlayer;
         syncPlayer=null;
-        if(oldSync!=null) oldSync.release();
+        boolean needSurfaceReset = false;
+        if(oldSync!=null) {
+            oldSync.release();
+            if (oldSync.usedRgaBridge()) needSurfaceReset = true;
+        }
         final NdiLivePlayer oldNdi=ndiPlayer;
         ndiPlayer=null;
         activeNdiName=null;
@@ -1790,10 +1879,11 @@ public final class PlaybackController implements AutoCloseable {
         }
         if (oldRga != null) {
             oldRga.close();
-            if (projectionGlSurface && glSurfaceResetCallback != null) {
-                surface = null;
-                glSurfaceResetCallback.run();
-            }
+            needSurfaceReset = true;
+        }
+        if (needSurfaceReset && glSurfaceResetCallback != null) {
+            surface = null;
+            glSurfaceResetCallback.run();
         }
         if(nativeReleased) closeLease(previousLease);
         else if(previousLease!=null) {

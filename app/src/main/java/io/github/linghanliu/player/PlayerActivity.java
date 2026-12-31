@@ -99,7 +99,18 @@ public final class PlayerActivity extends Activity {
             if (projectionGl != null) projectionGl.setVideoRotation(deg);
         });
         playback.setGlSurfaceResetCallback(() -> {
-            if (projectionEnabled && projectionGl != null) projectionGl.resetVideoSurface();
+            if (projectionEnabled && projectionGl != null) {
+                projectionGl.resetVideoSurface();
+            } else if (!projectionEnabled && attachedVideo != null) {
+                // Force Android to recreate SurfaceView's BLASTBufferQueue after RGA2 ANativeWindow_lock
+                // so the next hardware MediaCodec does not fail with nativeWindowConnect (-22).
+                attachedVideo.setVisibility(View.GONE);
+                attachedVideo.post(() -> {
+                    if (!projectionEnabled && attachedVideo != null) {
+                        attachedVideo.setVisibility(View.VISIBLE);
+                    }
+                });
+            }
         });
         V1StillSurface stillSurface=new V1StillSurface(this);
         attachedStill=stillSurface;
@@ -1105,7 +1116,7 @@ public final class PlayerActivity extends Activity {
     private void applyProjectionConfig(ProjectionConfig cfg) {
         if (cfg == null || projectionGl == null) return;
         boolean wasEnabled = projectionEnabled;
-        projectionEnabled = cfg.enabled;
+        projectionEnabled = cfg.needsGlPipeline();
         if (playback != null) playback.setProjectionGlSurface(projectionEnabled);
         if (crossfade != null) crossfade.setProjectionEnabled(projectionEnabled);
         if (projectionEnabled && stoppedCurtainView != null) stoppedCurtainView.setVisibility(View.GONE);
