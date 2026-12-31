@@ -14,8 +14,8 @@ import java.util.Locale;
 /** Bounds untrusted JPEG/PNG before decode. No partial, animated or hardware bitmap is accepted. */
 final class AndroidStillImageDecoder {
     static final long MAX_INPUT_BYTES=25L*1024*1024;
-    private static final int MAX_DECODE_SIDE=2048;
-    private static final long MAX_DECODE_PIXELS=2L*1024*1024;
+    private static final int MAX_DECODE_SIDE=3840;
+    private static final long MAX_DECODE_PIXELS=3840L*2160L;
     static boolean supported() { return Build.VERSION.SDK_INT>=28; }
 
     static String mimeForName(String fileName) {
@@ -52,12 +52,20 @@ final class AndroidStillImageDecoder {
         return new int[]{bounds.width,bounds.height};
     }
 
-    private static long estimate(int span,int sample) { return ((long)span+sample-1)/sample; }
-    private static int sample(int w,int h) {
-        int n=1;
-        while(estimate(w,n)>MAX_DECODE_SIDE || estimate(h,n)>MAX_DECODE_SIDE ||
-                estimate(w,n)*estimate(h,n)>MAX_DECODE_PIXELS) n*=2;
-        return n;
+    /** Compute exact proportional target dimensions within 4K UHD budget (avoids crude 1/2 or 1/4 power-of-2 blur). */
+    private static int[] targetSize(int w, int h) {
+        if (w <= 0 || h <= 0) return new int[]{1, 1};
+        double scale = 1.0;
+        if (w > MAX_DECODE_SIDE) scale = Math.min(scale, (double) MAX_DECODE_SIDE / w);
+        if (h > MAX_DECODE_SIDE) scale = Math.min(scale, (double) MAX_DECODE_SIDE / h);
+        double pixels = (double) w * h * scale * scale;
+        if (pixels > MAX_DECODE_PIXELS) {
+            scale *= Math.sqrt((double) MAX_DECODE_PIXELS / pixels);
+        }
+        if (scale >= 0.999) return null; // Decode at 100% native resolution
+        int tw = Math.max(1, (int) Math.floor(w * scale));
+        int th = Math.max(1, (int) Math.floor(h * scale));
+        return new int[]{tw, th};
     }
 
     /** Class loading remains isolated from API 26/27; ImageDecoder applies EXIF once. */
@@ -70,7 +78,8 @@ final class AndroidStillImageDecoder {
                     boolean matches=(w==original[0] && h==original[1]) || (w==original[1] && h==original[0]);
                     if(!mime.equals(info.getMimeType()) || info.isAnimated() || !matches)
                         throw new BadHeader();
-                    decoder.setTargetSampleSize(sample(w,h));
+                    int[] dst = targetSize(w, h);
+                    if (dst != null) decoder.setTargetSize(dst[0], dst[1]);
                     decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                     decoder.setOnPartialImageListener(error -> false);
                 });
@@ -93,7 +102,8 @@ final class AndroidStillImageDecoder {
                 result = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(data)), (decoder, info, ignored) -> {
                     int w = info.getSize().getWidth(), h = info.getSize().getHeight();
                     if (w <= 0 || h <= 0) throw new BadHeader();
-                    decoder.setTargetSampleSize(sample(w, h));
+                    int[] dst = targetSize(w, h);
+                    if (dst != null) decoder.setTargetSize(dst[0], dst[1]);
                     decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                     decoder.setOnPartialImageListener(error -> false);
                 });
