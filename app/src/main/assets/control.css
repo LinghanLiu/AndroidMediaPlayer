@@ -1594,7 +1594,7 @@ input[type="range"]::-webkit-slider-thumb {
 .proj-res-banner strong { color: var(--accent); font-size: 13.5px; font-variant-numeric: tabular-nums; }
 .proj-link-sync { font-size: 12.5px; color: var(--text-2); }
 .proj-sliders { display: flex; flex-direction: column; gap: 8px; }
-.proj-slider { display: grid; grid-template-columns: 52px minmax(0, 1fr) 74px 24px; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-2); }
+.proj-slider { display: grid; grid-template-columns: 60px minmax(0, 1fr) 74px 24px; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-2); }
 .proj-slider span { white-space: nowrap; }
 .proj-slider input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
 .proj-slider em { font-style: normal; text-align: right; font-variant-numeric: tabular-nums; color: var(--text); font-size: 12px; white-space: nowrap; }
