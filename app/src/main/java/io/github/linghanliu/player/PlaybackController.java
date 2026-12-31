@@ -223,7 +223,7 @@ public final class PlaybackController implements AutoCloseable {
         updateVideoGeometry();
     }
     private void updateVideoGeometry() {
-        if(videoGeometryListener!=null) videoGeometryListener.changed(externalMirror ? false : fillWindow,
+        if(videoGeometryListener!=null) videoGeometryListener.changed(fillWindow,
             DisplayGeometry.videoRatio(videoWidth,videoHeight,videoSarNum,videoSarDen,codedWidth,codedHeight));
     }
     private java.util.function.Consumer<Boolean> stillVisibility;
