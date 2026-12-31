@@ -832,19 +832,25 @@
           <span>测试画面</span>
         </label>
         <select id="projPatternType" class="proj-pat-sel" title="测试底图">
-          <option value="grid">分区像素网格</option>
-          <option value="video_grid">叠透视频网格</option>
-          <option value="white">纯白（查亮带）</option>
-          <option value="bars">彩条（查色差）</option>
+          <option value="grid">像素网格</option>
+          <option value="video_grid">叠透网格</option>
+          <option value="white">纯白亮带</option>
+          <option value="bars">标准彩条</option>
         </select>
       </div>
       <div class="btn-row proj-head-actions">
-        <button id="projImportBtn" type="button" class="small">导入融合</button>
+        <button id="projExportBtn" type="button" class="small proj-icon-btn" title="备份融合配置到本地">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>备份</span>
+        </button>
+        <button id="projImportBtn" type="button" class="small proj-icon-btn" title="导入本地融合配置">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <span>导入</span>
+        </button>
         <input id="projImportInput" type="file" accept=".txt,.ol,.pol,.csv,.mesh,*/*" hidden>
-        <button id="projExportBtn" type="button" class="small">导出融合</button>
-        <button id="projRevertBtn" type="button" class="small">撤销</button>
-        <button id="projResetAllBtn" type="button" class="small">恢复默认</button>
-        <button id="closeProjectionModal" type="button" class="small">关闭</button>
+        <button id="closeProjectionModal" type="button" class="small ghost proj-icon-only" title="关闭" aria-label="关闭">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
     </div>
 
@@ -852,8 +858,9 @@
       <div class="proj-peer-tabs" id="projPeerTabs"></div>
       <div class="btn-row">
         <span id="projStatusBadge" class="badge">已关闭</span>
-        <button id="projClusterRefreshBtn" type="button" class="small">刷新设备</button>
-        <button id="projGroupGridBtn" type="button" class="small">全组测试画面</button>
+        <button id="projClusterRefreshBtn" type="button" class="small proj-icon-only" title="刷新局域网设备" aria-label="刷新设备">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
       </div>
     </div>
 
@@ -875,15 +882,15 @@
         <div id="projTabLayout" class="proj-tab-pane modal-scroll" hidden>
           <div class="proj-section">
             <div class="proj-sec-head">
-              <strong>拼接阵列设置</strong>
+              <strong>拼接阵列</strong>
               <span id="projLayoutModeBadge" class="badge">单机模式</span>
             </div>
             <div class="proj-form-2">
               <div class="field">
                 <label for="projGrpBlendMode">应用模式</label>
                 <select id="projGrpBlendMode">
-                  <option value="blend" selected>投影融合（带重叠与网格）</option>
-                  <option value="flat">无融合拼接屏（纯切分）</option>
+                  <option value="blend" selected>投影融合</option>
+                  <option value="flat">无融合拼接</option>
                 </select>
               </div>
               <div class="field">
@@ -902,60 +909,63 @@
                 <input id="projGrpRows" type="number" min="1" max="8" step="1" value="1">
               </div>
               <div class="field" style="grid-column: 1 / -1;">
-                <label for="projGrpRotation">全组屏幕朝向（从端跟随主端一致）</label>
+                <label for="projGrpRotation">屏幕朝向</label>
                 <select id="projGrpRotation">
-                  <option value="0" selected>0°（默认横屏 · 1920×1080）</option>
+                  <option value="0" selected>0°（横屏 · 1920×1080）</option>
                   <option value="90">90°（顺时针竖屏 · 1080×1920）</option>
                   <option value="180">180°（倒置横屏 · 1920×1080）</option>
                   <option value="270">270°（逆时针竖屏 · 1080×1920）</option>
                 </select>
               </div>
             </div>
-            <div id="projSeamOverlapsBox" class="proj-seam-stack" style="margin-top:8px;"></div>
+            <div id="projSeamOverlapsBox" class="proj-seam-stack" style="margin-top:6px;"></div>
             <div class="field">
               <label for="projGrpSliceMode">片源方式</label>
               <select id="projGrpSliceMode">
-                <option value="auto">整幅画面自动切分（所有盒子播同一文件）</option>
-                <option value="independent">各机独立片源（已预切分，不裁剪）</option>
+                <option value="auto">整幅自动切分</option>
+                <option value="independent">独立预切分</option>
               </select>
             </div>
             <div id="projFinalResBox" class="proj-res-banner">
-              <strong>最终合成画面：<span id="projFinalResVal">3552 × 1080</span></strong>
-              <span id="projFinalResSub" class="muted">单机 1920×1080 · 水平重叠 288px</span>
+              <strong>合成画面：<span id="projFinalResVal">3552 × 1080</span></strong>
+              <span id="projFinalResSub" class="muted">单机 1920×1080</span>
             </div>
           </div>
 
           <div class="proj-section">
-            <div class="proj-sec-head"><strong>设备位置与朝向</strong></div>
+            <div class="proj-sec-head"><strong>设备分配</strong></div>
             <div id="projGrpAssignList" class="proj-assign-list"></div>
             <label class="switch proj-link-sync">
               <input type="checkbox" id="projLinkSync" checked>
-              <span>自动联动多机同步（本机为主端，其余为同组从端）</span>
+              <span>联动多机同步</span>
             </label>
             <div class="btn-row">
-              <button id="projApplyGroupLayoutBtn" type="button" class="primary">应用拼接方案</button>
-              <button id="projExitLayoutBtn" type="button" class="ghost">恢复单机</button>
+              <button id="projApplyGroupLayoutBtn" type="button" class="primary small proj-icon-btn">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+                <span>应用拼接</span>
+              </button>
+              <button id="projExitLayoutBtn" type="button" class="ghost small proj-icon-btn" title="退出拼接并恢复单机">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
+                <span>单机</span>
+              </button>
             </div>
           </div>
         </div>
 
         <div id="projTabGrid" class="proj-tab-pane modal-scroll">
           <div class="proj-section">
-            <div class="proj-sec-head">
-              <strong>网格密度与形状</strong>
-              <button id="projResetGridSecBtn" type="button" class="small">恢复初值</button>
-            </div>
+            <div class="proj-sec-head"><strong>网格参数</strong></div>
             <div class="proj-row-3">
               <div class="field">
-                <label for="projCols">列数 (2–16)</label>
+                <label for="projCols">列数</label>
                 <input id="projCols" type="number" min="2" max="16" step="1" value="2">
               </div>
               <div class="field">
-                <label for="projRows">行数 (2–16)</label>
+                <label for="projRows">行数</label>
                 <input id="projRows" type="number" min="2" max="16" step="1" value="2">
               </div>
               <div class="field">
-                <label for="projWarpType">边缘形状</label>
+                <label for="projWarpType">形状</label>
                 <select id="projWarpType">
                   <option value="linear">直线</option>
                   <option value="curve">曲线</option>
@@ -965,10 +975,14 @@
           </div>
           <div class="proj-section">
             <div class="proj-sec-head">
-              <strong>移动方式（Home / End 切换）</strong>
+              <strong>移动方式</strong>
               <div id="projGridActionBtns" class="btn-row">
-                <button id="projResetPointBtn" type="button" class="small">重置当前点</button>
-                <button id="projResetPointsBtn" type="button" class="small">重置网格</button>
+                <button id="projResetPointBtn" type="button" class="small proj-icon-only" title="重置当前点" aria-label="重置当前点">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+                </button>
+                <button id="projResetPointsBtn" type="button" class="small proj-icon-only" title="重置全部网格点" aria-label="重置全部网格点">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18"/><path d="M12 3v18"/></svg>
+                </button>
               </div>
             </div>
             <div class="seg proj-move-seg" id="projMoveModeSeg" role="tablist">
@@ -977,42 +991,36 @@
               <button type="button" data-movemode="col">整列</button>
               <button type="button" data-movemode="all">整体</button>
             </div>
-            <p id="projPointInfo" class="muted" style="margin:8px 0 0;font-size:12px;">WASD / Tab 切点 · 方向键微调（Shift 加速）· 拖拽移动</p>
-          </div>
-          <div class="proj-section">
-            <div class="proj-sec-head"><strong>键盘快捷键</strong></div>
-            <div class="proj-kbd-list">
-              <span><b>W / A / S / D</b> 或 <b>Tab</b>：切换控制点（墙面同步高亮）</span>
-              <span><b>↑ / ↓ / ← / →</b>：微调（按住 <b>Shift</b> 加速）· <b>R</b>：重置</span>
-              <span><b>[ / ]</b>：减/加列 · <b>Shift + [ / ]</b>：减/加行</span>
-            </div>
+            <p id="projPointInfo" class="muted proj-point-readout">WASD 切点 · 方向键微调 · Shift 加速 · R 重置</p>
           </div>
         </div>
 
         <div id="projTabBlend" class="proj-tab-pane modal-scroll" hidden>
           <div class="proj-section">
-            <div class="proj-sec-head">
-              <strong>融合带与过渡</strong>
-              <button id="projResetBlendBtn" type="button" class="small">恢复初值</button>
-            </div>
+            <div class="proj-sec-head"><strong>融合带与过渡</strong></div>
             <div class="proj-sliders">
-              <label class="proj-slider"><span>左融合带</span><input id="projBlendLeft" type="range" min="0" max="50" step="0.5" value="0"><em id="projBlendLeftVal">0px (0%)</em></label>
-              <label class="proj-slider"><span>右融合带</span><input id="projBlendRight" type="range" min="0" max="50" step="0.5" value="0"><em id="projBlendRightVal">0px (0%)</em></label>
-              <label class="proj-slider"><span>上融合带</span><input id="projBlendTop" type="range" min="0" max="50" step="0.5" value="0"><em id="projBlendTopVal">0px (0%)</em></label>
-              <label class="proj-slider"><span>下融合带</span><input id="projBlendBottom" type="range" min="0" max="50" step="0.5" value="0"><em id="projBlendBottomVal">0px (0%)</em></label>
-              <label class="proj-slider"><span>过渡柔和</span><input id="projGamma" type="range" min="0.5" max="4.0" step="0.05" value="2.2"><em id="projGammaVal">2.20</em></label>
-              <label class="proj-slider"><span>暗场补偿</span><input id="projBlack" type="range" min="0" max="25" step="0.5" value="0"><em id="projBlackVal">0%</em></label>
+              <div class="proj-slider"><span>左融合</span><input id="projBlendLeft" type="range" min="0" max="50" step="0.5" value="0"><em id="projBlendLeftVal">0px</em><button type="button" class="proj-val-reset" data-reset-for="projBlendLeft" data-default="0" title="恢复默认 0"></button></div>
+              <div class="proj-slider"><span>右融合</span><input id="projBlendRight" type="range" min="0" max="50" step="0.5" value="0"><em id="projBlendRightVal">0px</em><button type="button" class="proj-val-reset" data-reset-for="projBlendRight" data-default="0" title="恢复默认 0"></button></div>
+              <div class="proj-slider"><span>上融合</span><input id="projBlendTop" type="range" min="0" max="50" step="0.5" value="0"><em id="projBlendTopVal">0px</em><button type="button" class="proj-val-reset" data-reset-for="projBlendTop" data-default="0" title="恢复默认 0"></button></div>
+              <div class="proj-slider"><span>下融合</span><input id="projBlendBottom" type="range" min="0" max="50" step="0.5" value="0"><em id="projBlendBottomVal">0px</em><button type="button" class="proj-val-reset" data-reset-for="projBlendBottom" data-default="0" title="恢复默认 0"></button></div>
+              <div class="proj-slider"><span>柔和度</span><input id="projGamma" type="range" min="0.5" max="4.0" step="0.05" value="2.2"><em id="projGammaVal">2.20</em><button type="button" class="proj-val-reset" data-reset-for="projGamma" data-default="2.2" title="恢复默认 2.20"></button></div>
+              <div class="proj-slider"><span>暗补偿</span><input id="projBlack" type="range" min="0" max="25" step="0.5" value="0"><em id="projBlackVal">0%</em><button type="button" class="proj-val-reset" data-reset-for="projBlack" data-default="0" title="恢复默认 0%"></button></div>
             </div>
           </div>
 
           <div class="proj-section">
             <div class="proj-sec-head">
-              <strong>画面遮罩（遮黑留白）</strong>
+              <strong>画面遮罩</strong>
               <span id="projMaskBadge" class="badge">未设置</span>
             </div>
             <div class="btn-row">
-              <button id="projUploadMaskBtn" type="button" class="small">选择遮罩图片</button>
-              <button id="projClearMaskBtn" type="button" class="small danger" hidden>清除遮罩</button>
+              <button id="projUploadMaskBtn" type="button" class="small proj-icon-btn">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                <span>选择遮罩</span>
+              </button>
+              <button id="projClearMaskBtn" type="button" class="small danger proj-icon-only" title="清除遮罩" aria-label="清除遮罩" hidden>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+              </button>
               <input id="projMaskInput" type="file" accept="image/png,image/jpeg,image/webp" hidden>
             </div>
           </div>
@@ -1020,24 +1028,21 @@
 
         <div id="projTabColor" class="proj-tab-pane modal-scroll" hidden>
           <div class="proj-section">
-            <div class="proj-sec-head">
-              <strong>亮度与白场平衡</strong>
-              <button id="projResetColorBtn" type="button" class="small">恢复初值</button>
-            </div>
+            <div class="proj-sec-head"><strong>亮度与白场</strong></div>
             <div class="proj-sliders">
-              <label class="proj-slider"><span>亮度</span><input id="projBright" type="range" min="-50" max="50" step="1" value="0"><em id="projBrightVal">0</em></label>
-              <label class="proj-slider"><span>对比度</span><input id="projContrast" type="range" min="50" max="150" step="1" value="100"><em id="projContrastVal">100%</em></label>
-              <label class="proj-slider"><span>白场红</span><input id="projGainR" type="range" min="0" max="382" step="1" value="255"><em id="projGainRVal">255</em></label>
-              <label class="proj-slider"><span>白场绿</span><input id="projGainG" type="range" min="0" max="382" step="1" value="255"><em id="projGainGVal">255</em></label>
-              <label class="proj-slider"><span>白场蓝</span><input id="projGainB" type="range" min="0" max="382" step="1" value="255"><em id="projGainBVal">255</em></label>
+              <div class="proj-slider"><span>亮度</span><input id="projBright" type="range" min="-50" max="50" step="1" value="0"><em id="projBrightVal">0</em><button type="button" class="proj-val-reset" data-reset-for="projBright" data-default="0" title="恢复默认 0"></button></div>
+              <div class="proj-slider"><span>对比度</span><input id="projContrast" type="range" min="50" max="150" step="1" value="100"><em id="projContrastVal">100%</em><button type="button" class="proj-val-reset" data-reset-for="projContrast" data-default="100" title="恢复默认 100%"></button></div>
+              <div class="proj-slider"><span>白场红</span><input id="projGainR" type="range" min="0" max="382" step="1" value="255"><em id="projGainRVal">255</em><button type="button" class="proj-val-reset" data-reset-for="projGainR" data-default="255" title="恢复默认 255"></button></div>
+              <div class="proj-slider"><span>白场绿</span><input id="projGainG" type="range" min="0" max="382" step="1" value="255"><em id="projGainGVal">255</em><button type="button" class="proj-val-reset" data-reset-for="projGainG" data-default="255" title="恢复默认 255"></button></div>
+              <div class="proj-slider"><span>白场蓝</span><input id="projGainB" type="range" min="0" max="382" step="1" value="255"><em id="projGainBVal">255</em><button type="button" class="proj-val-reset" data-reset-for="projGainB" data-default="255" title="恢复默认 255"></button></div>
             </div>
           </div>
           <div class="proj-section">
-            <div class="proj-sec-head"><strong>暗场平衡（黑位偏色）</strong></div>
+            <div class="proj-sec-head"><strong>暗场平衡</strong></div>
             <div class="proj-sliders">
-              <label class="proj-slider"><span>暗场红</span><input id="projMinR" type="range" min="0" max="100" step="1" value="0"><em id="projMinRVal">0</em></label>
-              <label class="proj-slider"><span>暗场绿</span><input id="projMinG" type="range" min="0" max="100" step="1" value="0"><em id="projMinGVal">0</em></label>
-              <label class="proj-slider"><span>暗场蓝</span><input id="projMinB" type="range" min="0" max="100" step="1" value="0"><em id="projMinBVal">0</em></label>
+              <div class="proj-slider"><span>暗场红</span><input id="projMinR" type="range" min="0" max="100" step="1" value="0"><em id="projMinRVal">0</em><button type="button" class="proj-val-reset" data-reset-for="projMinR" data-default="0" title="恢复默认 0"></button></div>
+              <div class="proj-slider"><span>暗场绿</span><input id="projMinG" type="range" min="0" max="100" step="1" value="0"><em id="projMinGVal">0</em><button type="button" class="proj-val-reset" data-reset-for="projMinG" data-default="0" title="恢复默认 0"></button></div>
+              <div class="proj-slider"><span>暗场蓝</span><input id="projMinB" type="range" min="0" max="100" step="1" value="0"><em id="projMinBVal">0</em><button type="button" class="proj-val-reset" data-reset-for="projMinB" data-default="0" title="恢复默认 0"></button></div>
             </div>
           </div>
         </div>
@@ -1046,9 +1051,23 @@
 
     <div class="modal-foot welcome-foot">
       <p id="projMessage" class="feedback inline-feedback" role="status"></p>
-      <div class="btn-row">
-        <button id="projSaveSnapBtn" type="button" class="small">保存基准</button>
-        <button id="projDoneBtn" type="button" class="primary small">完成</button>
+      <div class="btn-row proj-foot-actions">
+        <button id="projRevertBtn" type="button" class="small proj-icon-btn" title="撤销到上次保存">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
+          <span>撤销</span>
+        </button>
+        <button id="projResetAllBtn" type="button" class="small proj-icon-btn" title="恢复出厂默认">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+          <span>重置</span>
+        </button>
+        <button id="projSaveSnapBtn" type="button" class="small proj-icon-btn" title="保存当前配置">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+          <span>保存</span>
+        </button>
+        <button id="projDoneBtn" type="button" class="primary small proj-icon-btn">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+          <span>完成</span>
+        </button>
       </div>
     </div>
   </div>

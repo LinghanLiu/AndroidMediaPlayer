@@ -4311,6 +4311,8 @@
     const setRange = (id, valId, v, fmt) => {
       $(id).value = v;
       $(valId).textContent = fmt(v);
+      const rBtn = document.querySelector(`.proj-val-reset[data-reset-for="${id}"]`);
+      if (rBtn) rBtn.classList.toggle('is-modified', Math.abs(Number(v) - Number(rBtn.dataset.default ?? 0)) > 1e-4);
     };
     setRange('projBlendLeft', 'projBlendLeftVal', Math.round((projCfg.blendLeft || 0) * 1000) / 10, v => fmtPxPct(v, outW));
     setRange('projBlendRight', 'projBlendRightVal', Math.round((projCfg.blendRight || 0) * 1000) / 10, v => fmtPxPct(v, outW));
@@ -4402,11 +4404,19 @@
   if ($('projDoneBtn')) $('projDoneBtn').onclick = closeProjectionModal;
   if ($('projectionModal')) $('projectionModal').onclick = e => { if (e.target === $('projectionModal')) closeProjectionModal(); };
 
+  const syncRemoteSwitch = (patch) => {
+    if (projActiveHost !== 'local') return;
+    const remoteHosts = projClusterNodes.filter(n => !n.isLocal).map(n => n.host);
+    if (remoteHosts.length > 0) {
+      void request('/projection/group/action', 'POST', { hosts: remoteHosts, patch }).catch(() => {});
+    }
+  };
   if ($('projEnabled')) $('projEnabled').onchange = () => {
     if (!projCfg) return;
     projCfg.enabled = $('projEnabled').checked;
     renderProjUi();
     queueProjPatch({ enabled: projCfg.enabled }, true);
+    syncRemoteSwitch({ enabled: projCfg.enabled });
   };
   if ($('projTestPattern')) $('projTestPattern').onchange = () => {
     if (!projCfg) return;
@@ -4414,6 +4424,7 @@
     projCfg.selectedPoint = projCfg.testPattern ? projSelectedIdx : -1;
     renderProjUi();
     queueProjPatch({ testPattern: projCfg.testPattern, selectedPoint: projCfg.selectedPoint }, true);
+    syncRemoteSwitch({ testPattern: projCfg.testPattern });
   };
   if ($('projPatternType')) $('projPatternType').onchange = () => {
     if (!projCfg) return;
@@ -4423,6 +4434,7 @@
     projCfg.selectedPoint = projSelectedIdx;
     renderProjUi();
     queueProjPatch({ patternType: projCfg.patternType, testPattern: true, enabled: true, selectedPoint: projSelectedIdx }, true);
+    syncRemoteSwitch({ patternType: projCfg.patternType, testPattern: true, enabled: true });
   };
   if ($('projMoveModeSeg')) $('projMoveModeSeg').onclick = e => {
     const btn = e.target.closest('button[data-movemode]');
@@ -4431,7 +4443,7 @@
   if ($('projSaveSnapBtn')) $('projSaveSnapBtn').onclick = () => {
     if (!projCfg) return;
     projSavedSnapshots.set(projActiveHost, JSON.parse(JSON.stringify(projCfg)));
-    notice('projMessage', '已保存当前参数为回滚基准');
+    notice('projMessage', '已保存');
   };
   if ($('projRevertBtn')) $('projRevertBtn').onclick = async () => {
     const snap = projSavedSnapshots.get(projActiveHost);
@@ -4682,17 +4694,39 @@
     queueProjPatch(p, true);
   };
 
+  const RESET_SVG = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>';
+  const syncSliderResetBtn = (id) => {
+    const btn = document.querySelector(`.proj-val-reset[data-reset-for="${id}"]`);
+    const el = $(id);
+    if (!btn || !el) return;
+    const def = Number(btn.dataset.default ?? 0);
+    btn.classList.toggle('is-modified', Math.abs(Number(el.value) - def) > 1e-4);
+  };
+  document.querySelectorAll('.proj-val-reset').forEach(btn => {
+    btn.innerHTML = RESET_SVG;
+  });
+
   const bindProjRange = (id, key, scale, valId, fmt) => {
     const el = $(id);
     if (!el) return;
-    el.oninput = () => {
+    const applyVal = (raw, immediate) => {
       if (!projCfg) return;
-      const raw = Number(el.value);
+      el.value = String(raw);
       $(valId).textContent = fmt(raw);
       projCfg[key] = raw * scale;
+      syncSliderResetBtn(id);
       if (key.startsWith('blend')) renderProjCanvas();
-      queueProjPatch({ [key]: projCfg[key], enabled: true }, false);
+      queueProjPatch({ [key]: projCfg[key], enabled: true }, !!immediate);
     };
+    el.oninput = () => applyVal(Number(el.value), false);
+    const resetBtn = document.querySelector(`.proj-val-reset[data-reset-for="${id}"]`);
+    if (resetBtn) {
+      resetBtn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        applyVal(Number(resetBtn.dataset.default ?? 0), true);
+      };
+    }
   };
   bindProjRange('projBlendLeft', 'blendLeft', 0.01, 'projBlendLeftVal', v => `${Math.round((v / 100) * projOutputRes()[0])}px (${v}%)`);
   bindProjRange('projBlendRight', 'blendRight', 0.01, 'projBlendRightVal', v => `${Math.round((v / 100) * projOutputRes()[0])}px (${v}%)`);
