@@ -3452,6 +3452,64 @@
     const rot = Number($('projGrpRotation')?.value ?? (projCfg ? (projCfg.screenRotation || 0) : 0)) || 0;
     const outW = (rot === 90 || rot === 270) ? baseOutH : baseOutW;
     const outH = (rot === 90 || rot === 270) ? baseOutW : baseOutH;
+    const totalSeams = Math.max(0, cols - 1) + Math.max(0, rows - 1);
+
+    // Quick unified slider when there are > 2 seams (e.g. 4x4, 8x8)
+    if (totalSeams > 2) {
+      const bulkRow = document.createElement('div');
+      bulkRow.className = 'proj-seam-row is-bulk';
+      const head = document.createElement('div');
+      head.className = 'proj-seam-head';
+      const lbl = document.createElement('span');
+      lbl.textContent = `一键统一全部 ${totalSeams} 条接缝`;
+      const stat = document.createElement('strong');
+      const refDim = cols > 1 ? outW : outH;
+      const maxVal = unit === 'px' ? Math.round(refDim * 0.45) : 45;
+      const initVal = unit === 'px'
+        ? Math.min(maxVal, Number(projSeamValuesX[0] ?? projSeamValuesY[0] ?? Math.round(refDim * 0.15)))
+        : Math.min(45, Number(projSeamValuesX[0] ?? projSeamValuesY[0] ?? 15));
+      stat.textContent = unit === 'px' ? `${Math.round(initVal)}px` : `${initVal}%`;
+      head.append(lbl, stat);
+      const inputs = document.createElement('div');
+      inputs.className = 'proj-seam-inputs';
+      const rng = document.createElement('input');
+      rng.type = 'range'; rng.min = '0'; rng.max = String(maxVal); rng.step = unit === 'px' ? '2' : '0.5';
+      rng.value = String(initVal);
+      const num = document.createElement('input');
+      num.type = 'number'; num.min = '0'; num.max = String(maxVal); num.step = unit === 'px' ? '1' : '0.5';
+      num.value = String(initVal);
+      const applyAll = (v) => {
+        const clamped = Math.max(0, Math.min(maxVal, Number(v) || 0));
+        rng.value = String(clamped);
+        num.value = String(clamped);
+        stat.textContent = unit === 'px' ? `${Math.round(clamped)}px` : `${clamped}%`;
+        for (let s = 0; s < cols - 1; s++) projSeamValuesX[s] = clamped;
+        for (let s = 0; s < rows - 1; s++) projSeamValuesY[s] = clamped;
+        box.querySelectorAll('.proj-seam-row[data-seam-axis]').forEach((rEl) => {
+          const rRng = rEl.querySelector('input[type="range"]');
+          const rNum = rEl.querySelector('input[type="number"]');
+          const rStat = rEl.querySelector('strong');
+          const dim = rEl.dataset.seamAxis === 'x' ? outW : outH;
+          const cap = unit === 'px' ? Math.round(dim * 0.45) : 45;
+          const val = Math.min(cap, clamped);
+          if (rRng) rRng.value = String(val);
+          if (rNum) rNum.value = String(val);
+          if (rStat) {
+            const px = unit === 'px' ? Math.round(val) : Math.round(dim * val / 100);
+            const pct = dim > 0 ? ((px / dim) * 100).toFixed(1) : '0.0';
+            rStat.textContent = `${px}px (${pct}%)`;
+          }
+        });
+        renderProjGroupAssign();
+        renderProjCanvas();
+      };
+      rng.oninput = () => applyAll(rng.value);
+      num.oninput = () => applyAll(num.value);
+      inputs.append(rng, num);
+      bulkRow.append(head, inputs);
+      box.appendChild(bulkRow);
+    }
+
     const buildSeamRow = (axis, s, label, arr, baseDim, defPct, defPx) => {
       const maxVal = unit === 'px' ? Math.round(baseDim * 0.45) : 45;
       if (arr[s] === undefined) arr[s] = unit === 'px' ? defPx : defPct;
@@ -3460,6 +3518,10 @@
 
       const row = document.createElement('div');
       row.className = 'proj-seam-row';
+      row.dataset.seamAxis = axis;
+      row.dataset.seamIndex = String(s);
+      row.onmouseenter = () => { projActiveSeam = { axis, index: s }; renderProjCanvas(); };
+      row.onmouseleave = () => { if (projActiveSeam && projActiveSeam.axis === axis && projActiveSeam.index === s) { projActiveSeam = null; renderProjCanvas(); } };
       const head = document.createElement('div');
       head.className = 'proj-seam-head';
       const lbl = document.createElement('span');
@@ -3488,6 +3550,7 @@
         rng.value = String(clamped);
         num.value = String(clamped);
         stat.textContent = fmtStat(clamped);
+        projActiveSeam = { axis, index: s };
         renderProjGroupAssign();
         renderProjCanvas();
       };
@@ -3749,6 +3812,8 @@
     return { dpr, cssW, cssH, padX, padY, w: Math.round(w), h: Math.round(h) };
   }
 
+  let projActiveSeam = null; // { axis: 'x'|'y', index: number } | null
+
   function renderProjLayoutCanvas(ctx, cssW, cssH) {
     const layout = updateProjFinalResPreview();
     const { cols, rows, colW, rowH, colX, rowY, seamPxX, seamPxY, totalW, totalH, blendEnabled } = layout;
@@ -3758,14 +3823,14 @@
     ctx.fillRect(0, 0, cssW, cssH);
 
     // Subtle studio dot grid
-    ctx.fillStyle = 'rgba(148,163,184,0.12)';
+    ctx.fillStyle = 'rgba(148,163,184,0.10)';
     for (let gx = 20; gx < cssW; gx += 24) {
       for (let gy = 20; gy < cssH; gy += 24) {
         ctx.fillRect(gx, gy, 1.5, 1.5);
       }
     }
 
-    const padX = 54, padTop = 48, padBot = 36;
+    const padX = 52, padTop = 44, padBot = 42;
     const availW = Math.max(120, cssW - padX * 2);
     const availH = Math.max(100, cssH - padTop - padBot);
     const scale = Math.min(availW / Math.max(1, totalW), availH / Math.max(1, totalH));
@@ -3781,27 +3846,28 @@
     ctx.strokeRect(ox0 - 2, oy0 - 2, drawW + 4, drawH + 4);
     ctx.setLineDash([]);
 
-    // Top total-width dimension callout
+    // Top total-width dimension callout (always centered inside canvas bounds, never clipped)
     ctx.strokeStyle = 'rgba(56,189,248,0.65)';
     ctx.lineWidth = 1;
-    const dimY = oy0 - 18;
+    const dimY = Math.max(20, oy0 - 18);
     ctx.beginPath();
     ctx.moveTo(ox0, dimY); ctx.lineTo(ox0 + drawW, dimY);
     ctx.moveTo(ox0, dimY - 4); ctx.lineTo(ox0, dimY + 4);
     ctx.moveTo(ox0 + drawW, dimY - 4); ctx.lineTo(ox0 + drawW, dimY + 4);
     ctx.stroke();
     ctx.font = 'bold 12px ui-monospace, SFMono-Regular, Menlo, monospace';
-    const topLabel = `合成总画布 ${totalW} × ${totalH} px (${blendEnabled ? '投影融合' : '无融合拼接'})`;
+    const topLabel = `${cols}×${rows} 合成总画布 ${totalW} × ${totalH} px (${blendEnabled ? '投影融合' : '无融合拼接'})`;
     const topTw = ctx.measureText(topLabel).width + 16;
+    const topCx = Math.max(topTw / 2 + 8, Math.min(cssW - topTw / 2 - 8, ox0 + drawW / 2));
     ctx.fillStyle = '#060b16';
-    ctx.fillRect(ox0 + drawW / 2 - topTw / 2, dimY - 10, topTw, 20);
+    ctx.fillRect(topCx - topTw / 2, dimY - 10, topTw, 20);
     ctx.fillStyle = '#38bdf8';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(topLabel, ox0 + drawW / 2, dimY);
+    ctx.fillText(topLabel, topCx, dimY);
 
     // Left total-height dimension callout
-    const dimX = ox0 - 18;
+    const dimX = Math.max(24, ox0 - 18);
     ctx.strokeStyle = 'rgba(56,189,248,0.5)';
     ctx.beginPath();
     ctx.moveTo(dimX, oy0); ctx.lineTo(dimX, oy0 + drawH);
@@ -3825,8 +3891,9 @@
       slotMap.set(slot, { node: n, rot: layout.screenRotation || 0 });
     });
 
-    // Draw each screen tile
+    // Draw each screen tile with strict clipping + adaptive Level-of-Detail (LOD)
     const tilePalette = ['rgba(56,189,248,0.13)', 'rgba(99,102,241,0.14)', 'rgba(14,165,233,0.13)', 'rgba(139,92,246,0.14)'];
+    const rot = layout.screenRotation || 0;
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const sx = ox0 + colX[c] * scale;
@@ -3836,43 +3903,75 @@
         const assigned = slotMap.get(`${c},${r}`);
         const isActive = assigned && assigned.node.host === projActiveHost;
 
-        ctx.fillStyle = isActive ? 'rgba(245,158,11,0.16)' : tilePalette[(r * cols + c) % tilePalette.length];
+        ctx.fillStyle = isActive ? 'rgba(245,158,11,0.18)' : tilePalette[(r * cols + c) % tilePalette.length];
         ctx.fillRect(sx, sy, sw, sh);
-        ctx.strokeStyle = isActive ? '#f59e0b' : 'rgba(56,189,248,0.72)';
-        ctx.lineWidth = isActive ? 2 : 1.3;
-        ctx.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sh - 1);
+        ctx.strokeStyle = isActive ? '#f59e0b' : 'rgba(56,189,248,0.68)';
+        ctx.lineWidth = isActive ? 2 : (sw < 48 ? 0.9 : 1.25);
+        ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(1, sw - 1), Math.max(1, sh - 1));
 
-        // Tile center labels
+        // Strict clip so labels NEVER bleed outside a tile on dense walls (e.g. 6x6, 8x8)
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(sx + 2, sy + 2, Math.max(0, sw - 4), Math.max(0, sh - 4));
+        ctx.clip();
+
         const cx = sx + sw / 2;
         const cy = sy + sh / 2;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = isActive ? '#fde68a' : '#f1f5f9';
-        ctx.font = `bold ${Math.max(11, Math.min(16, Math.round(sh * 0.12)))}px system-ui, -apple-system, sans-serif`;
         const hostTitle = assigned
           ? (assigned.node.isLocal ? '本机' : (assigned.node.name || assigned.node.host))
-          : '未分配设备';
-        ctx.fillText(`${r + 1}行${c + 1}列 · ${hostTitle}`, cx, cy - 14);
+          : '未分配';
 
-        const rot = layout.screenRotation || 0;
-        ctx.fillStyle = '#38bdf8';
-        ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.fillText(`${colW[c]}×${rowH[r]} · 旋转 ${rot}°`, cx, cy + 5);
-
-        ctx.fillStyle = 'rgba(148,163,184,0.85)';
-        ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.fillText(`X:${colX[c]}–${colX[c] + colW[c]}  Y:${rowY[r]}–${rowY[r] + rowH[r]}`, cx, cy + 21);
+        if (sw >= 150 && sh >= 78) {
+          // Full studio readout (e.g. 2x1, 2x2, 3x2)
+          ctx.fillStyle = isActive ? '#fde68a' : '#f1f5f9';
+          ctx.font = `bold ${Math.max(11, Math.min(15, Math.round(Math.min(sw, sh) * 0.11)))}px system-ui, -apple-system, sans-serif`;
+          ctx.fillText(`${r + 1}行${c + 1}列 · ${hostTitle}`, cx, cy - 15);
+          ctx.fillStyle = '#38bdf8';
+          ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.fillText(`${colW[c]}×${rowH[r]} · ${rot}°`, cx, cy + 4);
+          ctx.fillStyle = 'rgba(148,163,184,0.85)';
+          ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.fillText(`X:${colX[c]}–${colX[c] + colW[c]}  Y:${rowY[r]}–${rowY[r] + rowH[r]}`, cx, cy + 20);
+        } else if (sw >= 82 && sh >= 44) {
+          // Medium readout (e.g. 3x3, 4x4)
+          ctx.fillStyle = isActive ? '#fde68a' : '#f1f5f9';
+          ctx.font = 'bold 11.5px system-ui, -apple-system, sans-serif';
+          ctx.fillText(assigned ? `${r + 1}-${c + 1} ${hostTitle}` : `${r + 1}-${c + 1}`, cx, cy - 7);
+          ctx.fillStyle = '#38bdf8';
+          ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.fillText(`${colW[c]}×${rowH[r]}`, cx, cy + 8);
+        } else if (sw >= 32 && sh >= 22) {
+          // Compact badge (e.g. 6x6, 8x8)
+          ctx.fillStyle = isActive ? '#fde68a' : 'rgba(241,245,249,0.92)';
+          ctx.font = `bold ${sw < 42 ? 9.5 : 10.5}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.fillText(`${r + 1}-${c + 1}`, cx, cy);
+          if (assigned) {
+            ctx.fillStyle = isActive ? '#f59e0b' : '#34d399';
+            ctx.beginPath();
+            ctx.arc(sx + sw - 6, sy + 6, 3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (assigned) {
+          ctx.fillStyle = isActive ? '#f59e0b' : '#34d399';
+          ctx.beginPath();
+          ctx.arc(cx, cy, Math.max(2.5, Math.min(sw, sh) * 0.2), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
       }
     }
 
-    // Draw expressive overlap bands for every horizontal & vertical seam
+    // Draw expressive overlap bands with collision-free smart pill LOD
     const drawPill = (px, py, text, bg, fg) => {
       ctx.save();
       ctx.font = 'bold 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
       const tw = ctx.measureText(text).width + 12;
+      const clampedX = Math.max(tw / 2 + 6, Math.min(cssW - tw / 2 - 6, px));
       ctx.fillStyle = bg;
       ctx.beginPath();
-      ctx.roundRect ? ctx.roundRect(px - tw / 2, py - 10, tw, 20, 6) : ctx.rect(px - tw / 2, py - 10, tw, 20);
+      ctx.roundRect ? ctx.roundRect(clampedX - tw / 2, py - 10, tw, 20, 6) : ctx.rect(clampedX - tw / 2, py - 10, tw, 20);
       ctx.fill();
       ctx.strokeStyle = fg;
       ctx.lineWidth = 1;
@@ -3880,35 +3979,46 @@
       ctx.fillStyle = fg;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(text, px, py);
+      ctx.fillText(text, clampedX, py);
       ctx.restore();
     };
+
+    const avgTileW = drawW / Math.max(1, cols);
+    const avgTileH = drawH / Math.max(1, rows);
+    const showAllXPills = cols <= 4 && avgTileW >= 100;
+    const showAllYPills = rows <= 4 && avgTileH >= 52;
 
     for (let s = 0; s < cols - 1; s++) {
       const ov = seamPxX[s] || 0;
       const sx = ox0 + colX[s + 1] * scale;
       const sw = ov * scale;
+      const isHi = projActiveSeam && projActiveSeam.axis === 'x' && projActiveSeam.index === s;
       if (blendEnabled && ov > 0) {
         const grad = ctx.createLinearGradient(sx, 0, sx + sw, 0);
-        grad.addColorStop(0, 'rgba(16,185,129,0.12)');
-        grad.addColorStop(0.5, 'rgba(45,212,191,0.42)');
-        grad.addColorStop(1, 'rgba(16,185,129,0.12)');
+        grad.addColorStop(0, isHi ? 'rgba(245,158,11,0.28)' : 'rgba(16,185,129,0.10)');
+        grad.addColorStop(0.5, isHi ? 'rgba(251,191,36,0.68)' : 'rgba(45,212,191,0.36)');
+        grad.addColorStop(1, isHi ? 'rgba(245,158,11,0.28)' : 'rgba(16,185,129,0.10)');
         ctx.fillStyle = grad;
-        ctx.fillRect(sx, oy0, sw, drawH);
-        ctx.strokeStyle = '#34d399';
-        ctx.lineWidth = 1.2;
+        ctx.fillRect(sx, oy0, Math.max(1.5, sw), drawH);
+        ctx.strokeStyle = isHi ? '#fbbf24' : '#34d399';
+        ctx.lineWidth = isHi ? 1.8 : 1;
         ctx.setLineDash([4, 3]);
         ctx.strokeRect(sx + 0.5, oy0 + 0.5, Math.max(1, sw - 1), drawH - 1);
         ctx.setLineDash([]);
-        const pct = ((ov / Math.min(colW[s], colW[s + 1])) * 100).toFixed(1);
-        drawPill(sx + sw / 2, oy0 + drawH + 18, `↔ ${ov}px (${pct}%)`, 'rgba(6,78,59,0.92)', '#6ee7b7');
+        if (showAllXPills || isHi) {
+          const pct = ((ov / Math.min(colW[s], colW[s + 1])) * 100).toFixed(1);
+          drawPill(sx + sw / 2, oy0 + drawH + 18, `列${s + 1}↔${s + 2} ${ov}px (${pct}%)`,
+            isHi ? 'rgba(120,53,15,0.95)' : 'rgba(6,78,59,0.92)', isHi ? '#fde68a' : '#6ee7b7');
+        }
       } else {
-        ctx.strokeStyle = 'rgba(248,250,252,0.45)';
-        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = isHi ? '#fbbf24' : 'rgba(248,250,252,0.45)';
+        ctx.lineWidth = isHi ? 1.8 : 1.1;
         ctx.setLineDash([3, 3]);
         ctx.beginPath(); ctx.moveTo(sx, oy0); ctx.lineTo(sx, oy0 + drawH); ctx.stroke();
         ctx.setLineDash([]);
-        drawPill(sx, oy0 + drawH + 18, '0px 纯拼接', 'rgba(30,41,59,0.9)', '#cbd5e1');
+        if (showAllXPills || isHi) {
+          drawPill(sx, oy0 + drawH + 18, '0px 纯拼接', 'rgba(30,41,59,0.9)', '#cbd5e1');
+        }
       }
     }
 
@@ -3916,31 +4026,47 @@
       const ov = seamPxY[s] || 0;
       const sy = oy0 + rowY[s + 1] * scale;
       const sh = ov * scale;
+      const isHi = projActiveSeam && projActiveSeam.axis === 'y' && projActiveSeam.index === s;
       if (blendEnabled && ov > 0) {
         const grad = ctx.createLinearGradient(0, sy, 0, sy + sh);
-        grad.addColorStop(0, 'rgba(16,185,129,0.12)');
-        grad.addColorStop(0.5, 'rgba(45,212,191,0.42)');
-        grad.addColorStop(1, 'rgba(16,185,129,0.12)');
+        grad.addColorStop(0, isHi ? 'rgba(245,158,11,0.28)' : 'rgba(16,185,129,0.10)');
+        grad.addColorStop(0.5, isHi ? 'rgba(251,191,36,0.68)' : 'rgba(45,212,191,0.36)');
+        grad.addColorStop(1, isHi ? 'rgba(245,158,11,0.28)' : 'rgba(16,185,129,0.10)');
         ctx.fillStyle = grad;
-        ctx.fillRect(ox0, sy, drawW, sh);
-        ctx.strokeStyle = '#34d399';
-        ctx.lineWidth = 1.2;
+        ctx.fillRect(ox0, sy, drawW, Math.max(1.5, sh));
+        ctx.strokeStyle = isHi ? '#fbbf24' : '#34d399';
+        ctx.lineWidth = isHi ? 1.8 : 1;
         ctx.setLineDash([4, 3]);
         ctx.strokeRect(ox0 + 0.5, sy + 0.5, drawW - 1, Math.max(1, sh - 1));
         ctx.setLineDash([]);
-        const pct = ((ov / Math.min(rowH[s], rowH[s + 1])) * 100).toFixed(1);
-        drawPill(ox0 + drawW / 2, sy + sh / 2, `↕ ${ov}px (${pct}%)`, 'rgba(6,78,59,0.92)', '#6ee7b7');
+        if (showAllYPills || isHi) {
+          const pct = ((ov / Math.min(rowH[s], rowH[s + 1])) * 100).toFixed(1);
+          drawPill(ox0 + drawW / 2, sy + sh / 2, `行${s + 1}↕${s + 2} ${ov}px (${pct}%)`,
+            isHi ? 'rgba(120,53,15,0.95)' : 'rgba(6,78,59,0.92)', isHi ? '#fde68a' : '#6ee7b7');
+        }
       } else {
-        ctx.strokeStyle = 'rgba(248,250,252,0.45)';
-        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = isHi ? '#fbbf24' : 'rgba(248,250,252,0.45)';
+        ctx.lineWidth = isHi ? 1.8 : 1.1;
         ctx.setLineDash([3, 3]);
         ctx.beginPath(); ctx.moveTo(ox0, sy); ctx.lineTo(ox0 + drawW, sy); ctx.stroke();
         ctx.setLineDash([]);
       }
     }
 
-    if ($('projPointInfo')) {
-      $('projPointInfo').textContent = `画面拼接拓扑预览：${cols}×${rows} · 合成 ${totalW}×${totalH}px（拖动右侧接缝滑块实时调节重叠带）`;
+    // Compact summary footer pill inside canvas when seams are dense (no pill pile-up)
+    if ((!showAllXPills && cols > 1) || (!showAllYPills && rows > 1)) {
+      if (!projActiveSeam) {
+        const parts = [`单屏 ${colW[0]}×${rowH[0]} · ${rot}°`];
+        if (cols > 1) {
+          const uniqX = [...new Set(seamPxX)];
+          parts.push(`横向接缝 ×${cols - 1} (${uniqX.length === 1 ? uniqX[0] + 'px' : '独立'})`);
+        }
+        if (rows > 1) {
+          const uniqY = [...new Set(seamPxY)];
+          parts.push(`纵向接缝 ×${rows - 1} (${uniqY.length === 1 ? uniqY[0] + 'px' : '独立'})`);
+        }
+        drawPill(cssW / 2, Math.min(cssH - 18, oy0 + drawH + 22), parts.join('  ·  '), 'rgba(15,23,42,0.92)', '#94a3b8');
+      }
     }
   }
 

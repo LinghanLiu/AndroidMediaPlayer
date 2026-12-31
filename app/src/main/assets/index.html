@@ -862,13 +862,6 @@
         <div class="proj-canvas-wrap">
           <canvas id="projCanvas" width="960" height="540" tabindex="0"></canvas>
         </div>
-        <div class="proj-canvas-bar">
-          <span id="projPointInfo" class="muted">WASD / Tab 切点 · 方向键微调（Shift 加速）· 拖拽移动</span>
-          <div id="projGridActionBtns" class="btn-row">
-            <button id="projResetPointBtn" type="button" class="small">重置当前点</button>
-            <button id="projResetPointsBtn" type="button" class="small">重置网格</button>
-          </div>
-        </div>
       </div>
 
       <div class="proj-controls-col">
@@ -971,13 +964,20 @@
             </div>
           </div>
           <div class="proj-section">
-            <div class="proj-sec-head"><strong>移动方式（Home / End 切换）</strong></div>
+            <div class="proj-sec-head">
+              <strong>移动方式（Home / End 切换）</strong>
+              <div id="projGridActionBtns" class="btn-row">
+                <button id="projResetPointBtn" type="button" class="small">重置当前点</button>
+                <button id="projResetPointsBtn" type="button" class="small">重置网格</button>
+              </div>
+            </div>
             <div class="seg proj-move-seg" id="projMoveModeSeg" role="tablist">
               <button type="button" class="active" data-movemode="single">单点</button>
               <button type="button" data-movemode="row">整行</button>
               <button type="button" data-movemode="col">整列</button>
               <button type="button" data-movemode="all">整体</button>
             </div>
+            <p id="projPointInfo" class="muted" style="margin:8px 0 0;font-size:12px;">WASD / Tab 切点 · 方向键微调（Shift 加速）· 拖拽移动</p>
           </div>
           <div class="proj-section">
             <div class="proj-sec-head"><strong>键盘快捷键</strong></div>
