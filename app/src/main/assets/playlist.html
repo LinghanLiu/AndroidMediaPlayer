@@ -864,7 +864,7 @@
         </div>
         <div class="proj-canvas-bar">
           <span id="projPointInfo" class="muted">WASD / Tab 切点 · 方向键微调（Shift 加速）· 拖拽移动</span>
-          <div class="btn-row">
+          <div id="projGridActionBtns" class="btn-row">
             <button id="projResetPointBtn" type="button" class="small">重置当前点</button>
             <button id="projResetPointsBtn" type="button" class="small">重置网格</button>
           </div>
@@ -873,16 +873,33 @@
 
       <div class="proj-controls-col">
         <div class="seg proj-tabs" id="projTabs" role="tablist">
-          <button type="button" class="active" data-projtab="layout">画面拼接</button>
-          <button type="button" data-projtab="grid">几何校正</button>
+          <button type="button" class="active" data-projtab="grid">几何校正</button>
           <button type="button" data-projtab="blend">边缘融合</button>
           <button type="button" data-projtab="color">色彩调节</button>
+          <button type="button" data-projtab="layout">画面拼接</button>
         </div>
 
-        <div id="projTabLayout" class="proj-tab-pane modal-scroll">
+        <div id="projTabLayout" class="proj-tab-pane modal-scroll" hidden>
           <div class="proj-section">
-            <div class="proj-sec-head"><strong>拼接阵列设置</strong></div>
+            <div class="proj-sec-head">
+              <strong>拼接阵列设置</strong>
+              <span id="projLayoutModeBadge" class="badge">单机模式</span>
+            </div>
             <div class="proj-form-2">
+              <div class="field">
+                <label for="projGrpBlendMode">应用模式</label>
+                <select id="projGrpBlendMode">
+                  <option value="blend" selected>投影融合（带重叠与网格）</option>
+                  <option value="flat">无融合拼接屏（纯切分）</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="projGrpOverlapUnit">重叠单位</label>
+                <select id="projGrpOverlapUnit">
+                  <option value="percent" selected>比例 (%)</option>
+                  <option value="px">像素 (px)</option>
+                </select>
+              </div>
               <div class="field">
                 <label for="projGrpCols">横向台数</label>
                 <input id="projGrpCols" type="number" min="1" max="8" step="1" value="2">
@@ -891,15 +908,8 @@
                 <label for="projGrpRows">纵向台数</label>
                 <input id="projGrpRows" type="number" min="1" max="8" step="1" value="1">
               </div>
-              <div class="field">
-                <label for="projOverlap">水平重叠 (%)</label>
-                <input id="projOverlap" type="number" min="0" max="45" step="1" value="15">
-              </div>
-              <div class="field">
-                <label for="projGrpOvY">垂直重叠 (%)</label>
-                <input id="projGrpOvY" type="number" min="0" max="45" step="1" value="15">
-              </div>
             </div>
+            <div id="projSeamOverlapsBox" class="proj-seam-stack" style="margin-top:8px;"></div>
             <div class="field">
               <label for="projGrpSliceMode">片源方式</label>
               <select id="projGrpSliceMode">
@@ -914,7 +924,7 @@
           </div>
 
           <div class="proj-section">
-            <div class="proj-sec-head"><strong>设备位置与同步联动</strong></div>
+            <div class="proj-sec-head"><strong>设备位置与朝向</strong></div>
             <div id="projGrpAssignList" class="proj-assign-list"></div>
             <label class="switch proj-link-sync">
               <input type="checkbox" id="projLinkSync" checked>
@@ -922,11 +932,12 @@
             </label>
             <div class="btn-row">
               <button id="projApplyGroupLayoutBtn" type="button" class="primary">应用拼接方案</button>
+              <button id="projExitLayoutBtn" type="button" class="ghost">恢复单机</button>
             </div>
           </div>
         </div>
 
-        <div id="projTabGrid" class="proj-tab-pane modal-scroll" hidden>
+        <div id="projTabGrid" class="proj-tab-pane modal-scroll">
           <div class="proj-section">
             <div class="proj-sec-head">
               <strong>网格密度与形状</strong>

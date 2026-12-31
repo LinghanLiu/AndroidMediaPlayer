@@ -3373,6 +3373,7 @@
     return '独立';
   }
 
+  let projActiveTab = 'grid';
   const projSeamValuesX = [];
   const projSeamValuesY = [];
   const projSlotRotations = new Map();
@@ -3389,36 +3390,59 @@
     box.innerHTML = '';
     if (box.hidden) return;
 
-    const unitLabel = unit === 'px' ? 'px' : '%';
-    const defVal = unit === 'px' ? 288 : 15;
-    const maxVal = unit === 'px' ? 864 : 45;
+    const [outW, outH] = projOutputRes();
+    const buildSeamRow = (axis, s, label, arr, baseDim, defPct, defPx) => {
+      const maxVal = unit === 'px' ? Math.round(baseDim * 0.45) : 45;
+      if (arr[s] === undefined) arr[s] = unit === 'px' ? defPx : defPct;
+      const curVal = Math.max(0, Math.min(maxVal, Number(arr[s]) || 0));
+      arr[s] = curVal;
+
+      const row = document.createElement('div');
+      row.className = 'proj-seam-row';
+      const head = document.createElement('div');
+      head.className = 'proj-seam-head';
+      const lbl = document.createElement('span');
+      lbl.textContent = label;
+      const stat = document.createElement('strong');
+      const fmtStat = (v) => {
+        const px = unit === 'px' ? Math.round(v) : Math.round(baseDim * v / 100);
+        const pct = baseDim > 0 ? ((px / baseDim) * 100).toFixed(1) : '0.0';
+        return `${px}px (${pct}%)`;
+      };
+      stat.textContent = fmtStat(curVal);
+      head.append(lbl, stat);
+
+      const inputs = document.createElement('div');
+      inputs.className = 'proj-seam-inputs';
+      const rng = document.createElement('input');
+      rng.type = 'range'; rng.min = '0'; rng.max = String(maxVal); rng.step = unit === 'px' ? '2' : '0.5';
+      rng.value = String(curVal);
+      const num = document.createElement('input');
+      num.type = 'number'; num.min = '0'; num.max = String(maxVal); num.step = unit === 'px' ? '1' : '0.5';
+      num.value = String(curVal);
+
+      const onVal = (v) => {
+        const clamped = Math.max(0, Math.min(maxVal, Number(v) || 0));
+        arr[s] = clamped;
+        rng.value = String(clamped);
+        num.value = String(clamped);
+        stat.textContent = fmtStat(clamped);
+        renderProjGroupAssign();
+        renderProjCanvas();
+      };
+      rng.oninput = () => onVal(rng.value);
+      num.oninput = () => onVal(num.value);
+
+      inputs.append(rng, num);
+      row.append(head, inputs);
+      box.appendChild(row);
+    };
+
     for (let s = 0; s < cols - 1; s++) {
-      if (projSeamValuesX[s] === undefined) projSeamValuesX[s] = defVal;
-      const f = document.createElement('div');
-      f.className = 'field';
-      const lbl = document.createElement('label');
-      lbl.textContent = `横向接缝 ${s + 1}↔${s + 2} (${unitLabel})`;
-      const inp = document.createElement('input');
-      inp.type = 'number'; inp.min = '0'; inp.max = String(maxVal); inp.step = '1';
-      inp.value = String(projSeamValuesX[s]);
-      inp.dataset.seamAxis = 'x'; inp.dataset.seamIdx = String(s);
-      inp.oninput = () => { projSeamValuesX[s] = Math.max(0, Number(inp.value) || 0); renderProjGroupAssign(); };
-      f.append(lbl, inp);
-      box.appendChild(f);
+      buildSeamRow('x', s, `横向接缝 列${s + 1} ↔ 列${s + 2}`, projSeamValuesX, outW, 15, Math.round(outW * 0.15));
     }
     for (let s = 0; s < rows - 1; s++) {
-      if (projSeamValuesY[s] === undefined) projSeamValuesY[s] = unit === 'px' ? 162 : 15;
-      const f = document.createElement('div');
-      f.className = 'field';
-      const lbl = document.createElement('label');
-      lbl.textContent = `纵向接缝 ${s + 1}↕${s + 2} (${unitLabel})`;
-      const inp = document.createElement('input');
-      inp.type = 'number'; inp.min = '0'; inp.max = String(maxVal); inp.step = '1';
-      inp.value = String(projSeamValuesY[s]);
-      inp.dataset.seamAxis = 'y'; inp.dataset.seamIdx = String(s);
-      inp.oninput = () => { projSeamValuesY[s] = Math.max(0, Number(inp.value) || 0); renderProjGroupAssign(); };
-      f.append(lbl, inp);
-      box.appendChild(f);
+      buildSeamRow('y', s, `纵向接缝 行${s + 1} ↕ 行${s + 2}`, projSeamValuesY, outH, 15, Math.round(outH * 0.15));
     }
   }
 
@@ -3537,7 +3561,7 @@
         sel.value = fallbackVal;
         projSlotSelections.set(n.host, fallbackVal);
       }
-      sel.onchange = () => { projSlotSelections.set(n.host, sel.value); updateProjFinalResPreview(); };
+      sel.onchange = () => { projSlotSelections.set(n.host, sel.value); updateProjFinalResPreview(); renderProjCanvas(); };
 
       const rotSel = document.createElement('select');
       rotSel.dataset.host = n.host;
@@ -3555,6 +3579,7 @@
       rotSel.onchange = () => {
         projSlotRotations.set(n.host, Number(rotSel.value) || 0);
         renderProjGroupAssign();
+        renderProjCanvas();
       };
 
       controlsWrap.append(sel, rotSel);
@@ -3666,12 +3691,219 @@
     return { dpr, cssW, cssH, padX, padY, w: cssW - padX * 2, h: cssH - padY * 2 };
   }
 
+  function renderProjLayoutCanvas(ctx, cssW, cssH) {
+    const layout = updateProjFinalResPreview();
+    const { cols, rows, colW, rowH, colX, rowY, seamPxX, seamPxY, totalW, totalH, blendEnabled } = layout;
+
+    ctx.clearRect(0, 0, cssW, cssH);
+    ctx.fillStyle = '#060b16';
+    ctx.fillRect(0, 0, cssW, cssH);
+
+    // Subtle studio dot grid
+    ctx.fillStyle = 'rgba(148,163,184,0.12)';
+    for (let gx = 20; gx < cssW; gx += 24) {
+      for (let gy = 20; gy < cssH; gy += 24) {
+        ctx.fillRect(gx, gy, 1.5, 1.5);
+      }
+    }
+
+    const padX = 54, padTop = 48, padBot = 36;
+    const availW = Math.max(120, cssW - padX * 2);
+    const availH = Math.max(100, cssH - padTop - padBot);
+    const scale = Math.min(availW / Math.max(1, totalW), availH / Math.max(1, totalH));
+    const drawW = totalW * scale;
+    const drawH = totalH * scale;
+    const ox0 = Math.round((cssW - drawW) / 2);
+    const oy0 = Math.round(padTop + (availH - drawH) / 2);
+
+    // Outer synthesized wall bounding frame
+    ctx.strokeStyle = 'rgba(56,189,248,0.45)';
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(ox0 - 2, oy0 - 2, drawW + 4, drawH + 4);
+    ctx.setLineDash([]);
+
+    // Top total-width dimension callout
+    ctx.strokeStyle = 'rgba(56,189,248,0.65)';
+    ctx.lineWidth = 1;
+    const dimY = oy0 - 18;
+    ctx.beginPath();
+    ctx.moveTo(ox0, dimY); ctx.lineTo(ox0 + drawW, dimY);
+    ctx.moveTo(ox0, dimY - 4); ctx.lineTo(ox0, dimY + 4);
+    ctx.moveTo(ox0 + drawW, dimY - 4); ctx.lineTo(ox0 + drawW, dimY + 4);
+    ctx.stroke();
+    ctx.font = 'bold 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const topLabel = `合成总画布 ${totalW} × ${totalH} px (${blendEnabled ? '投影融合' : '无融合拼接'})`;
+    const topTw = ctx.measureText(topLabel).width + 16;
+    ctx.fillStyle = '#060b16';
+    ctx.fillRect(ox0 + drawW / 2 - topTw / 2, dimY - 10, topTw, 20);
+    ctx.fillStyle = '#38bdf8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(topLabel, ox0 + drawW / 2, dimY);
+
+    // Left total-height dimension callout
+    const dimX = ox0 - 18;
+    ctx.strokeStyle = 'rgba(56,189,248,0.5)';
+    ctx.beginPath();
+    ctx.moveTo(dimX, oy0); ctx.lineTo(dimX, oy0 + drawH);
+    ctx.moveTo(dimX - 4, oy0); ctx.lineTo(dimX + 4, oy0);
+    ctx.moveTo(dimX - 4, oy0 + drawH); ctx.lineTo(dimX + 4, oy0 + drawH);
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(dimX - 12, oy0 + drawH / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillStyle = 'rgba(148,163,184,0.9)';
+    ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${totalH} px`, 0, 0);
+    ctx.restore();
+
+    // Map slots to assigned cluster nodes
+    const slotMap = new Map();
+    projClusterNodes.forEach((n, idx) => {
+      const slot = projSlotSelections.get(n.host) || `${idx % cols},${Math.floor(idx / cols)}`;
+      slotMap.set(slot, {
+        node: n,
+        rot: Number(projSlotRotations.get(n.host) || 0)
+      });
+    });
+
+    // Draw each screen tile
+    const tilePalette = ['rgba(56,189,248,0.13)', 'rgba(99,102,241,0.14)', 'rgba(14,165,233,0.13)', 'rgba(139,92,246,0.14)'];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const sx = ox0 + colX[c] * scale;
+        const sy = oy0 + rowY[r] * scale;
+        const sw = colW[c] * scale;
+        const sh = rowH[r] * scale;
+        const assigned = slotMap.get(`${c},${r}`);
+        const isActive = assigned && assigned.node.host === projActiveHost;
+
+        ctx.fillStyle = isActive ? 'rgba(245,158,11,0.16)' : tilePalette[(r * cols + c) % tilePalette.length];
+        ctx.fillRect(sx, sy, sw, sh);
+        ctx.strokeStyle = isActive ? '#f59e0b' : 'rgba(56,189,248,0.72)';
+        ctx.lineWidth = isActive ? 2 : 1.3;
+        ctx.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sh - 1);
+
+        // Tile center labels
+        const cx = sx + sw / 2;
+        const cy = sy + sh / 2;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = isActive ? '#fde68a' : '#f1f5f9';
+        ctx.font = `bold ${Math.max(11, Math.min(16, Math.round(sh * 0.12)))}px system-ui, -apple-system, sans-serif`;
+        const hostTitle = assigned
+          ? (assigned.node.isLocal ? '本机' : (assigned.node.name || assigned.node.host))
+          : '未分配设备';
+        ctx.fillText(`${r + 1}行${c + 1}列 · ${hostTitle}`, cx, cy - 14);
+
+        const rot = assigned ? assigned.rot : 0;
+        ctx.fillStyle = '#38bdf8';
+        ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText(`${colW[c]}×${rowH[r]} · 旋转 ${rot}°`, cx, cy + 5);
+
+        ctx.fillStyle = 'rgba(148,163,184,0.85)';
+        ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText(`X:${colX[c]}–${colX[c] + colW[c]}  Y:${rowY[r]}–${rowY[r] + rowH[r]}`, cx, cy + 21);
+      }
+    }
+
+    // Draw expressive overlap bands for every horizontal & vertical seam
+    const drawPill = (px, py, text, bg, fg) => {
+      ctx.save();
+      ctx.font = 'bold 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const tw = ctx.measureText(text).width + 12;
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(px - tw / 2, py - 10, tw, 20, 6) : ctx.rect(px - tw / 2, py - 10, tw, 20);
+      ctx.fill();
+      ctx.strokeStyle = fg;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = fg;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, px, py);
+      ctx.restore();
+    };
+
+    for (let s = 0; s < cols - 1; s++) {
+      const ov = seamPxX[s] || 0;
+      const sx = ox0 + colX[s + 1] * scale;
+      const sw = ov * scale;
+      if (blendEnabled && ov > 0) {
+        const grad = ctx.createLinearGradient(sx, 0, sx + sw, 0);
+        grad.addColorStop(0, 'rgba(16,185,129,0.12)');
+        grad.addColorStop(0.5, 'rgba(45,212,191,0.42)');
+        grad.addColorStop(1, 'rgba(16,185,129,0.12)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(sx, oy0, sw, drawH);
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(sx + 0.5, oy0 + 0.5, Math.max(1, sw - 1), drawH - 1);
+        ctx.setLineDash([]);
+        const pct = ((ov / Math.min(colW[s], colW[s + 1])) * 100).toFixed(1);
+        drawPill(sx + sw / 2, oy0 + drawH + 18, `↔ ${ov}px (${pct}%)`, 'rgba(6,78,59,0.92)', '#6ee7b7');
+      } else {
+        ctx.strokeStyle = 'rgba(248,250,252,0.45)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(sx, oy0); ctx.lineTo(sx, oy0 + drawH); ctx.stroke();
+        ctx.setLineDash([]);
+        drawPill(sx, oy0 + drawH + 18, '0px 纯拼接', 'rgba(30,41,59,0.9)', '#cbd5e1');
+      }
+    }
+
+    for (let s = 0; s < rows - 1; s++) {
+      const ov = seamPxY[s] || 0;
+      const sy = oy0 + rowY[s + 1] * scale;
+      const sh = ov * scale;
+      if (blendEnabled && ov > 0) {
+        const grad = ctx.createLinearGradient(0, sy, 0, sy + sh);
+        grad.addColorStop(0, 'rgba(16,185,129,0.12)');
+        grad.addColorStop(0.5, 'rgba(45,212,191,0.42)');
+        grad.addColorStop(1, 'rgba(16,185,129,0.12)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(ox0, sy, drawW, sh);
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(ox0 + 0.5, sy + 0.5, drawW - 1, Math.max(1, sh - 1));
+        ctx.setLineDash([]);
+        const pct = ((ov / Math.min(rowH[s], rowH[s + 1])) * 100).toFixed(1);
+        drawPill(ox0 + drawW / 2, sy + sh / 2, `↕ ${ov}px (${pct}%)`, 'rgba(6,78,59,0.92)', '#6ee7b7');
+      } else {
+        ctx.strokeStyle = 'rgba(248,250,252,0.45)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(ox0, sy); ctx.lineTo(ox0 + drawW, sy); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    if ($('projPointInfo')) {
+      $('projPointInfo').textContent = `画面拼接拓扑预览：${cols}×${rows} · 合成 ${totalW}×${totalH}px（拖动右侧接缝滑块实时调节重叠带）`;
+    }
+  }
+
   function renderProjCanvas() {
     const canvas = $('projCanvas');
     if (!canvas || !projCfg) return;
     const { dpr, cssW, cssH } = syncProjCanvasDpr(canvas);
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const gridBtns = $('projGridActionBtns');
+    if (gridBtns) gridBtns.hidden = projActiveTab !== 'grid';
+
+    if (projActiveTab === 'layout') {
+      renderProjLayoutCanvas(ctx, cssW, cssH);
+      return;
+    }
+
     const { padX, padY, w, h } = projCanvasLayout(canvas);
     const [outW, outH] = projOutputRes();
 
@@ -3824,29 +4056,34 @@
     }
     ctx.setLineDash([]);
 
-    // Control point handles (clean anti-aliased dots; highlight affected row/col/all in amber!)
+    // Control point handles ONLY visible & editable on 'grid' (几何校正) tab!
     const count = gc * gr;
     if (projSelectedIdx >= count) projSelectedIdx = 0;
-    const affected = new Set(projAffectedIndices(projSelectedIdx, gc, gr));
-    for (let idx = 0; idx < count; idx++) {
-      const x = toX(pts[idx * 2]);
-      const y = toY(pts[idx * 2 + 1]);
-      const selected = idx === projSelectedIdx;
-      const linked = !selected && affected.has(idx);
-      ctx.beginPath();
-      ctx.arc(x, y, selected ? 5.8 : (linked ? 4.8 : 3.6), 0, Math.PI * 2);
-      ctx.fillStyle = selected ? '#f59e0b' : (linked ? '#fbbf24' : '#38bdf8');
-      ctx.fill();
-      ctx.lineWidth = 1.25;
-      ctx.strokeStyle = '#0f172a';
-      ctx.stroke();
+    if (projActiveTab === 'grid') {
+      const affected = new Set(projAffectedIndices(projSelectedIdx, gc, gr));
+      for (let idx = 0; idx < count; idx++) {
+        const x = toX(pts[idx * 2]);
+        const y = toY(pts[idx * 2 + 1]);
+        const selected = idx === projSelectedIdx;
+        const linked = !selected && affected.has(idx);
+        ctx.beginPath();
+        ctx.arc(x, y, selected ? 5.8 : (linked ? 4.8 : 3.6), 0, Math.PI * 2);
+        ctx.fillStyle = selected ? '#f59e0b' : (linked ? '#fbbf24' : '#38bdf8');
+        ctx.fill();
+        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = '#0f172a';
+        ctx.stroke();
+      }
+      const rSel = Math.floor(projSelectedIdx / gc) + 1;
+      const cSel = (projSelectedIdx % gc) + 1;
+      const pxX = (offX + pts[projSelectedIdx * 2] * outW).toFixed(1);
+      const pxY = (offY + pts[projSelectedIdx * 2 + 1] * outH).toFixed(1);
+      $('projPointInfo').textContent = `当前点 (行 ${rSel}, 列 ${cSel})：X ${pxX} · Y ${pxY} px（拖拽或方向键微调）`;
+    } else if (projActiveTab === 'blend') {
+      $('projPointInfo').textContent = '边缘羽化预览（单机与拼接均支持四周羽化；如需调整网格请切回「几何校正」）';
+    } else {
+      $('projPointInfo').textContent = '色彩调节预览（网格控制点已锁定，如需调整请切回「几何校正」）';
     }
-
-    const rSel = Math.floor(projSelectedIdx / gc) + 1;
-    const cSel = (projSelectedIdx % gc) + 1;
-    const pxX = (offX + pts[projSelectedIdx * 2] * outW).toFixed(1);
-    const pxY = (offY + pts[projSelectedIdx * 2 + 1] * outH).toFixed(1);
-    $('projPointInfo').textContent = `当前点 (行 ${rSel}, 列 ${cSel})：X ${pxX} · Y ${pxY} px`;
   }
 
   function renderProjUi() {
@@ -3867,6 +4104,17 @@
         badge.textContent = `${projCfg.gridCols}×${projCfg.gridRows} ${projCfg.warpType === 'curve' ? '曲线' : '直线'}融合中`;
         badge.className = 'badge accent';
       }
+    }
+
+    const layoutBadge = $('projLayoutModeBadge');
+    if (layoutBadge) {
+      const isStitched = (projCfg.canvasTotalW || 0) > outW || (projCfg.canvasTotalH || 0) > outH
+        || (projCfg.cropLeft || 0) > 0.001 || (projCfg.cropRight ?? 1) < 0.999
+        || (projCfg.cropTop || 0) > 0.001 || (projCfg.cropBottom ?? 1) < 0.999;
+      layoutBadge.textContent = isStitched
+        ? `已拼接 ${projCfg.canvasTotalW || outW}×${projCfg.canvasTotalH || outH}`
+        : '单机模式';
+      layoutBadge.className = isStitched ? 'badge accent' : 'badge';
     }
 
     $('projCols').value = projCfg.gridCols || 2;
@@ -4032,11 +4280,29 @@
     const btn = e.target.closest('button[data-projtab]');
     if (!btn) return;
     const tab = btn.dataset.projtab;
+    projActiveTab = tab;
+    projDraggingIdx = -1;
     Array.from($('projTabs').querySelectorAll('button')).forEach(b => b.classList.toggle('active', b === btn));
     if ($('projTabLayout')) $('projTabLayout').hidden = tab !== 'layout';
     if ($('projTabGrid')) $('projTabGrid').hidden = tab !== 'grid';
     if ($('projTabBlend')) $('projTabBlend').hidden = tab !== 'blend';
     if ($('projTabColor')) $('projTabColor').hidden = tab !== 'color';
+    if (tab === 'layout') {
+      renderProjSeamInputs();
+      renderProjGroupAssign();
+    }
+    renderProjCanvas();
+  };
+
+  if ($('projExitLayoutBtn')) $('projExitLayoutBtn').onclick = async () => {
+    try {
+      await request('/projection' + projHostQuery(), 'PUT', {
+        cropLeft: 0, cropRight: 1, cropTop: 0, cropBottom: 1,
+        canvasOffsetX: 0, canvasOffsetY: 0, canvasTotalW: 0, canvasTotalH: 0
+      });
+      await loadProjection();
+      notice('projMessage', '已退出多机拼接，恢复为单机独立模式（保留网格与四周羽化）');
+    } catch (e) { fail('projMessage', e, '恢复单机失败'); }
   };
 
   if ($('syncClusterMediaBtn')) $('syncClusterMediaBtn').onclick = async () => {
@@ -4061,9 +4327,9 @@
     await loadProjCluster();
     notice('projMessage', `已发现 ${projClusterNodes.length} 台设备`);
   };
-  if ($('projGrpCols')) $('projGrpCols').oninput = () => { renderProjSeamInputs(); renderProjGroupAssign(); };
-  if ($('projGrpRows')) $('projGrpRows').oninput = () => { renderProjSeamInputs(); renderProjGroupAssign(); };
-  if ($('projGrpBlendMode')) $('projGrpBlendMode').onchange = () => { renderProjSeamInputs(); renderProjGroupAssign(); };
+  if ($('projGrpCols')) $('projGrpCols').oninput = () => { renderProjSeamInputs(); renderProjGroupAssign(); renderProjCanvas(); };
+  if ($('projGrpRows')) $('projGrpRows').oninput = () => { renderProjSeamInputs(); renderProjGroupAssign(); renderProjCanvas(); };
+  if ($('projGrpBlendMode')) $('projGrpBlendMode').onchange = () => { renderProjSeamInputs(); renderProjGroupAssign(); renderProjCanvas(); };
   if ($('projGrpOverlapUnit')) $('projGrpOverlapUnit').onchange = () => {
     const unit = $('projGrpOverlapUnit').value;
     const [outW, outH] = projOutputRes();
@@ -4075,6 +4341,7 @@
     }
     renderProjSeamInputs();
     renderProjGroupAssign();
+    renderProjCanvas();
   };
   if ($('screenRotation')) {
     (async () => {
@@ -4291,6 +4558,7 @@
       return [(cx - padX) / w, (cy - padY) / h, cx, cy];
     };
     projCanvas.addEventListener('pointerdown', ev => {
+      if (projActiveTab !== 'grid') return;
       if (!projCfg || !Array.isArray(projCfg.points)) return;
       projCanvas.focus();
       const [, , cx, cy] = pointerToNorm(ev);
@@ -4316,6 +4584,7 @@
       }
     });
     projCanvas.addEventListener('pointermove', ev => {
+      if (projActiveTab !== 'grid') return;
       if (projDraggingIdx < 0 || !projCfg || !projDragStartPts) return;
       const distPx = Math.hypot(ev.clientX - projDragStartClientX, ev.clientY - projDragStartClientY);
       if (!projDragMoved && distPx < 5) return;
@@ -4350,10 +4619,10 @@
     });
   }
 
-  // Global keyboard shortcuts while Projection Modal is open
+  // Global keyboard shortcuts while Projection Modal is open (STRICTLY on 'grid' tab only!)
   window.addEventListener('keydown', ev => {
     const modal = $('projectionModal');
-    if (!modal || modal.hidden || !projCfg || !Array.isArray(projCfg.points)) return;
+    if (!modal || modal.hidden || projActiveTab !== 'grid' || !projCfg || !Array.isArray(projCfg.points)) return;
     const tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toUpperCase() : '';
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
 

@@ -1544,6 +1544,14 @@ input[type="range"]::-webkit-slider-thumb {
   .in-use-tag { display: none; }
 }
 
+.proj-seam-stack { display: flex; flex-direction: column; gap: 8px; }
+.proj-seam-row { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(56, 189, 248, 0.22); }
+.proj-seam-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-2); }
+.proj-seam-head strong { color: #34d399; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }
+.proj-seam-inputs { display: flex; align-items: center; gap: 8px; }
+.proj-seam-inputs input[type="range"] { flex: 1; min-width: 0; accent-color: #2dd4bf; }
+.proj-seam-inputs input[type="number"] { width: 72px; padding: 4px 6px; font-size: 12px; text-align: right; }
+
 /* ================= PROJECTION BLENDING MODAL ================= */
 .proj-dialog { width: min(1260px, 96vw); height: min(840px, 92vh); }
 .proj-head { align-items: center; flex-wrap: nowrap; gap: 12px; }
