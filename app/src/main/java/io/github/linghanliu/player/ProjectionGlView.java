@@ -875,6 +875,7 @@ final class ProjectionGlView extends GLSurfaceView {
             if (cfg.testPattern) {
                 String pKey = surfaceW + "x" + surfaceH + "|" + cfg.mode + "|" + cfg.patternType + "|"
                         + cfg.warpType + "|" + cfg.gridCols + "x" + cfg.gridRows + "|" + cfg.selectedPoint + "|"
+                        + cfg.screenRotation + "|"
                         + cfg.canvasOffsetX + "," + cfg.canvasOffsetY + "," + cfg.canvasTotalW + "x" + cfg.canvasTotalH + "|"
                         + Math.round(cfg.blendLeft * 1000) + "," + Math.round(cfg.blendRight * 1000) + ","
                         + Math.round(cfg.blendTop * 1000) + "," + Math.round(cfg.blendBottom * 1000) + "|"
@@ -1552,7 +1553,8 @@ final class ProjectionGlView extends GLSurfaceView {
             hudTxt.setTextAlign(Paint.Align.CENTER);
             hudTxt.setTextSize(Math.max(22f, bh * 0.024f));
             hudTxt.setColor(Color.WHITE);
-            String line1 = w + " × " + h + ("scalable".equals(cfg.mode)
+            String line1 = w + " × " + h + (cfg.screenRotation != 0 ? (" · 旋转 " + cfg.screenRotation + "°") : "")
+                    + ("scalable".equals(cfg.mode)
                     ? " · Scalable LUT"
                     : (" · " + cfg.gridCols + "×" + cfg.gridRows + ("curve".equals(cfg.warpType) ? " 曲线" : " 直线")));
             String line2 = "";
@@ -1573,9 +1575,19 @@ final class ProjectionGlView extends GLSurfaceView {
                 drawTag(cv, bw * 0.5f, bh * 0.5f + 18f, line2, Paint.Align.CENTER, subTxt, bg);
             }
 
+            Bitmap uploadBmp = bmp;
+            if (cfg.screenRotation != 0) {
+                android.graphics.Matrix m = new android.graphics.Matrix();
+                m.postRotate(cfg.screenRotation);
+                Bitmap rotBmp = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
+                if (rotBmp != bmp) {
+                    bmp.recycle();
+                    uploadBmp = rotBmp;
+                }
+            }
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPattern);
-            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
-            bmp.recycle();
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, uploadBmp, 0);
+            uploadBmp.recycle();
         }
 
         private static void drawTag(Canvas cv, float x, float y, String text, Paint.Align align, Paint txt, Paint bg) {
