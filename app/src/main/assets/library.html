@@ -908,6 +908,15 @@
                 <label for="projGrpRows">纵向台数</label>
                 <input id="projGrpRows" type="number" min="1" max="8" step="1" value="1">
               </div>
+              <div class="field" style="grid-column: 1 / -1;">
+                <label for="projGrpRotation">全组屏幕朝向（从端跟随主端一致）</label>
+                <select id="projGrpRotation">
+                  <option value="0" selected>0°（默认横屏 · 1920×1080）</option>
+                  <option value="90">90°（顺时针竖屏 · 1080×1920）</option>
+                  <option value="180">180°（倒置横屏 · 1920×1080）</option>
+                  <option value="270">270°（逆时针竖屏 · 1080×1920）</option>
+                </select>
+              </div>
             </div>
             <div id="projSeamOverlapsBox" class="proj-seam-stack" style="margin-top:8px;"></div>
             <div class="field">

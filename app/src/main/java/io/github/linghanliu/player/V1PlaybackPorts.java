@@ -1206,6 +1206,11 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                     }
                 }
                 ClusterProjectionChannel.callPeer(host, "PLAYLIST_SYNC", plSpec.toString(), null, 8000);
+                // Keep slave screenRotation aligned with Master
+                JsonObject rotPatch = new JsonObject();
+                rotPatch.addProperty("screenRotation", projectionConfig.screenRotation);
+                try { ClusterProjectionChannel.callPeer(host, "PUT", rotPatch.toString(), null, 3500); }
+                catch (IOException ignored) { }
                 r.addProperty("ok", true);
                 r.addProperty("transferred", hostTx);
                 r.addProperty("skipped", hostSkip);
@@ -1839,24 +1844,20 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         int baseOutW = disp[0] > 0 ? disp[0] : 1920;
         int baseOutH = disp[1] > 0 ? disp[1] : 1080;
 
+        // Unified rotation & resolution across Master and all Slaves
+        int unifiedRot = req.has("screenRotation")
+                ? ProjectionConfig.normalizeRotation(req.get("screenRotation").getAsInt())
+                : projectionConfig.screenRotation;
+        int effOutW = (unifiedRot == 90 || unifiedRot == 270) ? baseOutH : baseOutW;
+        int effOutH = (unifiedRot == 90 || unifiedRot == 270) ? baseOutW : baseOutH;
+
         JsonArray assignments = req.has("assignments") && req.get("assignments").isJsonArray()
                 ? req.getAsJsonArray("assignments") : new JsonArray();
 
-        // Determine per-column width & per-row height accounting for per-screen 0/90/180/270 rotation
         int[] colW = new int[totalCols];
         int[] rowH = new int[totalRows];
-        java.util.Arrays.fill(colW, baseOutW);
-        java.util.Arrays.fill(rowH, baseOutH);
-        for (int i = 0; i < assignments.size(); i++) {
-            JsonObject item = assignments.get(i).getAsJsonObject();
-            int col = item.has("col") ? Math.max(0, Math.min(totalCols - 1, item.get("col").getAsInt())) : 0;
-            int row = item.has("row") ? Math.max(0, Math.min(totalRows - 1, item.get("row").getAsInt())) : 0;
-            int rot = item.has("rotation") ? ProjectionConfig.normalizeRotation(item.get("rotation").getAsInt()) : 0;
-            int effW = (rot == 90 || rot == 270) ? baseOutH : baseOutW;
-            int effH = (rot == 90 || rot == 270) ? baseOutW : baseOutH;
-            colW[col] = effW;
-            rowH[row] = effH;
-        }
+        java.util.Arrays.fill(colW, effOutW);
+        java.util.Arrays.fill(rowH, effOutH);
 
         // Per-seam horizontal & vertical overlaps (each seam independently controlled in px or %)
         int[] seamOvPxX = new int[Math.max(0, totalCols - 1)];
@@ -1926,11 +1927,10 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             String host = item.has("host") ? item.get("host").getAsString() : "local";
             int col = item.has("col") ? Math.max(0, Math.min(totalCols - 1, item.get("col").getAsInt())) : 0;
             int row = item.has("row") ? Math.max(0, Math.min(totalRows - 1, item.get("row").getAsInt())) : 0;
-            int rot = item.has("rotation") ? ProjectionConfig.normalizeRotation(item.get("rotation").getAsInt()) : 0;
 
             JsonObject patch = new JsonObject();
             patch.addProperty("enabled", blendEnabled);
-            patch.addProperty("screenRotation", rot);
+            patch.addProperty("screenRotation", unifiedRot);
             patch.addProperty("mode", "grid");
             patch.addProperty("canvasOffsetX", colX[col]);
             patch.addProperty("canvasOffsetY", rowY[row]);

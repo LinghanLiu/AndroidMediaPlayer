@@ -3390,7 +3390,10 @@
     box.innerHTML = '';
     if (box.hidden) return;
 
-    const [outW, outH] = projOutputRes();
+    const [baseOutW, baseOutH] = projOutputRes();
+    const rot = Number($('projGrpRotation')?.value ?? (projCfg ? (projCfg.screenRotation || 0) : 0)) || 0;
+    const outW = (rot === 90 || rot === 270) ? baseOutH : baseOutW;
+    const outH = (rot === 90 || rot === 270) ? baseOutW : baseOutH;
     const buildSeamRow = (axis, s, label, arr, baseDim, defPct, defPx) => {
       const maxVal = unit === 'px' ? Math.round(baseDim * 0.45) : 45;
       if (arr[s] === undefined) arr[s] = unit === 'px' ? defPx : defPct;
@@ -3452,24 +3455,18 @@
     const rows = Math.max(1, Math.min(8, Number($('projGrpRows')?.value) || 1));
     const blendEnabled = ($('projGrpBlendMode')?.value || 'blend') === 'blend';
     const unit = $('projGrpOverlapUnit')?.value || 'percent';
+    const screenRotation = Number($('projGrpRotation')?.value ?? (projCfg ? (projCfg.screenRotation || 0) : 0)) || 0;
+    const effW = (screenRotation === 90 || screenRotation === 270) ? baseOutH : baseOutW;
+    const effH = (screenRotation === 90 || screenRotation === 270) ? baseOutW : baseOutH;
 
-    const colW = new Array(cols).fill(baseOutW);
-    const rowH = new Array(rows).fill(baseOutH);
-    projClusterNodes.forEach((n, idx) => {
-      const slot = projSlotSelections.get(n.host) || `${idx % cols},${Math.floor(idx / cols)}`;
-      const [c, r] = slot.split(',').map(Number);
-      const rot = Number(projSlotRotations.get(n.host) || 0);
-      if (c >= 0 && c < cols && r >= 0 && r < rows) {
-        colW[c] = (rot === 90 || rot === 270) ? baseOutH : baseOutW;
-        rowH[r] = (rot === 90 || rot === 270) ? baseOutW : baseOutH;
-      }
-    });
+    const colW = new Array(cols).fill(effW);
+    const rowH = new Array(rows).fill(effH);
 
     const seamPxX = [];
     for (let s = 0; s < cols - 1; s++) {
       const minW = Math.min(colW[s], colW[s + 1]);
       if (!blendEnabled) { seamPxX.push(0); continue; }
-      const raw = projSeamValuesX[s] !== undefined ? projSeamValuesX[s] : (unit === 'px' ? 288 : 15);
+      const raw = projSeamValuesX[s] !== undefined ? projSeamValuesX[s] : (unit === 'px' ? Math.round(minW * 0.15) : 15);
       const px = unit === 'px' ? Math.round(raw) : Math.round(minW * Math.min(45, Math.max(0, raw)) / 100);
       seamPxX.push(Math.max(0, Math.min(Math.round(minW * 0.45), px)));
     }
@@ -3477,7 +3474,7 @@
     for (let s = 0; s < rows - 1; s++) {
       const minH = Math.min(rowH[s], rowH[s + 1]);
       if (!blendEnabled) { seamPxY.push(0); continue; }
-      const raw = projSeamValuesY[s] !== undefined ? projSeamValuesY[s] : (unit === 'px' ? 162 : 15);
+      const raw = projSeamValuesY[s] !== undefined ? projSeamValuesY[s] : (unit === 'px' ? Math.round(minH * 0.15) : 15);
       const px = unit === 'px' ? Math.round(raw) : Math.round(minH * Math.min(45, Math.max(0, raw)) / 100);
       seamPxY.push(Math.max(0, Math.min(Math.round(minH * 0.45), px)));
     }
@@ -3492,12 +3489,12 @@
 
     if ($('projFinalResVal')) $('projFinalResVal').textContent = `${totalW} × ${totalH}`;
     if ($('projFinalResSub')) {
-      const parts = [blendEnabled ? '投影融合模式' : '无融合拼接模式'];
+      const parts = [blendEnabled ? '投影融合模式' : '无融合拼接模式', `统一 ${effW}×${effH} · ${screenRotation}°`];
       if (seamPxX.length) parts.push(`横向重叠 [${seamPxX.join(', ')}]px`);
       if (seamPxY.length) parts.push(`纵向重叠 [${seamPxY.join(', ')}]px`);
       $('projFinalResSub').textContent = parts.join(' · ');
     }
-    return { outW: baseOutW, outH: baseOutH, cols, rows, colW, rowH, colX, rowY, seamPxX, seamPxY, totalW, totalH, blendEnabled, unit };
+    return { outW: effW, outH: effH, cols, rows, colW, rowH, colX, rowY, seamPxX, seamPxY, totalW, totalH, blendEnabled, unit, screenRotation };
   }
 
   function renderProjClusterUi() {
@@ -3563,27 +3560,7 @@
       }
       sel.onchange = () => { projSlotSelections.set(n.host, sel.value); updateProjFinalResPreview(); renderProjCanvas(); };
 
-      const rotSel = document.createElement('select');
-      rotSel.dataset.host = n.host;
-      rotSel.dataset.role = 'rot';
-      rotSel.style.width = '78px';
-      [0, 90, 180, 270].forEach(deg => {
-        const o = document.createElement('option');
-        o.value = String(deg);
-        o.textContent = `${deg}°`;
-        rotSel.appendChild(o);
-      });
-      const savedRot = projSlotRotations.has(n.host) ? projSlotRotations.get(n.host) : (n.isLocal && projCfg ? (projCfg.screenRotation || 0) : 0);
-      rotSel.value = String(savedRot);
-      projSlotRotations.set(n.host, Number(savedRot));
-      rotSel.onchange = () => {
-        projSlotRotations.set(n.host, Number(rotSel.value) || 0);
-        renderProjGroupAssign();
-        renderProjCanvas();
-      };
-
-      controlsWrap.append(sel, rotSel);
-      chip.append(title, controlsWrap);
+      chip.append(title, sel);
       list.appendChild(chip);
     });
   }
@@ -3760,14 +3737,11 @@
     ctx.fillText(`${totalH} px`, 0, 0);
     ctx.restore();
 
-    // Map slots to assigned cluster nodes
+    // Map slots to assigned cluster nodes (unified rotation & resolution with Master)
     const slotMap = new Map();
     projClusterNodes.forEach((n, idx) => {
       const slot = projSlotSelections.get(n.host) || `${idx % cols},${Math.floor(idx / cols)}`;
-      slotMap.set(slot, {
-        node: n,
-        rot: Number(projSlotRotations.get(n.host) || 0)
-      });
+      slotMap.set(slot, { node: n, rot: layout.screenRotation || 0 });
     });
 
     // Draw each screen tile
@@ -3799,7 +3773,7 @@
           : '未分配设备';
         ctx.fillText(`${r + 1}行${c + 1}列 · ${hostTitle}`, cx, cy - 14);
 
-        const rot = assigned ? assigned.rot : 0;
+        const rot = layout.screenRotation || 0;
         ctx.fillStyle = '#38bdf8';
         ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillText(`${colW[c]}×${rowH[r]} · 旋转 ${rot}°`, cx, cy + 5);
@@ -4330,6 +4304,7 @@
   if ($('projGrpCols')) $('projGrpCols').oninput = () => { renderProjSeamInputs(); renderProjGroupAssign(); renderProjCanvas(); };
   if ($('projGrpRows')) $('projGrpRows').oninput = () => { renderProjSeamInputs(); renderProjGroupAssign(); renderProjCanvas(); };
   if ($('projGrpBlendMode')) $('projGrpBlendMode').onchange = () => { renderProjSeamInputs(); renderProjGroupAssign(); renderProjCanvas(); };
+  if ($('projGrpRotation')) $('projGrpRotation').onchange = () => { renderProjSeamInputs(); renderProjGroupAssign(); renderProjCanvas(); };
   if ($('projGrpOverlapUnit')) $('projGrpOverlapUnit').onchange = () => {
     const unit = $('projGrpOverlapUnit').value;
     const [outW, outH] = projOutputRes();
@@ -4347,15 +4322,23 @@
     (async () => {
       try {
         const { value } = await request('/projection', 'GET');
-        if (value && $('screenRotation')) $('screenRotation').value = String(value.screenRotation || 0);
+        const deg = String(value?.screenRotation || 0);
+        if ($('screenRotation')) $('screenRotation').value = deg;
+        if ($('projGrpRotation')) $('projGrpRotation').value = deg;
       } catch (_) {}
     })();
     $('screenRotation').onchange = async () => {
       const deg = Number($('screenRotation').value) || 0;
+      if ($('projGrpRotation')) $('projGrpRotation').value = String(deg);
       try {
         const { value } = await request('/projection', 'PUT', { screenRotation: deg });
         if (projCfg && projActiveHost === 'local') projCfg.screenRotation = value.screenRotation || 0;
-        notice('settingsMessage', `屏幕旋转已切换为 ${deg}°`);
+        // Propagate unified rotation to all discovered cluster clients
+        const remoteHosts = projClusterNodes.filter(n => !n.isLocal).map(n => n.host);
+        if (remoteHosts.length > 0) {
+          await request('/projection/group/action', 'POST', { hosts: remoteHosts, patch: { screenRotation: deg } }).catch(() => {});
+        }
+        notice('settingsMessage', `屏幕旋转已切换为 ${deg}°${remoteHosts.length ? `（已同步 ${remoteHosts.length} 台从端）` : ''}`);
       } catch (e) { fail('settingsMessage', e, '切换屏幕旋转失败'); }
     };
   }
@@ -4378,6 +4361,7 @@
     const totalRows = Math.max(1, Math.min(8, Number($('projGrpRows').value) || 1));
     const blendEnabled = ($('projGrpBlendMode')?.value || 'blend') === 'blend';
     const overlapUnit = $('projGrpOverlapUnit')?.value || 'percent';
+    const screenRotation = Number($('projGrpRotation')?.value ?? 0) || 0;
     const seamOverlapsX = Array.from({ length: Math.max(0, totalCols - 1) }, (_, s) =>
       projSeamValuesX[s] !== undefined ? projSeamValuesX[s] : (overlapUnit === 'px' ? 288 : 15));
     const seamOverlapsY = Array.from({ length: Math.max(0, totalRows - 1) }, (_, s) =>
@@ -4387,16 +4371,16 @@
     const assignments = Array.from($('projGrpAssignList').querySelectorAll('select[data-role="slot"]')).map(sel => {
       projSlotSelections.set(sel.dataset.host, sel.value);
       const [col, row] = sel.value.split(',').map(Number);
-      const rotation = Number(projSlotRotations.get(sel.dataset.host) || 0);
-      return { host: sel.dataset.host, col, row, rotation };
+      return { host: sel.dataset.host, col, row };
     });
     try {
       const { value } = await request('/projection/group/layout', 'POST', {
-        totalCols, totalRows, blendEnabled, overlapUnit, seamOverlapsX, seamOverlapsY, sliceMode, linkSync, assignments
+        totalCols, totalRows, blendEnabled, overlapUnit, screenRotation, seamOverlapsX, seamOverlapsY, sliceMode, linkSync, assignments
       });
+      if ($('screenRotation')) $('screenRotation').value = String(screenRotation);
       const okCount = (value.results || []).filter(r => r.ok).length;
       await Promise.all([loadProjCluster(), loadProjection(), loadSync(true)]);
-      notice('projMessage', `已应用拼接方案（合成 ${value.totalWidth}×${value.totalHeight}，成功 ${okCount}/${assignments.length} 台）`);
+      notice('projMessage', `已应用拼接方案（统一 ${screenRotation}° · 合成 ${value.totalWidth}×${value.totalHeight}，成功 ${okCount}/${assignments.length} 台）`);
     } catch (e) { fail('projMessage', e, '下发拼接方案失败'); }
   };
 
