@@ -4389,6 +4389,10 @@
     $('projCols').value = projCfg.gridCols || 2;
     $('projRows').value = projCfg.gridRows || 2;
     $('projWarpType').value = projCfg.warpType === 'curve' ? 'curve' : 'linear';
+    const curDensity = (projCfg.meshDensity === 'low' || projCfg.meshDensity === 'high') ? projCfg.meshDensity : 'medium';
+    document.querySelectorAll('#projMeshDensitySeg button[data-density]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.density === curDensity);
+    });
 
     const fmtPxPct = (pct, dim) => `${Math.round((pct / 100) * dim)}px (${pct}%)`;
     const setRange = (id, valId, v, fmt) => {
@@ -4732,6 +4736,17 @@
     renderProjUi();
     queueProjPatch({ warpType: projCfg.warpType, enabled: true }, true);
   };
+  document.querySelectorAll('#projMeshDensitySeg button[data-density]').forEach(btn => {
+    btn.onclick = () => {
+      if (!projCfg) return;
+      const nextDensity = btn.dataset.density || 'medium';
+      if (projCfg.meshDensity === nextDensity) return;
+      pushProjUndo();
+      projCfg.meshDensity = nextDensity;
+      renderProjUi();
+      queueProjPatch({ meshDensity: nextDensity }, true);
+    };
+  });
 
   if ($('projResetPointsBtn')) $('projResetPointsBtn').onclick = () => {
     if (!projCfg) return;

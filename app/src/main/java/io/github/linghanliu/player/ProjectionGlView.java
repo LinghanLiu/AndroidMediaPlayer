@@ -38,7 +38,6 @@ import javax.microedition.khronos.opengles.GL10;
  */
 final class ProjectionGlView extends GLSurfaceView {
     private static final String TAG = "AmpProjGL";
-    private static final int MESH_CELL_PX = 20;
 
     interface SurfaceListener {
         void onVideoSurfaceReady(Surface surface);
@@ -175,7 +174,7 @@ final class ProjectionGlView extends GLSurfaceView {
         private static final String FRAG_BODY =
                 "varying vec2 vTex;\n" +
                 "varying vec2 vBlend;\n" +
-                "uniform mat4 uStMatrix;\n" +
+                "uniform mat4 uFragStMatrix;\n" +
                 "uniform sampler2D uWarpTex;\n" +
                 "uniform sampler2D uMaskTex;\n" +
                 "uniform sampler2D uPatternTex;\n" +
@@ -196,7 +195,7 @@ final class ProjectionGlView extends GLSurfaceView {
                 "    vec4 enc = texture2D(uWarpTex, vBlend);\n" +
                 "    float su = (enc.r * 256.0 + enc.g) / 257.0;\n" +
                 "    float sv = (enc.b * 256.0 + enc.a) / 257.0;\n" +
-                "    srcUv = (uStMatrix * vec4(su, 1.0 - sv, 0.0, 1.0)).xy;\n" +
+                "    srcUv = (uFragStMatrix * vec4(su, 1.0 - sv, 0.0, 1.0)).xy;\n" +
                 "    alpha = texture2D(uMaskTex, vBlend).r;\n" +
                 "  }\n" +
                 "  vec3 col = vec3(0.0);\n" +
@@ -269,10 +268,9 @@ final class ProjectionGlView extends GLSurfaceView {
                 OES_SAMPLE_FN +
                 FRAG_BODY;
 
-        /** Lightweight FP24-direct-lookup shader for 60fps video playback (no test pattern / LUT / mask). */
+        /** Lightweight FP24-direct-lookup shader for 60fps video playback (no test pattern / LUT / mask / fwidth). */
         private static final String FRAG_OES_FAST =
                 "#extension GL_OES_EGL_image_external : require\n" +
-                "#extension GL_OES_standard_derivatives : enable\n" +
                 FRAG_PRECISION +
                 "varying vec2 vTex;\n" +
                 "varying vec2 vBlend;\n" +
@@ -287,46 +285,27 @@ final class ProjectionGlView extends GLSurfaceView {
                 "  vec3 col = texture2D(uTex, vTex).rgb;\n" +
                 "  float inBounds = step(0.0, vTex.x) * step(vTex.x, 1.0) * step(0.0, vTex.y) * step(vTex.y, 1.0);\n" +
                 "  col = clamp(((col - 0.5) * uColorBC.y + 0.5 + uColorBC.x) * uColorGain + uColorMin, 0.0, 1.0) * inBounds;\n" +
-                "  float a = 1.0;\n" +
                 "  if (uHasBlend > 0.5) {\n" +
+                "    float a = 1.0;\n" +
                 "    if (uBlendEdges.x > 0.001 && vBlend.x < uBlendEdges.x) a *= pow(clamp(vBlend.x / uBlendEdges.x, 0.0, 1.0), uBlendParams.x);\n" +
                 "    if (uBlendEdges.y > 0.001 && (1.0 - vBlend.x) < uBlendEdges.y) a *= pow(clamp((1.0 - vBlend.x) / uBlendEdges.y, 0.0, 1.0), uBlendParams.x);\n" +
                 "    if (uBlendEdges.z > 0.001 && vBlend.y < uBlendEdges.z) a *= pow(clamp(vBlend.y / uBlendEdges.z, 0.0, 1.0), uBlendParams.x);\n" +
                 "    if (uBlendEdges.w > 0.001 && (1.0 - vBlend.y) < uBlendEdges.w) a *= pow(clamp((1.0 - vBlend.y) / uBlendEdges.w, 0.0, 1.0), uBlendParams.x);\n" +
-                "  }\n" +
-                "#ifdef GL_OES_standard_derivatives\n" +
-                "  vec2 eDist = min(vBlend, 1.0 - vBlend);\n" +
-                "  vec2 eFw = max(fwidth(vBlend), vec2(0.0001));\n" +
-                "  vec2 eAa = smoothstep(vec2(0.0), eFw * 1.75, eDist);\n" +
-                "  a *= (eAa.x * eAa.y);\n" +
-                "#endif\n" +
-                "  if (uHasBlend > 0.5) {\n" +
                 "    col = clamp(col * a + vec3(uBlendParams.y * a), 0.0, 1.0);\n" +
-                "  } else {\n" +
-                "    col *= a;\n" +
                 "  }\n" +
                 "  gl_FragColor = vec4(col, 1.0);\n" +
                 "}\n";
 
-        /** Ultra-lightweight FP24-direct-lookup OES passthrough shader for 4K60 video (no blend / color / mask). */
+        /** Ultra-lightweight FP24-direct-lookup OES passthrough shader for 4K60 video (no blend / color / mask / fwidth). */
         private static final String FRAG_OES_PASSTHROUGH =
                 "#extension GL_OES_EGL_image_external : require\n" +
-                "#extension GL_OES_standard_derivatives : enable\n" +
                 FRAG_PRECISION +
                 "varying vec2 vTex;\n" +
-                "varying vec2 vBlend;\n" +
                 "uniform samplerExternalOES uTex;\n" +
                 "void main() {\n" +
                 "  vec3 col = texture2D(uTex, vTex).rgb;\n" +
                 "  float inBounds = step(0.0, vTex.x) * step(vTex.x, 1.0) * step(0.0, vTex.y) * step(vTex.y, 1.0);\n" +
-                "  col *= inBounds;\n" +
-                "#ifdef GL_OES_standard_derivatives\n" +
-                "  vec2 eDist = min(vBlend, 1.0 - vBlend);\n" +
-                "  vec2 eFw = max(fwidth(vBlend), vec2(0.0001));\n" +
-                "  vec2 eAa = smoothstep(vec2(0.0), eFw * 1.75, eDist);\n" +
-                "  col *= (eAa.x * eAa.y);\n" +
-                "#endif\n" +
-                "  gl_FragColor = vec4(col, 1.0);\n" +
+                "  gl_FragColor = vec4(col * inBounds, 1.0);\n" +
                 "}\n";
 
         private static final String FRAG_2D =
@@ -415,7 +394,7 @@ final class ProjectionGlView extends GLSurfaceView {
 
         private static final class ProgramLocs {
             final int prog;
-            final int uTex, uWarp, uMask, uPat, uUserMask, uUseSc, uHasUM, uSt, uTexelStep;
+            final int uTex, uWarp, uMask, uPat, uUserMask, uUseSc, uHasUM, uSt, uFragSt;
             final int uEdges, uParams, uBC, uGain, uMin, uTP, uHas, uHasBlend;
             final int aPos, aTex, aBlend, aOff1, aOff2;
 
@@ -429,7 +408,7 @@ final class ProjectionGlView extends GLSurfaceView {
                 uUseSc = prog != 0 ? GLES20.glGetUniformLocation(prog, "uUseScalable") : -1;
                 uHasUM = prog != 0 ? GLES20.glGetUniformLocation(prog, "uHasUserMask") : -1;
                 uSt = prog != 0 ? GLES20.glGetUniformLocation(prog, "uStMatrix") : -1;
-                uTexelStep = prog != 0 ? GLES20.glGetUniformLocation(prog, "uTexelStep") : -1;
+                uFragSt = prog != 0 ? GLES20.glGetUniformLocation(prog, "uFragStMatrix") : -1;
                 uEdges = prog != 0 ? GLES20.glGetUniformLocation(prog, "uBlendEdges") : -1;
                 uParams = prog != 0 ? GLES20.glGetUniformLocation(prog, "uBlendParams") : -1;
                 uBC = prog != 0 ? GLES20.glGetUniformLocation(prog, "uColorBC") : -1;
@@ -494,8 +473,8 @@ final class ProjectionGlView extends GLSurfaceView {
         private ShortBuffer indexBuffer;
         private FloatBuffer quadVertexBuffer;
         private boolean vboMeshAllocated = false;
-        private int meshSubdivX = 96;  // 1920 / 20px
-        private int meshSubdivY = 54;  // 1080 / 20px
+        private int meshSubdivX = 48;  // 1920 / 40px (medium default)
+        private int meshSubdivY = 27;  // 1080 / 40px (medium default)
         private float[] cachedMeshData;
         // Precomputed 1D control-point skinning weights (equivalent to Unity SkinnedMesh BoneWeights)
         private int cachedBasisCols = -1, cachedBasisRows = -1;
@@ -821,18 +800,8 @@ final class ProjectionGlView extends GLSurfaceView {
         @Override public void onSurfaceChanged(GL10 gl, int width, int height) {
             surfaceW = Math.max(1, width);
             surfaceH = Math.max(1, height);
-            int nextSubX = Math.max(16, Math.min(192, Math.round(surfaceW / (float) MESH_CELL_PX)));
-            int nextSubY = Math.max(16, Math.min(108, Math.round(surfaceH / (float) MESH_CELL_PX)));
-            if (nextSubX != meshSubdivX || nextSubY != meshSubdivY) {
-                meshSubdivX = nextSubX;
-                meshSubdivY = nextSubY;
-                vboMeshAllocated = false;
-                buildIndices();
-                synchronized (stateLock) {
-                    meshDirty = true;
-                }
-                Log.i(TAG, "Mesh grid set to " + meshSubdivX + "x" + meshSubdivY
-                        + " (" + MESH_CELL_PX + "px/cell for " + surfaceW + "x" + surfaceH + ")");
+            synchronized (stateLock) {
+                meshDirty = true;
             }
             patternDirty = true;
             GLES20.glViewport(0, 0, surfaceW, surfaceH);
@@ -942,6 +911,19 @@ final class ProjectionGlView extends GLSurfaceView {
                 }
             }
 
+            int cellPx = cfg.meshCellPx();
+            int nextSubX = Math.max(8, Math.min(192, Math.round(surfaceW / (float) cellPx)));
+            int nextSubY = Math.max(8, Math.min(108, Math.round(surfaceH / (float) cellPx)));
+            if (nextSubX != meshSubdivX || nextSubY != meshSubdivY) {
+                meshSubdivX = nextSubX;
+                meshSubdivY = nextSubY;
+                vboMeshAllocated = false;
+                buildIndices();
+                rebuildMesh = true;
+                Log.i(TAG, "Mesh grid set to " + meshSubdivX + "x" + meshSubdivY
+                        + " (density=" + cfg.meshDensity + ", " + cellPx + "px/cell for " + surfaceW + "x" + surfaceH + ")");
+            }
+
             if (rebuildMesh || vertexBuffer == null) {
                 rebuildMeshVertices(cfg);
                 if (vboMesh != 0 && vertexBuffer != null) {
@@ -1049,6 +1031,9 @@ final class ProjectionGlView extends GLSurfaceView {
                 }
             }
             GLES20.glUniformMatrix4fv(loc.uSt, 1, false, texMat, 0);
+            if (loc.uFragSt >= 0) {
+                GLES20.glUniformMatrix4fv(loc.uFragSt, 1, false, texMat, 0);
+            }
 
             if (!passthroughPath) {
                 GLES20.glUniform4f(loc.uEdges,
@@ -1093,7 +1078,9 @@ final class ProjectionGlView extends GLSurfaceView {
             int quadStride = 6 * 4;
             int meshStride = 10 * 4;
 
-            if (useScalable && quadVertexBuffer != null) {
+            boolean useFlatQuad = (useScalable || (!anisoStillPath && cfg.isFlatUnwarped() && !cfg.hasCrop()))
+                    && quadVertexBuffer != null;
+            if (useFlatQuad) {
                 GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboQuad);
                 if (aPos >= 0) { GLES20.glEnableVertexAttribArray(aPos); GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, quadStride, 0); }
                 if (aTex >= 0) { GLES20.glEnableVertexAttribArray(aTex); GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, quadStride, 2 * 4); }
@@ -1407,6 +1394,7 @@ final class ProjectionGlView extends GLSurfaceView {
             if (locOesFast != null && locOesFast.prog != 0) { GLES20.glDeleteProgram(locOesFast.prog); locOesFast = null; }
             if (locOesPass != null && locOesPass.prog != 0) { GLES20.glDeleteProgram(locOesPass.prog); locOesPass = null; }
             if (loc2d != null && loc2d.prog != 0) { GLES20.glDeleteProgram(loc2d.prog); loc2d = null; }
+            if (loc2dAniso != null && loc2dAniso.prog != 0) { GLES20.glDeleteProgram(loc2dAniso.prog); loc2dAniso = null; }
             if (listener != null) hostView.post(listener::onVideoSurfaceDestroyed);
         }
 
@@ -1425,7 +1413,6 @@ final class ProjectionGlView extends GLSurfaceView {
                 cv.drawColor(Color.WHITE);
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPattern);
                 GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
-                GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D);
                 bmp.recycle();
                 return;
             }
@@ -1451,7 +1438,6 @@ final class ProjectionGlView extends GLSurfaceView {
                 }
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texPattern);
                 GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
-                GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D);
                 bmp.recycle();
                 return;
             }

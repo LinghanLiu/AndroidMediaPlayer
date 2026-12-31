@@ -22,6 +22,7 @@ final class ProjectionConfig {
     int selectedPoint = -1;      // active control point index highlighted on projected wall
     String mode = "grid";        // "grid" | "scalable"
     String warpType = "linear";  // "linear" | "curve"
+    String meshDensity = "medium"; // "low" (64px) | "medium" (40px) | "high" (20px)
     int gridCols = 2;           // 2..16
     int gridRows = 2;           // 2..16
     float[] points = defaultGridPoints(2, 2); // normalized [0..1, 0..1], row-major (x, y)
@@ -169,8 +170,38 @@ final class ProjectionConfig {
     boolean needsGlPipeline() {
         return enabled
                 || testPattern
-                || cropLeft > 0.0005f || cropTop > 0.0005f
+                || hasCrop();
+    }
+
+    boolean hasCrop() {
+        return cropLeft > 0.0005f || cropTop > 0.0005f
                 || cropRight < 0.9995f || cropBottom < 0.9995f;
+    }
+
+    int meshCellPx() {
+        if ("low".equals(meshDensity)) return 64;
+        if ("high".equals(meshDensity)) return 20;
+        return 40;
+    }
+
+    /** True when geometry has no non-identity warp (can render with a 2-triangle fullscreen quad). */
+    boolean isFlatUnwarped() {
+        if (!enabled) return true;
+        if (!"grid".equals(mode)) return false;
+        int gc = Math.max(2, gridCols);
+        int gr = Math.max(2, gridRows);
+        if (points == null || points.length != gc * gr * 2) return true;
+        int idx = 0;
+        for (int j = 0; j < gr; j++) {
+            float ey = j / (float) (gr - 1);
+            for (int i = 0; i < gc; i++) {
+                float ex = i / (float) (gc - 1);
+                if (Math.abs(points[idx++] - ex) > 1e-4f || Math.abs(points[idx++] - ey) > 1e-4f) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     static int normalizeRotation(int deg) {
@@ -188,6 +219,7 @@ final class ProjectionConfig {
         c.selectedPoint = selectedPoint;
         c.mode = mode;
         c.warpType = warpType;
+        c.meshDensity = meshDensity;
         c.gridCols = gridCols;
         c.gridRows = gridRows;
         c.points = points != null ? points.clone() : defaultGridPoints(gridCols, gridRows);
@@ -231,6 +263,7 @@ final class ProjectionConfig {
         o.addProperty("selectedPoint", selectedPoint);
         o.addProperty("mode", mode);
         o.addProperty("warpType", warpType);
+        o.addProperty("meshDensity", meshDensity != null ? meshDensity : "medium");
         o.addProperty("gridCols", gridCols);
         o.addProperty("gridRows", gridRows);
         JsonArray arr = new JsonArray();
@@ -286,6 +319,10 @@ final class ProjectionConfig {
         if (hasPrim(o, "warpType")) {
             String w = o.get("warpType").getAsString().trim();
             if ("linear".equals(w) || "curve".equals(w)) warpType = w;
+        }
+        if (hasPrim(o, "meshDensity")) {
+            String md = o.get("meshDensity").getAsString().trim();
+            if ("low".equals(md) || "medium".equals(md) || "high".equals(md)) meshDensity = md;
         }
         int prevCols = gridCols;
         int prevRows = gridRows;
