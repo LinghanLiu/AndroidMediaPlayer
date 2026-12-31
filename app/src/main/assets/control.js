@@ -4343,6 +4343,7 @@
     renderProjSeamInputs();
     renderProjGroupAssign();
     renderProjCanvas();
+    updateProjUndoBtn();
   }
 
   let projInFlight = false;
@@ -4404,6 +4405,44 @@
   if ($('projDoneBtn')) $('projDoneBtn').onclick = closeProjectionModal;
   if ($('projectionModal')) $('projectionModal').onclick = e => { if (e.target === $('projectionModal')) closeProjectionModal(); };
 
+  const projUndoStacks = new Map(); // host -> Array<string> (JSON snapshots, max 40 steps)
+  let projLastNudgeUndoAt = 0;
+  function updateProjUndoBtn() {
+    const btn = $('projRevertBtn');
+    if (!btn) return;
+    const stack = projUndoStacks.get(projActiveHost) || [];
+    btn.disabled = stack.length === 0;
+    btn.title = stack.length > 0 ? `撤销上一步 (Ctrl+Z · 可撤销 ${stack.length} 步)` : '暂无可撤销的操作 (Ctrl+Z)';
+  }
+  function pushProjUndo() {
+    if (!projCfg) return;
+    let stack = projUndoStacks.get(projActiveHost);
+    if (!stack) { stack = []; projUndoStacks.set(projActiveHost, stack); }
+    const snap = JSON.stringify(projCfg);
+    if (stack.length > 0 && stack[stack.length - 1] === snap) return;
+    stack.push(snap);
+    if (stack.length > 40) stack.shift();
+    updateProjUndoBtn();
+  }
+  async function performProjUndo() {
+    const stack = projUndoStacks.get(projActiveHost);
+    if (!stack || stack.length === 0) return;
+    const raw = stack.pop();
+    updateProjUndoBtn();
+    try {
+      const prev = JSON.parse(raw);
+      const { value } = await request('/projection' + projHostQuery(), 'PUT', prev);
+      projCfg = value;
+      projSelectedIdx = Math.min(projSelectedIdx, Math.max(0, ((projCfg.gridCols || 2) * (projCfg.gridRows || 2)) - 1));
+      renderProjUi();
+      notice('projMessage', `已撤销（剩余 ${stack.length} 步）`);
+    } catch (e) {
+      stack.push(raw);
+      updateProjUndoBtn();
+      fail('projMessage', e, '撤销失败');
+    }
+  }
+
   const syncRemoteSwitch = (patch) => {
     if (projActiveHost !== 'local') return;
     const remoteHosts = projClusterNodes.filter(n => !n.isLocal).map(n => n.host);
@@ -4413,6 +4452,7 @@
   };
   if ($('projEnabled')) $('projEnabled').onchange = () => {
     if (!projCfg) return;
+    pushProjUndo();
     projCfg.enabled = $('projEnabled').checked;
     renderProjUi();
     queueProjPatch({ enabled: projCfg.enabled }, true);
@@ -4420,6 +4460,7 @@
   };
   if ($('projTestPattern')) $('projTestPattern').onchange = () => {
     if (!projCfg) return;
+    pushProjUndo();
     projCfg.testPattern = $('projTestPattern').checked;
     projCfg.selectedPoint = projCfg.testPattern ? projSelectedIdx : -1;
     renderProjUi();
@@ -4428,6 +4469,7 @@
   };
   if ($('projPatternType')) $('projPatternType').onchange = () => {
     if (!projCfg) return;
+    pushProjUndo();
     projCfg.patternType = $('projPatternType').value;
     projCfg.testPattern = true;
     projCfg.enabled = true;
@@ -4440,25 +4482,20 @@
     const btn = e.target.closest('button[data-movemode]');
     if (btn) setProjMoveMode(btn.dataset.movemode);
   };
-  if ($('projSaveSnapBtn')) $('projSaveSnapBtn').onclick = () => {
+  if ($('projSaveSnapBtn')) $('projSaveSnapBtn').onclick = async () => {
     if (!projCfg) return;
-    projSavedSnapshots.set(projActiveHost, JSON.parse(JSON.stringify(projCfg)));
-    notice('projMessage', '已保存');
-  };
-  if ($('projRevertBtn')) $('projRevertBtn').onclick = async () => {
-    const snap = projSavedSnapshots.get(projActiveHost);
-    if (!snap) { notice('projMessage', '暂无可回滚的保存基准'); return; }
-    if (!(await uiConfirm('确认撤销当前修改，回滚到上次保存的基准参数？', {title: '回滚投影参数', confirmText: '确认回滚'}))) return;
     try {
-      const { value } = await request('/projection' + projHostQuery(), 'PUT', snap);
+      const { value } = await request('/projection' + projHostQuery(), 'PUT', projCfg);
       projCfg = value;
       renderProjUi();
-      notice('projMessage', '已回滚到上次保存基准');
-    } catch (e) { fail('projMessage', e, '回滚失败'); }
+      notice('projMessage', '已保存当前参数到设备');
+    } catch (e) { fail('projMessage', e, '保存失败'); }
   };
+  if ($('projRevertBtn')) $('projRevertBtn').onclick = () => void performProjUndo();
   if ($('projModeSeg')) $('projModeSeg').onclick = e => {
     const btn = e.target.closest('button[data-projmode]');
     if (!btn || !projCfg) return;
+    pushProjUndo();
     const mode = btn.dataset.projmode;
     projCfg.mode = mode;
     renderProjUi();
@@ -4466,12 +4503,13 @@
   };
   if ($('projResetAllBtn')) $('projResetAllBtn').onclick = async () => {
     if (!(await uiConfirm('确认恢复当前设备的默认投影融合参数？', {title: '恢复默认参数', confirmText: '恢复默认', danger: true}))) return;
+    pushProjUndo();
     try {
       const { value } = await request('/projection/reset' + projHostQuery(), 'POST');
       projCfg = value;
       projSelectedIdx = 0;
       renderProjUi();
-      notice('projMessage', '已恢复默认参数');
+      notice('projMessage', '已恢复默认参数（可点击撤销恢复）');
     } catch (e) { fail('projMessage', e, '重置失败'); }
   };
 
@@ -4542,6 +4580,7 @@
     renderProjSeamInputs();
     renderProjGroupAssign();
     renderProjCanvas();
+    updateProjUndoBtn();
   };
   async function loadScreenRotation() {
     if (!$('screenRotation')) return;
@@ -4613,12 +4652,14 @@
     $('projCols').value = cols;
     $('projRows').value = rows;
     if (cols === projCfg.gridCols && rows === projCfg.gridRows) return;
+    pushProjUndo();
     queueProjPatch({ gridCols: cols, gridRows: rows, enabled: true }, true);
   };
   if ($('projCols')) $('projCols').onchange = onGridDimChange;
   if ($('projRows')) $('projRows').onchange = onGridDimChange;
   if ($('projWarpType')) $('projWarpType').onchange = () => {
     if (!projCfg) return;
+    pushProjUndo();
     projCfg.warpType = $('projWarpType').value;
     renderProjUi();
     queueProjPatch({ warpType: projCfg.warpType, enabled: true }, true);
@@ -4626,6 +4667,7 @@
 
   if ($('projResetPointsBtn')) $('projResetPointsBtn').onclick = () => {
     if (!projCfg) return;
+    pushProjUndo();
     const pts = defaultProjPoints(projCfg.gridCols || 2, projCfg.gridRows || 2);
     projCfg.points = pts;
     projCfg.mode = 'grid';
@@ -4659,6 +4701,7 @@
   };
   if ($('projResetPointBtn')) $('projResetPointBtn').onclick = () => {
     if (!projCfg) return;
+    pushProjUndo();
     const gc = projCfg.gridCols || 2, gr = projCfg.gridRows || 2;
     const r = Math.floor(projSelectedIdx / gc), c = projSelectedIdx % gc;
     projCfg.points[projSelectedIdx * 2] = c / (gc - 1);
@@ -4709,6 +4752,7 @@
   const bindProjRange = (id, key, scale, valId, fmt) => {
     const el = $(id);
     if (!el) return;
+    let sliderUndoCaptured = false;
     const applyVal = (raw, immediate) => {
       if (!projCfg) return;
       el.value = String(raw);
@@ -4718,13 +4762,20 @@
       if (key.startsWith('blend')) renderProjCanvas();
       queueProjPatch({ [key]: projCfg[key], enabled: true }, !!immediate);
     };
-    el.oninput = () => applyVal(Number(el.value), false);
+    el.addEventListener('pointerdown', () => { sliderUndoCaptured = false; });
+    el.oninput = () => {
+      if (!sliderUndoCaptured) { pushProjUndo(); sliderUndoCaptured = true; }
+      applyVal(Number(el.value), false);
+    };
+    el.addEventListener('change', () => { sliderUndoCaptured = false; });
     const resetBtn = document.querySelector(`.proj-val-reset[data-reset-for="${id}"]`);
     if (resetBtn) {
       resetBtn.onclick = (e) => {
         e.preventDefault();
         e.stopPropagation();
-        applyVal(Number(resetBtn.dataset.default ?? 0), true);
+        const def = Number(resetBtn.dataset.default ?? 0);
+        if (Math.abs(Number(el.value) - def) > 1e-4) pushProjUndo();
+        applyVal(def, true);
       };
     }
   };
@@ -4816,6 +4867,7 @@
       if (projDraggingIdx < 0 || !projCfg || !projDragStartPts) return;
       const distPx = Math.hypot(ev.clientX - projDragStartClientX, ev.clientY - projDragStartClientY);
       if (!projDragMoved && distPx < 5) return;
+      if (!projDragMoved) pushProjUndo();
       projDragMoved = true;
       const { w, h } = projCanvasLayout(projCanvas);
       const dxNorm = (ev.clientX - projDragStartClientX) / w;
@@ -4847,10 +4899,16 @@
     });
   }
 
-  // Global keyboard shortcuts while Projection Modal is open (STRICTLY on 'grid' tab only!)
+  // Global keyboard shortcuts while Projection Modal is open
   window.addEventListener('keydown', ev => {
     const modal = $('projectionModal');
-    if (!modal || modal.hidden || projActiveTab !== 'grid' || !projCfg || !Array.isArray(projCfg.points)) return;
+    if (!modal || modal.hidden || !projCfg) return;
+    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && ev.key.toLowerCase() === 'z') {
+      ev.preventDefault();
+      void performProjUndo();
+      return;
+    }
+    if (projActiveTab !== 'grid' || !Array.isArray(projCfg.points)) return;
     const tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toUpperCase() : '';
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
 
@@ -4899,6 +4957,7 @@
     }
     if (lower === 'r') {
       ev.preventDefault();
+      pushProjUndo();
       const targets = projAffectedIndices(projSelectedIdx, gc, gr);
       for (const idx of targets) {
         const rr = Math.floor(idx / gc), cc = idx % gc;
@@ -4918,6 +4977,9 @@
     else if (ev.key === 'ArrowDown') dy = step;
     else return;
     ev.preventDefault();
+    const now = Date.now();
+    if (now - projLastNudgeUndoAt > 600) pushProjUndo();
+    projLastNudgeUndoAt = now;
     const targets = projAffectedIndices(projSelectedIdx, gc, gr);
     for (const idx of targets) {
       projCfg.points[idx * 2] = Math.max(0, Math.min(1, projCfg.points[idx * 2] + dx));
