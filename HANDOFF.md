@@ -156,7 +156,7 @@ RGA2 写入 `ProjectionGlView` Surface 时调用了 `ANativeWindow_lock`（绑�
 ### 后续核心主线（`feat/frame-sync-split-blending` 已完成 4 阶段基础落地）
 1. **阶段 1 · 帧级同步核心 + PC 联调模拟器**：
    - `MultiBoxSync.java`：两阶段首帧同步栅栏（`PREPARE` → `READY` → `GO @ Epoch`，180ms 未来 VSync 锚点 + 3 连发广播 + 1200ms 兜底）、16 样本最小 RTT 滤波（500ms ping）、心跳携带实时 `dur` 与 `mk`。
-   - `SyncMediaCodecPlayer.java` & `PlaybackController.java`：Frame 0 解码挂起等待栅栏、确定帧周期 `exactCycleUs` 无错帧循环、仅 Master 出声（Slave 静音）、内置 10-bit HEVC RGA2 桥接与全模式 Surface 重置（彻底修复关闭融合后 10-bit 切 H.264 退软解 `-22` 问题）、图片/欢迎词混排同步栅栏与倒计时；新增欢迎词与 NDI 时长配置（默认 `-1` 无限）。
+   - `SyncMediaCodecPlayer.java` & `PlaybackController.java`：Frame 0 解码挂起等待栅栏、确定帧周期 `exactCycleUs` 零冲刷无缝真循环（单机与多机同步全覆盖：单曲循环、指定循环指向自己、返回首项指向自己、单条目列表循环均自动走零冲刷硬解管线，4K30 HEVC 实测接缝 0 丢帧/0 黑闪）、仅 Master 出声（Slave 静音）、内置 10-bit HEVC RGA2 桥接与全模式 Surface 重置（彻底修复关闭融合后 10-bit 切 H.264 退软解 `-22` 问题）、图片/欢迎词混排同步栅栏与倒计时；新增欢迎词与 NDI 时长配置（默认 `-1` 无限）。
    - `tools/pc_sync_sim.py` + `test_media/test_sync_frame_counter_30fps_10s.mp4`：PC 可视化同步从机模拟器（实测有线 RTT ~2ms，GO 提前量 ~172ms）。
 2. **阶段 2 · 全场景 4 朝向旋转 + 统一拼接/融合拓扑**：
    - `ProjectionConfig.java` / `ProjectionGlView.java` / `PlayerActivity.java`：单机/无融合拼接/投影融合统一支持 `0°/90°/180°/270°` 旋转（`needsGlPipeline()` 自动路由平面 GPU 管线）。

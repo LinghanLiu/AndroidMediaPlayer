@@ -44,6 +44,7 @@ final class SyncMediaCodecPlayer {
 
     interface Callback {
         void onPrepared(int width, int height, long durationMs, String decoderName);
+        default void onRotation(int degrees) { }
         void onFirstFrame();
         void onCompleted();
         void onError(String message);
@@ -61,6 +62,8 @@ final class SyncMediaCodecPlayer {
     private volatile boolean released;
     private volatile boolean paused;
     private volatile long pendingSeekUs = -1L;
+    private volatile long audioSeekUs = -1L;
+    private volatile long audioSeekSeq = 0L;
     private volatile long currentPosMs;
     private volatile long durationMs;
     private volatile long exactCycleUs;
@@ -73,11 +76,18 @@ final class SyncMediaCodecPlayer {
     private Thread worker;
     private Thread audioWorker;
     private volatile AudioTrack activeAudioTrack;
+    private final boolean disableCodecAutoRotate;
 
     SyncMediaCodecPlayer(File file, Surface surface, boolean looping, ClockProvider clock, Callback callback) {
+        this(file, surface, looping, false, clock, callback);
+    }
+
+    SyncMediaCodecPlayer(File file, Surface surface, boolean looping, boolean disableCodecAutoRotate,
+                         ClockProvider clock, Callback callback) {
         this.file = file;
         this.surface = surface;
         this.looping = looping;
+        this.disableCodecAutoRotate = disableCodecAutoRotate;
         this.clock = clock;
         this.callback = callback;
         this.barrierSeq = clock != null ? clock.currentBarrierSeq() : 0L;
@@ -115,7 +125,10 @@ final class SyncMediaCodecPlayer {
 
     void seekTo(long posMs) {
         synchronized (stateLock) {
-            pendingSeekUs = Math.max(0L, posMs) * 1000L;
+            long us = Math.max(0L, posMs) * 1000L;
+            pendingSeekUs = us;
+            audioSeekUs = us;
+            audioSeekSeq++;
             stateLock.notifyAll();
         }
     }
@@ -191,12 +204,24 @@ final class SyncMediaCodecPlayer {
             boolean isHevc10Bit = false;
             if ("video/hevc".equalsIgnoreCase(mime)) {
                 int profile = format.containsKey(MediaFormat.KEY_PROFILE) ? format.getInteger(MediaFormat.KEY_PROFILE) : 0;
+                // HEVC RExt 4:4:4 (profile=4) is unsupported by RK3528 hardware; fall back cleanly to IJK SW.
+                if (profile == 4) {
+                    callback.onError("HEVC 4:4:4 unsupported by HW MediaCodec");
+                    return;
+                }
                 int transfer = format.containsKey(MediaFormat.KEY_COLOR_TRANSFER) ? format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) : 0;
                 isHevc10Bit = profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10
                         || profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
                         || profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus
                         || transfer == MediaFormat.COLOR_TRANSFER_HLG
                         || transfer == MediaFormat.COLOR_TRANSFER_ST2084;
+            }
+            int rotDeg = format.containsKey(MediaFormat.KEY_ROTATION) ? format.getInteger(MediaFormat.KEY_ROTATION) : 0;
+            if (rotDeg != 0) {
+                callback.onRotation(rotDeg);
+                if (disableCodecAutoRotate) {
+                    format.setInteger(MediaFormat.KEY_ROTATION, 0);
+                }
             }
             Surface decodeTarget = surface;
             if (isHevc10Bit && RkRga10BitBridge.isAvailable()) {
@@ -221,6 +246,7 @@ final class SyncMediaCodecPlayer {
             long fpsWindowStartNs = System.nanoTime();
             int fpsFrames = 0;
             long loopBaseOffsetUs = 0L;
+            long loopWrapCount = 0L;
             long maxSamplePtsUs = 0L;
             long prevRawPtsUs = -1L;
 
@@ -258,10 +284,12 @@ final class SyncMediaCodecPlayer {
                         int sampleSize = inBuf != null ? extractor.readSampleData(inBuf, 0) : -1;
                         if (sampleSize < 0) {
                             if (looping && (exactCycleUs > 0 || maxSamplePtsUs > 0)) {
+                                long wrapStartNs = System.nanoTime();
                                 long cycle = Math.max(exactCycleUs, maxSamplePtsUs + frameIntervalUs);
                                 exactCycleUs = cycle;
                                 extractor.seekTo(0L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
                                 loopBaseOffsetUs += cycle;
+                                loopWrapCount++;
                                 prevRawPtsUs = -1L;
                                 int wrappedSize = inBuf != null ? extractor.readSampleData(inBuf, 0) : -1;
                                 if (wrappedSize > 0) {
@@ -269,6 +297,10 @@ final class SyncMediaCodecPlayer {
                                     int flags = extractor.getSampleFlags();
                                     codec.queueInputBuffer(inIdx, 0, wrappedSize, rawPts + loopBaseOffsetUs, flags);
                                     extractor.advance();
+                                    double wrapMs = (System.nanoTime() - wrapStartNs) / 1_000_000.0;
+                                    android.util.Log.i("SyncMediaCodec", String.format(Locale.US,
+                                            "SEAMLESS LOOP wrap #%d (zero-flush, extractorSeek=%.2fms, cycle=%.1fms)",
+                                            loopWrapCount, wrapMs, cycle / 1000.0));
                                 } else {
                                     codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                                     inputDone = true;
@@ -529,8 +561,23 @@ final class SyncMediaCodecPlayer {
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             boolean inputDone = false;
             long loopBaseUs = 0L;
+            long seenAudioSeekSeq = audioSeekSeq;
             byte[] pcm = new byte[16384];
             while (!released) {
+                if (audioSeekSeq != seenAudioSeekSeq) {
+                    long targetUs;
+                    synchronized (stateLock) {
+                        seenAudioSeekSeq = audioSeekSeq;
+                        targetUs = audioSeekUs;
+                    }
+                    if (targetUs >= 0) {
+                        extractor.seekTo(targetUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                        codec.flush();
+                        try { track.flush(); } catch (RuntimeException ignored) { }
+                        loopBaseUs = 0L;
+                        inputDone = false;
+                    }
+                }
                 if (paused) {
                     try { track.pause(); } catch (RuntimeException ignored) { }
                     synchronized (stateLock) {

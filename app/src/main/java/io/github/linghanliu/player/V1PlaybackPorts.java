@@ -888,6 +888,8 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private static PlaybackController.LoopMode loopFor(MediaPlaylistStore.PlaybackSnapshot s,String id) {
         if(item(s.playlist,id)==null) return PlaybackController.LoopMode.NONE;
         boolean selfLoop = s.settings.repeatMode==PlaylistPolicy.Mode.SINGLE
+            || (s.settings.repeatMode==PlaylistPolicy.Mode.LIST
+                && s.playlist.items.size()==1)
             || (s.settings.repeatMode==PlaylistPolicy.Mode.RETURN_FIRST
                 && s.playlist.items.get(0).entryId.equals(id))
             || (s.settings.repeatMode==PlaylistPolicy.Mode.CUSTOM

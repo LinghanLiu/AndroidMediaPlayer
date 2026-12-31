@@ -88,6 +88,34 @@ public final class PlaybackController implements AutoCloseable {
     private long pendingNdiId, pendingNdiGen;
     private SyncMediaCodecPlayer.ClockProvider syncClock;
     private boolean syncRenderClockEnabled;
+    private final StandaloneLoopClock standaloneLoopClock = new StandaloneLoopClock();
+
+    private static final class StandaloneLoopClock implements SyncMediaCodecPlayer.ClockProvider {
+        private volatile long anchorNs = Long.MIN_VALUE;
+        private volatile long pausedAtNs = 0L;
+        void reset() { anchorNs = Long.MIN_VALUE; pausedAtNs = 0L; }
+        void onPause() { if (pausedAtNs == 0L) pausedAtNs = System.nanoTime(); }
+        void onResume() {
+            long p = pausedAtNs;
+            if (p > 0L && anchorNs != Long.MIN_VALUE) {
+                anchorNs += (System.nanoTime() - p);
+            }
+            pausedAtNs = 0L;
+        }
+        void onSeek(long posMs) {
+            anchorNs = System.nanoTime() - Math.max(0L, posMs) * 1_000_000L;
+            pausedAtNs = 0L;
+        }
+        @Override public long localStartAnchorNs() { return anchorNs; }
+        @Override public void reportRenderDriftMs(long driftMs) { }
+        @Override public boolean isMasterRole() { return true; }
+        @Override public long currentBarrierSeq() { return 0L; }
+        @Override public void notifyFrame0Ready(long barrierSeq) {
+            if (anchorNs == Long.MIN_VALUE) {
+                anchorNs = System.nanoTime() + 25_000_000L;
+            }
+        }
+    }
     private final VideoOutputProof videoOutputProof=new VideoOutputProof();
     private File staged, pendingFile;
     private AutoCloseable mediaLease;
@@ -1295,6 +1323,7 @@ public final class PlaybackController implements AutoCloseable {
                 phase=Phase.PAUSED;emit(id,EventType.PAUSED,null);return;
             }
             if(syncPlayer!=null) {
+                if (!syncRenderClockEnabled) standaloneLoopClock.onPause();
                 syncPlayer.setPaused(true);
                 updateMetrics();
                 phase=Phase.PAUSED;
@@ -1324,6 +1353,7 @@ public final class PlaybackController implements AutoCloseable {
             if (phase != Phase.PREPARING) {
                 if(still) startStill();
                 else if(syncPlayer!=null) {
+                    if (!syncRenderClockEnabled) standaloneLoopClock.onResume();
                     syncPlayer.setPaused(false);
                     phase=Phase.STARTING; refresh();
                     outputHasStarted();
@@ -1361,6 +1391,7 @@ public final class PlaybackController implements AutoCloseable {
                     reject(id, "Seek unavailable or outside the current duration"); return;
                 }
                 emit(id, EventType.ACCEPTED, null);
+                if (!syncRenderClockEnabled) standaloneLoopClock.onSeek(positionMs);
                 syncPlayer.seekTo(positionMs);
                 position = positionMs;
                 emit(id, EventType.SEEKED, null);
@@ -1506,16 +1537,24 @@ public final class PlaybackController implements AutoCloseable {
 
     private void open(File local, long gen, boolean verified) {
         initStarted=true; continuousArmed=verified;
-        if (syncRenderClockEnabled && syncClock != null && surface != null && surface.isValid()) {
-            openSyncMediaCodec(local, gen, verified);
+        boolean useSyncClock = syncRenderClockEnabled && syncClock != null;
+        boolean wantSeamlessSelfLoop = requested != LoopMode.NONE;
+        if ((useSyncClock || wantSeamlessSelfLoop) && surface != null && surface.isValid()) {
+            SyncMediaCodecPlayer.ClockProvider provider = useSyncClock ? syncClock : standaloneLoopClock;
+            if (!useSyncClock) {
+                standaloneLoopClock.reset();
+                effective = LoopMode.CONTINUOUS;
+            }
+            openSyncMediaCodec(local, gen, verified, provider);
             return;
         }
         openIjk(local, gen, verified);
     }
 
-    private void openSyncMediaCodec(File local, long gen, boolean verified) {
+    private void openSyncMediaCodec(File local, long gen, boolean verified, SyncMediaCodecPlayer.ClockProvider provider) {
         final SyncMediaCodecPlayer[] holder = new SyncMediaCodecPlayer[1];
-        final SyncMediaCodecPlayer sp = new SyncMediaCodecPlayer(local, surface, effective != LoopMode.NONE, syncClock, new SyncMediaCodecPlayer.Callback() {
+        final SyncMediaCodecPlayer sp = new SyncMediaCodecPlayer(local, surface, requested != LoopMode.NONE,
+                projectionGlSurface, provider, new SyncMediaCodecPlayer.Callback() {
             @Override public void onPrepared(int w, int h, long durMs, String decName) {
                 main.post(() -> {
                     if (closed || syncPlayer != holder[0] || generation != gen) return;
@@ -1535,6 +1574,12 @@ public final class PlaybackController implements AutoCloseable {
                         phase = Phase.PAUSED;
                         emit(pauseId, EventType.PAUSED, null);
                     }
+                });
+            }
+            @Override public void onRotation(int degrees) {
+                main.post(() -> {
+                    if (closed || syncPlayer != holder[0] || generation != gen) return;
+                    setVideoRotation(degrees);
                 });
             }
             @Override public void onFirstFrame() {
