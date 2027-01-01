@@ -78,6 +78,8 @@ final class V1HttpHost implements AutoCloseable {
     private volatile java.util.function.Consumer<ProjectionConfig> projectionObserver;
     private volatile java.util.function.Consumer<ScalableMeshParser.LutData> scalableLutObserver;
     private volatile java.util.function.Consumer<android.graphics.Bitmap> projectionMaskObserver;
+    private volatile java.util.function.Consumer<Boolean> sourcePreSlicedObserver;
+    private volatile java.util.function.Supplier<Float> glFpsSupplier;
 
     V1HttpHost(Context context,PlaybackController playback,V1SurfacePreview preview) {
         this(context,playback,preview,new WebPlaybackDisplayGate(false));
@@ -169,6 +171,18 @@ final class V1HttpHost implements AutoCloseable {
         projectionMaskObserver = listener;
         V1PlaybackPorts p = playerPorts;
         if (p != null) p.setProjectionMaskListener(listener);
+    }
+
+    void observeSourcePreSliced(java.util.function.Consumer<Boolean> listener) {
+        sourcePreSlicedObserver = listener;
+        V1PlaybackPorts p = playerPorts;
+        if (p != null) p.setSourcePreSlicedListener(listener);
+    }
+
+    void setGlFpsSupplier(java.util.function.Supplier<Float> supplier) {
+        glFpsSupplier = supplier;
+        V1PlaybackPorts p = playerPorts;
+        if (p != null) p.setGlFpsSupplier(supplier);
     }
 
     void cycleSyncRole(Runnable onUpdated) {
@@ -403,6 +417,8 @@ final class V1HttpHost implements AutoCloseable {
             V1PlaybackPorts created=new V1PlaybackPorts(context,store,playback,preview,imageValidator,displayGate);
             if(scalableLutObserver!=null) created.setScalableLutListener(scalableLutObserver);
             if(projectionMaskObserver!=null) created.setProjectionMaskListener(projectionMaskObserver);
+            if(sourcePreSlicedObserver!=null) created.setSourcePreSlicedListener(sourcePreSlicedObserver);
+            if(glFpsSupplier!=null) created.setGlFpsSupplier(glFpsSupplier);
             if(projectionObserver!=null) created.setProjectionListener(projectionObserver);
             ports=new StorePlayerPorts(store,created,this::asset,AndroidStillImageDecoder.supported()?imageValidator:null);
             playerPorts=created;

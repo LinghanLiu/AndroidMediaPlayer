@@ -258,6 +258,10 @@ public final class PlayerActivity extends Activity {
         lan.observeProjectionMask(mask -> {
             if (projectionGl != null) projectionGl.setUserMask(mask);
         });
+        lan.observeSourcePreSliced(preSliced -> {
+            if (projectionGl != null) projectionGl.setSourcePreSliced(Boolean.TRUE.equals(preSliced));
+        });
+        lan.setGlFpsSupplier(() -> projectionGl != null ? projectionGl.measuredFps() : 0f);
         lan.observeProjection(this::applyProjectionConfig);
 
         screenListener=event -> {

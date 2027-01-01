@@ -36,15 +36,22 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     private final java.io.File projectionFile;
     private final java.io.File scalableLutFile;
     private final java.io.File projectionMaskFile;
+    private final java.io.File wallLayoutFile;
+    private final java.io.File sliceGroupsFile;
     private final ProjectionConfig projectionConfig;
     private final ClusterProjectionChannel clusterProjection;
     private final android.os.Handler projectionSaveHandler;
     private final Runnable projectionSaveTask;
+    private final Object clusterMetaLock = new Object();
+    private JsonObject wallLayoutConfig;
+    private JsonObject sliceGroupsState;
     private volatile ScalableMeshParser.LutData scalableLut;
     private volatile android.graphics.Bitmap projectionMaskBitmap;
     private volatile java.util.function.Consumer<ProjectionConfig> projectionListener;
     private volatile java.util.function.Consumer<ScalableMeshParser.LutData> scalableLutListener;
     private volatile java.util.function.Consumer<android.graphics.Bitmap> projectionMaskListener;
+    private volatile java.util.function.Consumer<Boolean> sourcePreSlicedListener;
+    private volatile java.util.function.Supplier<Float> glFpsSupplier;
     private final Object lock=new Object();
     private final LinkedHashMap<Long,Receipt> outcomes=new LinkedHashMap<>();
     private final Map<Long,NativeCommand> nativeCommands=new HashMap<>();
@@ -194,6 +201,10 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         this.projectionSaveTask = this::saveProjectionDeferred;
         this.scalableLutFile = new java.io.File(this.appContext.getFilesDir(), "scalable_lut.bin");
         this.projectionMaskFile = new java.io.File(this.appContext.getFilesDir(), "projection_mask.png");
+        this.wallLayoutFile = new java.io.File(this.appContext.getFilesDir(), "wall_layout.json");
+        this.sliceGroupsFile = new java.io.File(this.appContext.getFilesDir(), "slice_groups.json");
+        this.wallLayoutConfig = loadJsonFile(this.wallLayoutFile);
+        this.sliceGroupsState = loadSliceGroupsState(this.sliceGroupsFile);
         this.projectionConfig = ProjectionConfig.load(this.projectionFile);
         this.scalableLut = ScalableMeshParser.loadBinary(this.scalableLutFile);
         if (this.scalableLut == null && this.projectionConfig.scalableLoaded) {
@@ -236,6 +247,12 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             }
             @Override public JsonObject onSyncPlaylist(JsonObject spec) throws Exception {
                 return handleClusterSyncPlaylist(spec);
+            }
+            @Override public JsonObject onGcUnusedMedia(JsonObject spec) throws Exception {
+                return handleClusterGcUnusedMedia(spec);
+            }
+            @Override public JsonObject onHealth() throws Exception {
+                return handleClusterHealth();
             }
         });
         this.clusterProjection.start();
@@ -824,6 +841,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             adHoc=false;activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND;targetEntry=item.entryId;pendingVisit=true;consumeHistoryFrom=transition.consumeHistoryFrom;
             failureStatus=null;
             applyDisplay(s);
+            notifySourcePreSliced(false);
             sync.beginMasterBarrier(entryIndexOf(s.playlist, item.entryId));
             lastPlaybackId=playback.playWelcome(s.settings.welcomeDurationMs,() -> {
                 MediaPlaylistStore.MediaHold held=store.holdMedia(item.mediaId);
@@ -849,6 +867,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             adHoc=false;activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND;targetEntry=item.entryId;pendingVisit=true;consumeHistoryFrom=transition.consumeHistoryFrom;
             failureStatus=null;
             applyDisplay(s);
+            notifySourcePreSliced(isMediaIdPreSliced(item.mediaId));
             sync.beginMasterBarrier(entryIndexOf(s.playlist, item.entryId));
             lastPlaybackId=playback.playStill(s.settings.imageDurationMs,() -> {
                 MediaPlaylistStore.MediaHold held=store.holdImage(item.mediaId,imageValidator);
@@ -875,6 +894,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                 adHoc=false; activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND; targetEntry=item.entryId; pendingVisit=true; consumeHistoryFrom=transition.consumeHistoryFrom;
                 failureStatus=null;
                 applyDisplay(s);
+                notifySourcePreSliced(false);
                 eof.start();
                 sync.beginMasterBarrier(entryIndexOf(s.playlist, item.entryId));
                 lastPlaybackId=playback.playNdiOwned(ndiName, url, lease, s.settings.ndiDurationMs);
@@ -892,6 +912,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
             adHoc=false; activeOnDemand=s.settings.repeatMode==PlaylistPolicy.Mode.ON_DEMAND; targetEntry=item.entryId; pendingVisit=true; consumeHistoryFrom=transition.consumeHistoryFrom;
             failureStatus=null;
             applyDisplay(s);
+            notifySourcePreSliced(isMediaIdPreSliced(item.mediaId));
             eof.start();
             sync.beginMasterBarrier(entryIndexOf(s.playlist, item.entryId));
             lastPlaybackId=playback.playOwned(lease.file.getAbsolutePath(),loopFor(s,item.entryId),lease,animate && kind==PlaylistPolicy.Media.VIDEO,s.settings.transitionDurationMs);
@@ -1083,9 +1104,14 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         String name = (meta != null && meta.has("name")) ? meta.get("name").getAsString() : "synced-media.mp4";
         String sha = (meta != null && meta.has("sha256")) ? meta.get("sha256").getAsString() : "";
         String kindStr = (meta != null && meta.has("mediaKind")) ? meta.get("mediaKind").getAsString() : "VIDEO";
+        boolean preSliced = meta != null && meta.has("preSliced") && meta.get("preSliced").getAsBoolean();
         if (!sha.isEmpty()) {
             for (MediaPlaylistStore.MediaRecord r : store.media()) {
                 if (sha.equalsIgnoreCase(r.sha256)) {
+                    if (preSliced) markShaPreSliced(r.sha256);
+                    if (!name.isEmpty() && !name.equals(r.displayName)) {
+                        try { store.renameMedia(r.mediaId, name); } catch (Exception ignored) { }
+                    }
                     JsonObject hit = new JsonObject();
                     hit.addProperty("ok", true);
                     hit.addProperty("skipped", true);
@@ -1098,9 +1124,26 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         PlaylistPolicy.Media mediaEnum;
         try { mediaEnum = PlaylistPolicy.Media.valueOf(kindStr.toUpperCase(java.util.Locale.ROOT)); }
         catch (IllegalArgumentException e) { mediaEnum = "image".equalsIgnoreCase(kindStr) ? PlaylistPolicy.Media.STILL_IMAGE : PlaylistPolicy.Media.VIDEO; }
-        MediaPlaylistStore.MediaRecord imported = mediaEnum == PlaylistPolicy.Media.STILL_IMAGE
-                ? store.importImage(body, length, name, imageValidator)
-                : store.importMedia(body, length, name, mediaEnum);
+        MediaPlaylistStore.MediaRecord imported;
+        if (mediaEnum == PlaylistPolicy.Media.WELCOME_BANNER) {
+            byte[] bytes = readAllBounded(body, 2 * 1024 * 1024);
+            String cfgJson = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+            imported = store.importWelcome(name, cfgJson);
+        } else if (mediaEnum == PlaylistPolicy.Media.NDI_STREAM) {
+            byte[] bytes = readAllBounded(body, 256 * 1024);
+            JsonObject spec = com.google.gson.JsonParser.parseString(new String(bytes, java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+            String ndiName = spec.has("ndiName") ? spec.get("ndiName").getAsString() : "";
+            String ndiHost = spec.has("host") ? spec.get("host").getAsString() : "";
+            int ndiPort = spec.has("port") ? spec.get("port").getAsInt() : 0;
+            imported = store.importNdi(name, ndiName, ndiHost, ndiPort);
+        } else if (mediaEnum == PlaylistPolicy.Media.STILL_IMAGE) {
+            imported = store.importImage(body, length, name, imageValidator);
+        } else {
+            imported = store.importMedia(body, length, name, mediaEnum);
+        }
+        if (preSliced && imported.sha256 != null && !imported.sha256.isEmpty()) {
+            markShaPreSliced(imported.sha256);
+        }
         JsonObject out = new JsonObject();
         out.addProperty("ok", true);
         out.addProperty("skipped", false);
@@ -1109,12 +1152,75 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         return out;
     }
 
+    private JsonObject handleClusterGcUnusedMedia(JsonObject spec) throws IOException {
+        java.util.Set<String> keepShas = new java.util.HashSet<>();
+        if (spec != null && spec.has("keepShas") && spec.get("keepShas").isJsonArray()) {
+            JsonArray arr = spec.getAsJsonArray("keepShas");
+            for (int i = 0; i < arr.size(); i++) {
+                String s = arr.get(i).getAsString();
+                if (s != null && !s.isEmpty()) keepShas.add(s.toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+        int deleted = 0;
+        long freedBytes = 0L;
+        for (MediaPlaylistStore.MediaRecord r : store.media()) {
+            String sha = r.sha256 != null ? r.sha256.toLowerCase(java.util.Locale.ROOT) : "";
+            if (!sha.isEmpty() && keepShas.contains(sha)) continue;
+            try {
+                store.deleteMedia(r.mediaId);
+                deleted++;
+                freedBytes += Math.max(0L, r.sizeBytes);
+            } catch (IOException ignored) { }
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("ok", true);
+        out.addProperty("deletedFiles", deleted);
+        out.addProperty("freedBytes", freedBytes);
+        return out;
+    }
+
+    private JsonObject handleClusterHealth() {
+        JsonObject out = new JsonObject();
+        out.addProperty("ok", true);
+        int[] disp = currentDisplaySize();
+        out.addProperty("displayWidth", disp[0]);
+        out.addProperty("displayHeight", disp[1]);
+        float fps = 0f;
+        java.util.function.Supplier<Float> sup = glFpsSupplier;
+        if (sup != null) {
+            try { Float v = sup.get(); if (v != null && v > 0f) fps = v; } catch (RuntimeException ignored) { }
+        }
+        if (fps <= 0f) {
+            PlaybackController.Snapshot st = playback.getState();
+            if (st != null && st.outputFps > 0f) fps = st.outputFps;
+        }
+        out.addProperty("fps", Math.round(fps * 10f) / 10f);
+        try {
+            android.os.StatFs sf = new android.os.StatFs(appContext.getFilesDir().getAbsolutePath());
+            out.addProperty("freeStorageBytes", sf.getAvailableBytes());
+            out.addProperty("totalStorageBytes", sf.getTotalBytes());
+        } catch (RuntimeException ignored) {
+            out.addProperty("freeStorageBytes", 0L);
+            out.addProperty("totalStorageBytes", 0L);
+        }
+        synchronized (projectionConfig) {
+            out.addProperty("enabled", projectionConfig.enabled);
+            out.addProperty("meshDensity", projectionConfig.meshDensity);
+            out.addProperty("edgeSmooth", projectionConfig.edgeSmooth);
+        }
+        return out;
+    }
+
     private JsonObject handleClusterSyncPlaylist(JsonObject spec) throws IOException {
         Map<String, String> shaToId = new HashMap<>();
         Map<String, String> nameToId = new HashMap<>();
+        Map<String, String> idToName = new HashMap<>();
         for (MediaPlaylistStore.MediaRecord r : store.media()) {
             if (r.sha256 != null && !r.sha256.isEmpty()) shaToId.put(r.sha256.toLowerCase(java.util.Locale.ROOT), r.mediaId);
-            if (r.displayName != null) nameToId.put(r.displayName, r.mediaId);
+            if (r.displayName != null) {
+                nameToId.put(r.displayName, r.mediaId);
+                idToName.put(r.mediaId, r.displayName);
+            }
         }
         java.util.List<MediaPlaylistStore.Item> nextItems = new ArrayList<>();
         if (spec != null && spec.has("items") && spec.get("items").isJsonArray()) {
@@ -1126,7 +1232,12 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                 String name = it.has("name") ? it.get("name").getAsString() : "";
                 String mid = !sha.isEmpty() ? shaToId.get(sha) : null;
                 if (mid == null && !name.isEmpty()) mid = nameToId.get(name);
-                if (mid != null) nextItems.add(new MediaPlaylistStore.Item(entryId, mid));
+                if (mid != null) {
+                    if (!name.isEmpty() && !name.equals(idToName.get(mid))) {
+                        try { store.renameMedia(mid, name); idToName.put(mid, name); } catch (Exception ignored) { }
+                    }
+                    nextItems.add(new MediaPlaylistStore.Item(entryId, mid));
+                }
             }
         }
         MediaPlaylistStore.Snapshot curPl = store.readPlaylist();
@@ -1155,6 +1266,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     }
 
     @Override public JsonObject clusterSyncAll(JsonObject req) throws Routes.Failure {
+        boolean gcUnused = req != null && req.has("gcUnused") && req.get("gcUnused").getAsBoolean();
         java.util.List<String> targetHosts = new ArrayList<>();
         if (req != null && req.has("hosts") && req.get("hosts").isJsonArray()) {
             JsonArray arr = req.getAsJsonArray("hosts");
@@ -1173,27 +1285,15 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
 
         MediaPlaylistStore.PlaybackSnapshot snap;
         Map<String, MediaPlaylistStore.MediaRecord> mediaById = new HashMap<>();
+        java.util.List<MediaPlaylistStore.MediaRecord> allLocalMedia;
         try {
             snap = store.readPlaybackConfig();
-            for (MediaPlaylistStore.MediaRecord r : store.media()) mediaById.put(r.mediaId, r);
+            allLocalMedia = store.media();
+            for (MediaPlaylistStore.MediaRecord r : allLocalMedia) mediaById.put(r.mediaId, r);
         } catch (IOException e) {
             throw new Routes.Failure(503, "store_unavailable", "Cannot read local playlist for cluster sync.");
         }
 
-        JsonObject plSpec = new JsonObject();
-        JsonArray plItems = new JsonArray();
-        LinkedHashMap<String, MediaPlaylistStore.MediaRecord> requiredMedia = new LinkedHashMap<>();
-        for (MediaPlaylistStore.Item it : snap.playlist.items) {
-            MediaPlaylistStore.MediaRecord rec = mediaById.get(it.mediaId);
-            if (rec == null) continue;
-            requiredMedia.put(rec.mediaId, rec);
-            JsonObject o = new JsonObject();
-            o.addProperty("entryId", it.entryId);
-            o.addProperty("sha256", rec.sha256);
-            o.addProperty("name", rec.displayName);
-            plItems.add(o);
-        }
-        plSpec.add("items", plItems);
         JsonObject stJson = new JsonObject();
         stJson.addProperty("repeatMode", MediaPlaylistStore.modeName(snap.settings.repeatMode));
         stJson.addProperty("imageDurationMs", snap.settings.imageDurationMs);
@@ -1202,14 +1302,15 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         stJson.addProperty("displayMode", androidmediaplayer.playlist.DevicePlayerSettingsStore.displayModeName(snap.settings.displayMode));
         stJson.addProperty("transitionDurationMs", snap.settings.transitionDurationMs);
         stJson.addProperty("autoPlay", snap.settings.autoPlay);
-        plSpec.add("settings", stJson);
 
-        int succeeded = 0, totalTransferred = 0, totalSkipped = 0;
+        int succeeded = 0, totalTransferred = 0, totalSkipped = 0, totalDeleted = 0;
+        long totalFreedBytes = 0L;
         JsonArray results = new JsonArray();
         for (String host : targetHosts) {
             JsonObject r = new JsonObject();
             r.addProperty("host", host);
-            int hostTx = 0, hostSkip = 0;
+            int hostTx = 0, hostSkip = 0, hostDel = 0;
+            long hostFreed = 0L;
             try {
                 JsonObject remoteList = ClusterProjectionChannel.callPeer(host, "MEDIA_LIST", "", null, 5000);
                 java.util.Set<String> remoteShas = new java.util.HashSet<>();
@@ -1220,7 +1321,45 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                         if (ro.has("sha256")) remoteShas.add(ro.get("sha256").getAsString().toLowerCase(java.util.Locale.ROOT));
                     }
                 }
-                for (MediaPlaylistStore.MediaRecord rec : requiredMedia.values()) {
+                // Build per-host playlist spec & required media list (honoring pre-sliced super-4K slice groups!)
+                JsonObject hostPlSpec = new JsonObject();
+                JsonArray hostPlItems = new JsonArray();
+                LinkedHashMap<String, MediaPlaylistStore.MediaRecord> hostRequired = new LinkedHashMap<>();
+                java.util.Set<String> keepShas = new java.util.HashSet<>();
+                for (MediaPlaylistStore.MediaRecord lr : allLocalMedia) {
+                    if (lr.sha256 != null && !lr.sha256.isEmpty()) {
+                        JsonObject hostSlice = findSliceForHost(lr.sha256, host);
+                        if (hostSlice != null && hostSlice.has("sha256")) {
+                            keepShas.add(hostSlice.get("sha256").getAsString().toLowerCase(java.util.Locale.ROOT));
+                        } else {
+                            keepShas.add(lr.sha256.toLowerCase(java.util.Locale.ROOT));
+                        }
+                    }
+                }
+                for (MediaPlaylistStore.Item it : snap.playlist.items) {
+                    MediaPlaylistStore.MediaRecord rec = mediaById.get(it.mediaId);
+                    if (rec == null) continue;
+                    JsonObject hostSlice = findSliceForHost(rec.sha256, host);
+                    JsonObject o = new JsonObject();
+                    o.addProperty("entryId", it.entryId);
+                    if (hostSlice != null && hostSlice.has("sha256")) {
+                        String sliceSha = hostSlice.get("sha256").getAsString();
+                        String sliceName = hostSlice.has("name") ? hostSlice.get("name").getAsString() : rec.displayName;
+                        o.addProperty("sha256", sliceSha);
+                        o.addProperty("name", sliceName);
+                        keepShas.add(sliceSha.toLowerCase(java.util.Locale.ROOT));
+                        hostSkip++;
+                    } else {
+                        o.addProperty("sha256", rec.sha256);
+                        o.addProperty("name", rec.displayName);
+                        hostRequired.put(rec.mediaId, rec);
+                    }
+                    hostPlItems.add(o);
+                }
+                hostPlSpec.add("items", hostPlItems);
+                hostPlSpec.add("settings", stJson);
+
+                for (MediaPlaylistStore.MediaRecord rec : hostRequired.values()) {
                     if (rec.sha256 != null && remoteShas.contains(rec.sha256.toLowerCase(java.util.Locale.ROOT))) {
                         hostSkip++;
                         continue;
@@ -1235,18 +1374,34 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
                         hostTx++;
                     }
                 }
-                ClusterProjectionChannel.callPeer(host, "PLAYLIST_SYNC", plSpec.toString(), null, 8000);
+                ClusterProjectionChannel.callPeer(host, "PLAYLIST_SYNC", hostPlSpec.toString(), null, 8000);
                 // Keep slave screenRotation aligned with Master
                 JsonObject rotPatch = new JsonObject();
                 rotPatch.addProperty("screenRotation", projectionConfig.screenRotation);
                 try { ClusterProjectionChannel.callPeer(host, "PUT", rotPatch.toString(), null, 3500); }
                 catch (IOException ignored) { }
+
+                if (gcUnused) {
+                    JsonObject gcSpec = new JsonObject();
+                    JsonArray keepArr = new JsonArray();
+                    for (String ks : keepShas) keepArr.add(ks);
+                    gcSpec.add("keepShas", keepArr);
+                    try {
+                        JsonObject gcRes = ClusterProjectionChannel.callPeer(host, "MEDIA_GC", gcSpec.toString(), null, 15_000);
+                        if (gcRes != null && gcRes.has("deletedFiles")) hostDel = gcRes.get("deletedFiles").getAsInt();
+                        if (gcRes != null && gcRes.has("freedBytes")) hostFreed = gcRes.get("freedBytes").getAsLong();
+                    } catch (IOException ignored) { }
+                }
                 r.addProperty("ok", true);
                 r.addProperty("transferred", hostTx);
                 r.addProperty("skipped", hostSkip);
+                r.addProperty("deletedFiles", hostDel);
+                r.addProperty("freedBytes", hostFreed);
                 succeeded++;
                 totalTransferred += hostTx;
                 totalSkipped += hostSkip;
+                totalDeleted += hostDel;
+                totalFreedBytes += hostFreed;
             } catch (Exception ex) {
                 r.addProperty("ok", false);
                 r.addProperty("message", ex.getMessage() != null ? ex.getMessage() : "Sync failed");
@@ -1260,16 +1415,33 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         out.addProperty("hostsSucceeded", succeeded);
         out.addProperty("transferredFiles", totalTransferred);
         out.addProperty("skippedFiles", totalSkipped);
+        out.addProperty("deletedFiles", totalDeleted);
+        out.addProperty("freedBytes", totalFreedBytes);
         out.add("results", results);
         return out;
     }
 
     @Override public JsonObject clusterPushMedia(String host, String filename, String kind, long length, java.io.InputStream body) throws IOException, Routes.Failure {
+        return clusterPushMedia(host, filename, kind, null, null, false, length, body);
+    }
+
+    @Override public JsonObject clusterPushMedia(String host, String filename, String kind,
+                                                 String sliceGroup, String origName, boolean preSliced,
+                                                 long length, java.io.InputStream body) throws IOException, Routes.Failure {
+        String cleanGroup = (sliceGroup != null) ? sliceGroup.trim() : "";
+        String cleanOrig = (origName != null && !origName.trim().isEmpty()) ? origName.trim() : filename;
         if (isLocalPeer(host)) {
             PlaylistPolicy.Media m = "image".equalsIgnoreCase(kind) ? PlaylistPolicy.Media.STILL_IMAGE : PlaylistPolicy.Media.VIDEO;
+            String importName = !cleanGroup.isEmpty() ? cleanOrig : filename;
             MediaPlaylistStore.MediaRecord rec = (m == PlaylistPolicy.Media.STILL_IMAGE)
-                    ? store.importImage(body, length, filename, imageValidator)
-                    : store.importMedia(body, length, filename, m);
+                    ? store.importImage(body, length, importName, imageValidator)
+                    : store.importMedia(body, length, importName, m);
+            if (preSliced || !cleanGroup.isEmpty()) {
+                markShaPreSliced(rec.sha256);
+                if (!cleanGroup.isEmpty()) {
+                    recordSliceGroupEntry(cleanGroup, "local", rec.sha256, rec.displayName, true);
+                }
+            }
             JsonObject out = new JsonObject();
             out.addProperty("ok", true);
             out.addProperty("host", "local");
@@ -1280,9 +1452,13 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         }
         JsonObject meta = new JsonObject();
         meta.addProperty("name", filename);
-        meta.addProperty("mediaKind", "image".equalsIgnoreCase(kind) ? "IMAGE" : "VIDEO");
+        meta.addProperty("mediaKind", "image".equalsIgnoreCase(kind) ? "STILL_IMAGE" : "VIDEO");
+        if (preSliced || !cleanGroup.isEmpty()) meta.addProperty("preSliced", true);
         JsonObject res = ClusterProjectionChannel.streamMediaToPeer(host, meta, body, length, 180_000);
         res.addProperty("host", host);
+        if (!cleanGroup.isEmpty() && res.has("sha256")) {
+            recordSliceGroupEntry(cleanGroup, host, res.get("sha256").getAsString(), filename, false);
+        }
         return res;
     }
 
@@ -1835,6 +2011,7 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         JsonObject root = new JsonObject();
         JsonArray nodes = new JsonArray();
 
+        JsonObject selfHealth = handleClusterHealth();
         JsonObject selfNode = new JsonObject();
         selfNode.addProperty("host", "local");
         selfNode.addProperty("isLocal", true);
@@ -1842,20 +2019,50 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         selfNode.addProperty("syncRole", syncSt != null ? syncSt.role : "standalone");
         selfNode.addProperty("groupId", syncSt != null ? syncSt.groupId : 1);
         selfNode.addProperty("online", true);
+        copyHealthFields(selfHealth, selfNode);
         nodes.add(selfNode);
 
+        java.util.List<LanDiscoveryManager.Peer> remotePeers = new ArrayList<>();
         for (LanDiscoveryManager.Peer p : discoveredPeers()) {
             if (p == null || p.self || p.primaryIp == null || p.primaryIp.isEmpty()) continue;
+            remotePeers.add(p);
+        }
+        Map<String, JsonObject> peerHealthMap = new java.util.concurrent.ConcurrentHashMap<>();
+        if (!remotePeers.isEmpty()) {
+            java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(Math.min(8, remotePeers.size()));
+            java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(remotePeers.size());
+            for (LanDiscoveryManager.Peer p : remotePeers) {
+                pool.execute(() -> {
+                    try {
+                        JsonObject h = ClusterProjectionChannel.callPeer(p.primaryIp, "HEALTH", "", null, 1200);
+                        if (h != null) peerHealthMap.put(p.primaryIp, h);
+                    } catch (IOException ignored) {
+                    } finally {
+                        latch.countDown();
+                    }
+                });
+            }
+            try { latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) { }
+            pool.shutdownNow();
+        }
+        for (LanDiscoveryManager.Peer p : remotePeers) {
             JsonObject pn = new JsonObject();
             pn.addProperty("host", p.primaryIp);
             pn.addProperty("isLocal", false);
             pn.addProperty("name", (p.name != null && !p.name.isEmpty()) ? p.name : p.primaryIp);
             pn.addProperty("syncRole", p.syncRole != null ? p.syncRole : "standalone");
             pn.addProperty("groupId", p.syncGroup);
-            pn.addProperty("online", true);
+            JsonObject h = peerHealthMap.get(p.primaryIp);
+            pn.addProperty("online", h != null);
+            if (h != null) copyHealthFields(h, pn);
             nodes.add(pn);
         }
         root.add("nodes", nodes);
+        synchronized (clusterMetaLock) {
+            if (wallLayoutConfig != null) {
+                root.add("wallLayout", wallLayoutConfig.deepCopy());
+            }
+        }
         return root;
     }
 
@@ -2015,10 +2222,38 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
         out.add("seamOverlapPxX", outSeamsX);
         out.add("seamOverlapPxY", outSeamsY);
         out.add("results", results);
+
+        // Persist wall topology on Master so reload/other pages immediately know the multi-screen layout
+        JsonObject persisted = new JsonObject();
+        persisted.addProperty("totalCols", totalCols);
+        persisted.addProperty("totalRows", totalRows);
+        persisted.addProperty("blendEnabled", blendEnabled);
+        persisted.addProperty("overlapUnit", overlapUnit);
+        persisted.addProperty("screenRotation", unifiedRot);
+        persisted.addProperty("sliceMode", autoSlice ? "auto" : "independent");
+        persisted.addProperty("linkSync", linkSync);
+        persisted.addProperty("totalWidth", totalW);
+        persisted.addProperty("totalHeight", totalH);
+        if (reqSeamsX != null) persisted.add("seamOverlapsX", reqSeamsX.deepCopy());
+        if (reqSeamsY != null) persisted.add("seamOverlapsY", reqSeamsY.deepCopy());
+        persisted.add("seamOverlapPxX", outSeamsX.deepCopy());
+        persisted.add("seamOverlapPxY", outSeamsY.deepCopy());
+        persisted.add("assignments", assignments.deepCopy());
+        persisted.addProperty("savedAtMs", System.currentTimeMillis());
+        synchronized (clusterMetaLock) {
+            wallLayoutConfig = persisted;
+            saveJsonFile(wallLayoutFile, persisted);
+        }
         return out;
     }
 
     @Override public JsonObject projectionGroupAction(JsonObject req) throws Routes.Failure {
+        if (req != null && req.has("clearWallLayout") && req.get("clearWallLayout").getAsBoolean()) {
+            synchronized (clusterMetaLock) {
+                wallLayoutConfig = null;
+                try { if (wallLayoutFile.isFile()) wallLayoutFile.delete(); } catch (SecurityException ignored) { }
+            }
+        }
         JsonArray hosts = req.has("hosts") && req.get("hosts").isJsonArray()
                 ? req.getAsJsonArray("hosts") : new JsonArray();
         boolean reset = req.has("reset") && req.get("reset").getAsBoolean();
@@ -2063,6 +2298,137 @@ final class V1PlaybackPorts implements StorePlayerPorts.Player, AutoCloseable {
     void setProjectionListener(java.util.function.Consumer<ProjectionConfig> listener) {
         this.projectionListener = listener;
         if (listener != null) notifyProjectionListener(currentProjection());
+    }
+
+    void setSourcePreSlicedListener(java.util.function.Consumer<Boolean> listener) {
+        this.sourcePreSlicedListener = listener;
+    }
+
+    void setGlFpsSupplier(java.util.function.Supplier<Float> supplier) {
+        this.glFpsSupplier = supplier;
+    }
+
+    private void notifySourcePreSliced(boolean preSliced) {
+        java.util.function.Consumer<Boolean> l = sourcePreSlicedListener;
+        if (l != null) {
+            try { l.accept(preSliced); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    private static byte[] readAllBounded(java.io.InputStream in, int maxBytes) throws IOException {
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int total = 0, n;
+        while ((n = in.read(buf)) >= 0) {
+            total += n;
+            if (total > maxBytes) throw new IOException("Payload exceeds limit");
+            baos.write(buf, 0, n);
+        }
+        return baos.toByteArray();
+    }
+
+    private static void copyHealthFields(JsonObject src, JsonObject dst) {
+        if (src == null || dst == null) return;
+        if (src.has("fps")) dst.add("fps", src.get("fps"));
+        if (src.has("freeStorageBytes")) dst.add("freeStorageBytes", src.get("freeStorageBytes"));
+        if (src.has("totalStorageBytes")) dst.add("totalStorageBytes", src.get("totalStorageBytes"));
+        if (src.has("displayWidth")) dst.add("displayWidth", src.get("displayWidth"));
+        if (src.has("displayHeight")) dst.add("displayHeight", src.get("displayHeight"));
+        if (src.has("enabled")) dst.add("enabled", src.get("enabled"));
+        if (src.has("meshDensity")) dst.add("meshDensity", src.get("meshDensity"));
+        if (src.has("edgeSmooth")) dst.add("edgeSmooth", src.get("edgeSmooth"));
+    }
+
+    private static JsonObject loadJsonFile(java.io.File file) {
+        if (file == null || !file.isFile()) return null;
+        try {
+            String raw = new String(java.nio.file.Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            return com.google.gson.JsonParser.parseString(raw).getAsJsonObject();
+        } catch (IOException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static void saveJsonFile(java.io.File file, JsonObject obj) {
+        if (file == null || obj == null) return;
+        try {
+            java.nio.file.Files.write(file.toPath(), obj.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (IOException ignored) { }
+    }
+
+    private static JsonObject loadSliceGroupsState(java.io.File file) {
+        JsonObject loaded = loadJsonFile(file);
+        if (loaded == null) loaded = new JsonObject();
+        if (!loaded.has("groups") || !loaded.get("groups").isJsonObject()) loaded.add("groups", new JsonObject());
+        if (!loaded.has("preSlicedShas") || !loaded.get("preSlicedShas").isJsonObject()) loaded.add("preSlicedShas", new JsonObject());
+        return loaded;
+    }
+
+    private void markShaPreSliced(String sha) {
+        if (sha == null || sha.isEmpty()) return;
+        String key = sha.toLowerCase(java.util.Locale.ROOT);
+        synchronized (clusterMetaLock) {
+            JsonObject pre = sliceGroupsState.getAsJsonObject("preSlicedShas");
+            if (!pre.has(key)) {
+                pre.addProperty(key, true);
+                saveJsonFile(sliceGroupsFile, sliceGroupsState);
+            }
+        }
+    }
+
+    private boolean isMediaIdPreSliced(String mediaId) {
+        if (mediaId == null || mediaId.isEmpty()) return false;
+        try {
+            String sha = null;
+            for (MediaPlaylistStore.MediaRecord rec : store.media()) {
+                if (mediaId.equals(rec.mediaId)) { sha = rec.sha256; break; }
+            }
+            if (sha == null || sha.isEmpty()) return false;
+            String key = sha.toLowerCase(java.util.Locale.ROOT);
+            synchronized (clusterMetaLock) {
+                JsonObject pre = sliceGroupsState.getAsJsonObject("preSlicedShas");
+                return pre.has(key) && pre.get(key).getAsBoolean();
+            }
+        } catch (IOException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private void recordSliceGroupEntry(String groupId, String host, String sha, String name, boolean isMasterLocal) {
+        if (groupId == null || groupId.isEmpty() || sha == null || sha.isEmpty()) return;
+        synchronized (clusterMetaLock) {
+            JsonObject groups = sliceGroupsState.getAsJsonObject("groups");
+            JsonObject grp = groups.has(groupId) && groups.get(groupId).isJsonObject()
+                    ? groups.getAsJsonObject(groupId) : new JsonObject();
+            if (!grp.has("slices") || !grp.get("slices").isJsonObject()) grp.add("slices", new JsonObject());
+            JsonObject entry = new JsonObject();
+            entry.addProperty("sha256", sha.toLowerCase(java.util.Locale.ROOT));
+            entry.addProperty("name", name != null ? name : "");
+            grp.getAsJsonObject("slices").add(host, entry);
+            if (isMasterLocal) {
+                grp.addProperty("masterSha", sha.toLowerCase(java.util.Locale.ROOT));
+            }
+            groups.add(groupId, grp);
+            saveJsonFile(sliceGroupsFile, sliceGroupsState);
+        }
+    }
+
+    private JsonObject findSliceForHost(String masterSha, String host) {
+        if (masterSha == null || masterSha.isEmpty() || host == null || host.isEmpty()) return null;
+        String key = masterSha.toLowerCase(java.util.Locale.ROOT);
+        synchronized (clusterMetaLock) {
+            JsonObject groups = sliceGroupsState.getAsJsonObject("groups");
+            for (String gid : groups.keySet()) {
+                JsonObject grp = groups.getAsJsonObject(gid);
+                if (grp != null && grp.has("masterSha") && key.equalsIgnoreCase(grp.get("masterSha").getAsString())) {
+                    JsonObject slices = grp.has("slices") && grp.get("slices").isJsonObject() ? grp.getAsJsonObject("slices") : null;
+                    if (slices != null && slices.has(host) && slices.get(host).isJsonObject()) {
+                        return slices.getAsJsonObject(host).deepCopy();
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     void setScalableLutListener(java.util.function.Consumer<ScalableMeshParser.LutData> listener) {

@@ -121,6 +121,11 @@ final class ProjectionGlView extends GLSurfaceView {
         requestRender();
     }
 
+    void setSourcePreSliced(boolean preSliced) {
+        renderer.setSourcePreSliced(preSliced);
+        requestRender();
+    }
+
     void showNdiPlaceholder(String sourceName) {
         renderer.showNdiPlaceholder(sourceName);
         requestRender();
@@ -457,6 +462,7 @@ final class ProjectionGlView extends GLSurfaceView {
         private boolean meshDirty = true;
         private volatile boolean videoActive = false;
         private volatile boolean videoSuppressed = false;
+        private volatile boolean sourcePreSliced = false;
         private volatile int videoRotationDegrees = 0;
         private volatile double videoAspectRatio = 0d;
         private volatile boolean videoFill = false;
@@ -625,6 +631,15 @@ final class ProjectionGlView extends GLSurfaceView {
 
         void setVideoRotation(int degrees) {
             videoRotationDegrees = ((degrees % 360) + 360) % 360;
+        }
+
+        void setSourcePreSliced(boolean preSliced) {
+            synchronized (stateLock) {
+                if (this.sourcePreSliced != preSliced) {
+                    this.sourcePreSliced = preSliced;
+                    this.meshDirty = true;
+                }
+            }
         }
 
         void showNdiPlaceholder(String sourceName) {
@@ -1106,7 +1121,7 @@ final class ProjectionGlView extends GLSurfaceView {
             int quadStride = 6 * 4;
             int meshStride = 10 * 4;
 
-            boolean useFlatQuad = (useScalable || (!anisoStillPath && flatUnwarped && !cfg.hasCrop()))
+            boolean useFlatQuad = (useScalable || (!anisoStillPath && flatUnwarped && (sourcePreSliced || !cfg.hasCrop())))
                     && quadVertexBuffer != null;
             if (useFlatQuad) {
                 GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboQuad);
@@ -1259,10 +1274,14 @@ final class ProjectionGlView extends GLSurfaceView {
                     ? cfg.points : ProjectionConfig.defaultGridPoints(gc, gr);
             ensureBasisWeights(gc, gr, useCurve);
 
+            float cL = sourcePreSliced ? 0f : cfg.cropLeft;
+            float cR = sourcePreSliced ? 1f : cfg.cropRight;
+            float cT = sourcePreSliced ? 0f : cfg.cropTop;
+            float cB = sourcePreSliced ? 1f : cfg.cropBottom;
             int off = 0;
             for (int r = 0; r <= rows; r++) {
                 float v = r / (float) rows;
-                float texY = cfg.cropTop + v * (cfg.cropBottom - cfg.cropTop);
+                float texY = cT + v * (cB - cT);
                 float glTexY = 1f - texY;
                 int rb = r * 4;
                 int r0 = basisRowIdx[rb], r1 = basisRowIdx[rb + 1], r2 = basisRowIdx[rb + 2], r3 = basisRowIdx[rb + 3];
@@ -1270,7 +1289,7 @@ final class ProjectionGlView extends GLSurfaceView {
 
                 for (int c = 0; c <= cols; c++) {
                     float u = c / (float) cols;
-                    float texX = cfg.cropLeft + u * (cfg.cropRight - cfg.cropLeft);
+                    float texX = cL + u * (cR - cL);
                     int cb = c * 4;
                     int c0 = basisColIdx[cb], c1 = basisColIdx[cb + 1], c2 = basisColIdx[cb + 2], c3 = basisColIdx[cb + 3];
                     float wc0 = basisColW[cb], wc1 = basisColW[cb + 1], wc2 = basisColW[cb + 2], wc3 = basisColW[cb + 3];

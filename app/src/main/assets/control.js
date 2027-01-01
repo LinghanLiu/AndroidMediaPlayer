@@ -726,6 +726,7 @@
       renderDraft();
       renderState();
       notice('mediaMessage', '已重命名为「' + updatedName + '」，播放列表已同步更新。');
+      triggerAutoClusterSync('rename', false, 'mediaMessage');
     } catch (error) {
       if (error.status === 404) notice('mediaMessage', '该素材已不存在，请刷新。', true);
       else fail('mediaMessage', error, '重命名失败');
@@ -744,6 +745,7 @@
       renderMedia();
       notice('mediaMessage','已删除。');
       await Promise.all([media(),storage()]);
+      triggerAutoClusterSync('delete', true, 'mediaMessage');
     } catch (error) {
       if (error.status===409) {
         notice('mediaMessage', error.code==='media_active'
@@ -939,15 +941,16 @@
                 renderUploadResults();
               });
               if (epoch !== model.epoch) return;
+              const sliceGroupId = 'sg_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
               for (let oi = 0; oi < outputs.length; oi++) {
                 const o = outputs[oi];
                 result.message = `正在推送切片 ${oi + 1}/${outputs.length} 到 ${o.host}…`;
                 renderUploadResults();
-                const pushUrl = `${api}/cluster/push-media?host=${encodeURIComponent(o.host)}&name=${encodeURIComponent(o.filename)}&kind=video`;
+                const pushUrl = `${api}/cluster/push-media?host=${encodeURIComponent(o.host)}&name=${encodeURIComponent(o.filename)}&kind=video&sliceGroup=${encodeURIComponent(sliceGroupId)}&origName=${encodeURIComponent(file.name)}&preSliced=1`;
                 const resp = await fetch(pushUrl, { method: 'POST', credentials: 'same-origin', body: o.blob });
                 if (!resp.ok) throw new HttpError(resp.status, `推送到 ${o.host} 失败`);
               }
-              slicedSummary = `已在 PC 端切片并分发至 ${outputs.length} 台设备`;
+              slicedSummary = `已在 PC 端切片并分发至 ${outputs.length} 台设备（已绑定逻辑节目）`;
             }
           } catch (probeErr) {
             // Fall back cleanly to direct upload if probe/slicing fails
@@ -992,6 +995,7 @@
       if(unknown) message+='请核对素材库后再重选。';
       if(!refreshed) message+='素材列表未刷新，请手动刷新。';
       notice('mediaMessage',message,!!(failed||unknown||!refreshed));
+      if (succeeded > 0) triggerAutoClusterSync('upload', false, 'mediaMessage');
     }finally{
       model.uploading=false;bar.hidden=true;activeUpload=null;$('selectedFilesNote').textContent='';renderMedia();
     }
@@ -1183,6 +1187,7 @@
       model.dirty=false;
       orderNotice(model.etag?'已保存。':'设备已接受保存；请重新读取列表后再编辑。',!model.etag);
       if (!model.settingsDirty) void loadSettings(true);
+      triggerAutoClusterSync('playlist', false, 'orderMessage');
     } catch (error) {
       if (error.status===409 || error.status===412) {
         model.conflict=true;
@@ -1914,6 +1919,7 @@
         setTimeout(() => { void state(); }, 700);
       }
       notice('settingsMessage','已应用');
+      triggerAutoClusterSync('settings', false, 'settingsMessage');
       setTimeout(() => { if ($('settingsMessage')?.textContent === '已应用') notice('settingsMessage',''); }, 1800);
     } catch (e) {
       if (e.status===409 || e.status===412) {
@@ -2901,6 +2907,7 @@
         model.dirty = false;
         renderDraft();
       }
+      triggerAutoClusterSync('welcome', false);
       await Promise.all([media(), controlPlaylist()]);
       notice('ndiMessage', '已将「' + (created.name || label) + '」加入素材库和播放列表，可直接与视频、图片一起切换！');
     } catch (e) {
@@ -2999,6 +3006,7 @@
           host: ndiEditState.host,
           port: ndiEditState.port
         });
+        triggerAutoClusterSync('ndi', false, 'mediaMessage');
         await Promise.all([media(), controlPlaylist()]);
         if (model.draft) renderDraft();
         closeNdiModal();
@@ -3701,6 +3709,40 @@
     return { outW: effW, outH: effH, cols, rows, colW, rowH, colX, rowY, seamPxX, seamPxY, totalW, totalH, blendEnabled, unit, screenRotation };
   }
 
+  let autoClusterSyncTimer = null;
+  let autoClusterSyncInFlight = false;
+  let autoClusterSyncPendingGc = false;
+  function triggerAutoClusterSync(reason, gcUnused, msgId) {
+    if (model.signedIn !== true) return;
+    const remoteCount = projClusterNodes.filter(n => !n.isLocal).length;
+    if (remoteCount <= 0) return;
+    if (gcUnused) autoClusterSyncPendingGc = true;
+    if (autoClusterSyncTimer) clearTimeout(autoClusterSyncTimer);
+    autoClusterSyncTimer = setTimeout(async () => {
+      autoClusterSyncTimer = null;
+      if (autoClusterSyncInFlight || model.signedIn !== true) return;
+      autoClusterSyncInFlight = true;
+      const doGc = autoClusterSyncPendingGc;
+      autoClusterSyncPendingGc = false;
+      try {
+        const { value } = await request('/cluster/sync-all', 'POST', { gcUnused: doGc });
+        if (value && (value.hostsAttempted || 0) > 0 && msgId && $(msgId)) {
+          const delPart = (value.deletedFiles || 0) > 0 ? `，清理旧素材 ${value.deletedFiles} 个` : '';
+          notice(msgId, `已自动同步至 ${value.hostsSucceeded}/${value.hostsAttempted} 台从机（新增 ${value.transferredFiles}，秒传 ${value.skippedFiles}${delPart}）`, value.hostsSucceeded < value.hostsAttempted);
+        }
+      } catch (_) {
+      } finally {
+        autoClusterSyncInFlight = false;
+      }
+    }, 1200);
+  }
+
+  function formatStorageGb(bytes) {
+    const n = Number(bytes || 0);
+    if (!n || n <= 0) return '';
+    return (n / (1024 * 1024 * 1024)).toFixed(1) + 'G';
+  }
+
   function renderProjClusterUi() {
     const tabs = $('projPeerTabs');
     if (tabs) {
@@ -3709,9 +3751,15 @@
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'proj-peer-tab' + (n.host === projActiveHost ? ' active' : '');
+        const online = n.online !== false;
+        const dot = online ? '● ' : '○ ';
         const tag = `组#${n.groupId || 1} ${projRoleLabel(n.syncRole)}`;
-        const label = n.isLocal ? `本机（${tag}）` : `${n.name || n.host}（${tag}）`;
-        b.textContent = label;
+        const fpsStr = (online && n.fps > 0) ? ` · ${Number(n.fps).toFixed(0)}fps` : '';
+        const freeStr = (online && n.freeStorageBytes > 0) ? ` · 余${formatStorageGb(n.freeStorageBytes)}` : '';
+        const offStr = online ? '' : ' · 离线';
+        const label = (n.isLocal ? '本机' : (n.name || n.host)) + `（${tag}${fpsStr}${freeStr}${offStr}）`;
+        b.textContent = dot + label;
+        if (!online) b.style.opacity = '0.6';
         b.onclick = () => {
           if (projActiveHost === n.host) return;
           projActiveHost = n.host;
@@ -3722,6 +3770,9 @@
         tabs.appendChild(b);
       });
     }
+    const hasPeers = projClusterNodes.length > 1;
+    if ($('projApplyRenderGroupBtn')) $('projApplyRenderGroupBtn').hidden = !hasPeers;
+    if ($('projApplyColorGroupBtn')) $('projApplyColorGroupBtn').hidden = !hasPeers;
     renderProjGroupAssign();
   }
 
@@ -3775,8 +3826,27 @@
       if (value && Array.isArray(value.nodes) && value.nodes.length > 0) {
         projClusterNodes = value.nodes;
         if (!projClusterNodes.some(n => n.host === projActiveHost)) projActiveHost = 'local';
-        renderProjClusterUi();
       }
+      const wl = value && value.wallLayout;
+      if (wl && typeof wl === 'object') {
+        if ($('projGrpCols') && wl.totalCols) $('projGrpCols').value = String(wl.totalCols);
+        if ($('projGrpRows') && wl.totalRows) $('projGrpRows').value = String(wl.totalRows);
+        if (wl.overlapUnit === 'px' || wl.overlapUnit === 'percent') projOverlapUnit = wl.overlapUnit;
+        if (Array.isArray(wl.seamOverlapsX)) projSeamValuesX = wl.seamOverlapsX.map(Number);
+        if (Array.isArray(wl.seamOverlapsY)) projSeamValuesY = wl.seamOverlapsY.map(Number);
+        if ($('projGrpRotation') && wl.screenRotation !== undefined) $('projGrpRotation').value = String(wl.screenRotation);
+        if ($('projGrpSliceMode') && wl.sliceMode) $('projGrpSliceMode').value = wl.sliceMode;
+        if ($('projLinkSync') && wl.linkSync !== undefined) $('projLinkSync').checked = !!wl.linkSync;
+        if (Array.isArray(wl.assignments)) {
+          wl.assignments.forEach(a => {
+            if (a && a.host !== undefined && a.col !== undefined && a.row !== undefined) {
+              projSlotSelections.set(a.host, `${a.col},${a.row}`);
+            }
+          });
+        }
+        if (typeof renderProjSeamInputs === 'function') renderProjSeamInputs();
+      }
+      renderProjClusterUi();
     } catch (_) {
       renderProjClusterUi();
     }
@@ -4621,25 +4691,63 @@
 
   if ($('projExitLayoutBtn')) $('projExitLayoutBtn').onclick = async () => {
     try {
-      await request('/projection' + projHostQuery(), 'PUT', {
+      const allHosts = projClusterNodes.map(n => n.host);
+      const resetPatch = {
         cropLeft: 0, cropRight: 1, cropTop: 0, cropBottom: 1,
+        blendLeft: 0, blendRight: 0, blendTop: 0, blendBottom: 0,
         canvasOffsetX: 0, canvasOffsetY: 0, canvasTotalW: 0, canvasTotalH: 0
-      });
+      };
+      if (allHosts.length > 1) {
+        await request('/projection/group/action', 'POST', { hosts: allHosts, clearWallLayout: true, patch: resetPatch });
+      } else {
+        await request('/projection/group/action', 'POST', { hosts: ['local'], clearWallLayout: true, patch: resetPatch });
+      }
       await loadProjection();
-      notice('projMessage', '已退出多机拼接，恢复为单机独立模式（保留网格与四周羽化）');
+      notice('projMessage', allHosts.length > 1
+        ? `已将全组 ${allHosts.length} 台设备退出多机拼接并恢复单机独立模式（保留各自几何网格）`
+        : '已退出多机拼接，恢复为单机独立模式（保留网格设置）');
     } catch (e) { fail('projMessage', e, '恢复单机失败'); }
+  };
+
+  if ($('projApplyRenderGroupBtn')) $('projApplyRenderGroupBtn').onclick = async () => {
+    if (!projCfg) return;
+    const remoteHosts = projClusterNodes.filter(n => n.host !== projActiveHost).map(n => n.host);
+    if (!remoteHosts.length) return;
+    try {
+      const patch = { meshDensity: projCfg.meshDensity || 'medium', edgeSmooth: !!projCfg.edgeSmooth };
+      const { value } = await request('/projection/group/action', 'POST', { hosts: remoteHosts, patch });
+      const ok = (value?.results || []).filter(r => r.ok).length;
+      notice('projMessage', `已将网格密度与边缘抗锯齿同步至其余 ${ok}/${remoteHosts.length} 台设备`, ok < remoteHosts.length);
+    } catch (e) { fail('projMessage', e, '全组同步失败'); }
+  };
+
+  if ($('projApplyColorGroupBtn')) $('projApplyColorGroupBtn').onclick = async () => {
+    if (!projCfg) return;
+    const remoteHosts = projClusterNodes.filter(n => n.host !== projActiveHost).map(n => n.host);
+    if (!remoteHosts.length) return;
+    try {
+      const patch = {
+        brightness: projCfg.brightness, contrast: projCfg.contrast,
+        gainR: projCfg.gainR, gainG: projCfg.gainG, gainB: projCfg.gainB,
+        minR: projCfg.minR, minG: projCfg.minG, minB: projCfg.minB
+      };
+      const { value } = await request('/projection/group/action', 'POST', { hosts: remoteHosts, patch });
+      const ok = (value?.results || []).filter(r => r.ok).length;
+      notice('projMessage', `已将当前色彩校准同步至其余 ${ok}/${remoteHosts.length} 台设备`, ok < remoteHosts.length);
+    } catch (e) { fail('projMessage', e, '色彩全组同步失败'); }
   };
 
   if ($('syncClusterMediaBtn')) $('syncClusterMediaBtn').onclick = async () => {
     const btn = $('syncClusterMediaBtn');
     btn.disabled = true;
-    notice('syncMessage', '正在向局域网从机同步素材与播放列表（已存在文件自动秒传跳过）…');
+    notice('syncMessage', '正在向局域网从机同步素材与播放列表（含欢迎词/NDI，自动清理从机无用旧素材）…');
     try {
-      const { value } = await request('/cluster/sync-all', 'POST', {});
+      const { value } = await request('/cluster/sync-all', 'POST', { gcUnused: true });
       if ((value.hostsAttempted || 0) === 0) {
         notice('syncMessage', '当前局域网未发现其他在线从机盒子。');
       } else {
-        notice('syncMessage', `同步完成：成功 ${value.hostsSucceeded}/${value.hostsAttempted} 台从机，传输 ${value.transferredFiles} 个文件，跳过已存在 ${value.skippedFiles} 个。`, value.hostsSucceeded < value.hostsAttempted);
+        const delPart = (value.deletedFiles || 0) > 0 ? `，清理旧素材 ${value.deletedFiles} 个` : '';
+        notice('syncMessage', `同步完成：成功 ${value.hostsSucceeded}/${value.hostsAttempted} 台从机，传输 ${value.transferredFiles} 个文件，跳过已存在 ${value.skippedFiles} 个${delPart}。`, value.hostsSucceeded < value.hostsAttempted);
       }
     } catch (e) {
       fail('syncMessage', e, '同步到从机失败');
@@ -5139,6 +5247,7 @@
     if (model.loginPending) return;
     await state();
     if (model.signedIn!==true) return;
+    void loadProjCluster();
     if (model.page==='/') {
       if (!model.state || model.controlRevision!==model.state.playlistRevision) await controlPlaylist();
       if (!model.settings) await loadSettings(true);

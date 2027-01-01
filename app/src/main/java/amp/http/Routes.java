@@ -181,6 +181,11 @@ public final class Routes {
         default JsonObject clusterPushMedia(String host, String filename, String kind, long length, InputStream body) throws IOException, Failure {
             throw new Failure(501, "cluster_unavailable", "Cluster media push is unavailable.");
         }
+        default JsonObject clusterPushMedia(String host, String filename, String kind,
+                                            String sliceGroup, String origName, boolean preSliced,
+                                            long length, InputStream body) throws IOException, Failure {
+            return clusterPushMedia(host, filename, kind, length, body);
+        }
         default JsonObject networkStatus() throws Failure {
             throw new Failure(501, "network_unavailable", "Network manager is unavailable.");
         }
@@ -1013,9 +1018,12 @@ public final class Routes {
         String host = queryParam(r.query, "host");
         String name = queryParam(r.query, "name");
         String kind = queryParam(r.query, "kind");
+        String sliceGroup = queryParam(r.query, "sliceGroup");
+        String origName = queryParam(r.query, "origName");
+        boolean preSliced = "1".equals(queryParam(r.query, "preSliced")) || "true".equalsIgnoreCase(queryParam(r.query, "preSliced"));
         if (name == null || name.trim().isEmpty()) name = "slice.mp4";
         if (kind == null || kind.trim().isEmpty()) kind = "video";
-        return json(200, ports.clusterPushMedia(host, name, kind, r.contentLength, r.body));
+        return json(200, ports.clusterPushMedia(host, name, kind, sliceGroup, origName, preSliced, r.contentLength, r.body));
     }
 
     private Response projectionScalablePost(Request r) throws Failure, IOException {

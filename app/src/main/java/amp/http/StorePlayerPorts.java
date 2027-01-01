@@ -64,6 +64,11 @@ public final class StorePlayerPorts implements Routes.Ports {
         default JsonObject clusterPushMedia(String host, String filename, String kind, long length, InputStream body) throws IOException, Routes.Failure {
             throw new Routes.Failure(501, "cluster_unavailable", "Cluster media push is unavailable.");
         }
+        default JsonObject clusterPushMedia(String host, String filename, String kind,
+                                            String sliceGroup, String origName, boolean preSliced,
+                                            long length, InputStream body) throws IOException, Routes.Failure {
+            return clusterPushMedia(host, filename, kind, length, body);
+        }
         default JsonObject networkStatus() throws Routes.Failure {
             throw new Routes.Failure(501, "network_unavailable", "Network manager is unavailable.");
         }
@@ -169,6 +174,11 @@ public final class StorePlayerPorts implements Routes.Ports {
     @Override public JsonObject clusterSyncAll(JsonObject req) throws Routes.Failure { return player.clusterSyncAll(req); }
     @Override public JsonObject clusterPushMedia(String host, String filename, String kind, long length, InputStream body) throws IOException, Routes.Failure {
         return player.clusterPushMedia(host, filename, kind, length, body);
+    }
+    @Override public JsonObject clusterPushMedia(String host, String filename, String kind,
+                                                 String sliceGroup, String origName, boolean preSliced,
+                                                 long length, InputStream body) throws IOException, Routes.Failure {
+        return player.clusterPushMedia(host, filename, kind, sliceGroup, origName, preSliced, length, body);
     }
     @Override public JsonObject networkStatus() throws Routes.Failure { return player.networkStatus(); }
     @Override public JsonObject networkUpdateAp(Boolean enabled, Boolean autoEnabled, String ssid, String password) throws Routes.Failure {

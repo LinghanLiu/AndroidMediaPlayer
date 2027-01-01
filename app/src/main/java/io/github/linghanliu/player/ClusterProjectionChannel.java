@@ -58,6 +58,12 @@ final class ClusterProjectionChannel implements AutoCloseable {
         default JsonObject onSyncPlaylist(JsonObject spec) throws Exception {
             throw new IOException("Playlist sync unsupported");
         }
+        default JsonObject onGcUnusedMedia(JsonObject spec) throws Exception {
+            return new JsonObject();
+        }
+        default JsonObject onHealth() throws Exception {
+            return new JsonObject();
+        }
     }
 
     private final Handler handler;
@@ -176,6 +182,14 @@ final class ClusterProjectionChannel implements AutoCloseable {
                     case "PLAYLIST_SYNC":
                         JsonObject plSpec = JsonParser.parseString(meta).getAsJsonObject();
                         res = handler.onSyncPlaylist(plSpec);
+                        break;
+                    case "MEDIA_GC":
+                        JsonObject gcSpec = (meta != null && !meta.isEmpty())
+                                ? JsonParser.parseString(meta).getAsJsonObject() : new JsonObject();
+                        res = handler.onGcUnusedMedia(gcSpec);
+                        break;
+                    case "HEALTH":
+                        res = handler.onHealth();
                         break;
                     default:
                         writeResponse(out, 400, errorJson("Unknown command: " + cmd));
